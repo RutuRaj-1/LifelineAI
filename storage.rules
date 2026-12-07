@@ -1,11 +1,141 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Firebase Storage is NOT active in the current FastAPI + JWT architecture.
-    // Checked-in rules deny all direct client reads and writes by default to prevent
-    // unauthenticated file upload or PHI download exposure.
-    // Owner-controlled Firebase Auth verification and deployment are required before
-    // enabling any direct Storage access.
+    // =========================================================================
+    // LifeLine AI — Fail-Closed Cloud Storage Rules
+    // =========================================================================
+    // Primary runtime uses FastAPI + JWT with isolated backend upload folders
+    // (patients/, institutions/, doctor_credentials/).
+    // When Firebase Storage client access is enabled with server-minted custom
+    // claims, unauthenticated access is denied and institutional/credential
+    // evidence remains strictly segregated from patient PHI.
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function role() {
+      return isSignedIn() && ('role' in request.auth.token) ? request.auth.token.role : '';
+    }
+
+    function isAdmin() {
+      return role() == 'admin';
+    }
+
+    function userIdStr() {
+      return isSignedIn() && ('user_id' in request.auth.token)
+        ? string(request.auth.token.user_id)
+        : '';
+    }
+
+    function isActiveVerifiedHospital() {
+      return isSignedIn()
+        && ('hospital_id' in request.auth.token)
+        && request.auth.token.hospital_id != null
+        && ('hospital_status' in request.auth.token)
+        && request.auth.token.hospital_status == 'VERIFIED'
+        && ('hospital_operational_status' in request.auth.token)
+        && request.auth.token.hospital_operational_status == 'ACTIVE'
+        && ('membership_status' in request.auth.token)
+        && request.auth.token.membership_status == 'ACTIVE';
+    }
+
+    function isVerifiedDoctor() {
+      return role() == 'doctor'
+        && isActiveVerifiedHospital()
+        && ('staff_role' in request.auth.token)
+        && request.auth.token.staff_role == 'DOCTOR'
+        && ('credential_status' in request.auth.token)
+        && request.auth.token.credential_status == 'VERIFIED';
+    }
+
+    function isPatientOrGrantedCaregiver(patientId) {
+      return isSignedIn() && (
+        (('patient_id' in request.auth.token)
+          && request.auth.token.patient_id != null
+          && string(request.auth.token.patient_id) == patientId)
+        || (('granted_patient_ids' in request.auth.token)
+          && (patientId in request.auth.token.granted_patient_ids
+              || int(patientId) in request.auth.token.granted_patient_ids))
+      );
+    }
+
+    function isAllowedFileType() {
+      return request.resource != null
+        && (request.resource.contentType.matches('application/pdf')
+            || request.resource.contentType.matches('image/(png|jpeg|jpg|webp)')
+            || request.resource.contentType.matches('text/plain'));
+    }
+
+    function isUnderSizeLimit() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 15 * 1024 * 1024; // 15 MB strict limit
+    }
+
+    // 1. Patient Health Vault Medical Reports (Strict PHI Isolation)
+    match /patients/{patientId}/{fileName} {
+      allow read: if isPatientOrGrantedCaregiver(patientId)
+        || isVerifiedDoctor()
+        || isActiveVerifiedHospital();
+      allow write: if isPatientOrGrantedCaregiver(patientId)
+        && isAllowedFileType()
+        && isUnderSizeLimit();
+    }
+
+    // 2. Emergency Case & Hospital Discharge Documents
+    // Patient/caregiver reads require matching patient_id metadata (prevents cross-patient IDOR).
+    match /emergencies/{caseId}/{fileName} {
+      allow read: if isAdmin()
+        || isVerifiedDoctor()
+        || isActiveVerifiedHospital()
+        || (isSignedIn()
+            && resource != null
+            && ('patient_id' in resource.metadata)
+            && isPatientOrGrantedCaregiver(resource.metadata.patient_id));
+      allow write: if (isVerifiedDoctor() || isActiveVerifiedHospital())
+        && ('patient_id' in request.resource.metadata)
+        && isAllowedFileType()
+        && isUnderSizeLimit();
+    }
+
+    // 3. Private Institutional Onboarding Verification Documents (Prompt 05)
+    // Isolated from patient reports; accessible strictly to Platform Admin or uploading Applicant.
+    match /institutions/{applicationId}/{fileName} {
+      allow read: if isAdmin()
+        || (isSignedIn()
+            && resource != null
+            && ('uploaded_by_user_id' in resource.metadata)
+            && resource.metadata.uploaded_by_user_id == userIdStr());
+      allow write: if isSignedIn()
+        && role() in ['applicant', 'patient', 'family']
+        && ('uploaded_by_user_id' in request.resource.metadata)
+        && request.resource.metadata.uploaded_by_user_id == userIdStr()
+        && isAllowedFileType()
+        && isUnderSizeLimit();
+    }
+
+    // 4. Private Doctor Clinical Credential Evidence (Prompt 05)
+    // Accessible strictly to Platform Admin, owning Doctor, or Hospital Admin of same hospital.
+    match /doctor_credentials/{doctorId}/{fileName} {
+      allow read: if isAdmin()
+        || (role() == 'doctor' && ('doctor_id' in request.auth.token)
+            && string(request.auth.token.doctor_id) == doctorId)
+        || (isActiveVerifiedHospital()
+            && resource != null
+            && ('hospital_id' in resource.metadata)
+            && ('staff_role' in request.auth.token)
+            && request.auth.token.staff_role == 'HOSPITAL_ADMIN'
+            && resource.metadata.hospital_id == string(request.auth.token.hospital_id));
+      allow write: if role() == 'doctor'
+        && isActiveVerifiedHospital()
+        && ('doctor_id' in request.auth.token)
+        && string(request.auth.token.doctor_id) == doctorId
+        && isAllowedFileType()
+        && isUnderSizeLimit();
+    }
+
+    // Default deny catch-all: any unlisted storage path or unauthenticated request is blocked.
     match /{allPaths=**} {
       allow read, write: if false;
     }

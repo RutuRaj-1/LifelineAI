@@ -1,11 +1,287 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Firebase Firestore is NOT active in the current FastAPI + JWT architecture.
-    // Checked-in rules deny all direct client reads and writes by default to prevent
-    // unauthenticated healthcare data exposure.
-    // Owner-controlled Firebase Auth verification and deployment are required before
-    // enabling any direct Firestore access.
+    // =========================================================================
+    // LifeLine AI — Fail-Closed Clinical, Household & Institutional Security Rules
+    // =========================================================================
+    // Primary runtime uses FastAPI + JWT + SQLAlchemy/Alembic.
+    // All client Firestore access requires valid Firebase Auth + server-minted
+    // custom claims (`role`, `user_id`, `patient_id`, `hospital_id`, `staff_role`,
+    // `hospital_status`, `hospital_operational_status`, `doctor_id`,
+    // `credential_status`, `granted_patient_ids`, `household_ids`).
+    // Unauthenticated requests are strictly denied everywhere.
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function role() {
+      return isSignedIn() && ('role' in request.auth.token) ? request.auth.token.role : '';
+    }
+
+    function userIdStr() {
+      return isSignedIn() && ('user_id' in request.auth.token)
+        ? string(request.auth.token.user_id)
+        : '';
+    }
+
+    function isAdmin() {
+      return role() == 'admin';
+    }
+
+    function isApplicant() {
+      return role() == 'applicant';
+    }
+
+    function isActiveVerifiedHospital() {
+      return isSignedIn()
+        && ('hospital_id' in request.auth.token)
+        && request.auth.token.hospital_id != null
+        && ('hospital_status' in request.auth.token)
+        && request.auth.token.hospital_status == 'VERIFIED'
+        && ('hospital_operational_status' in request.auth.token)
+        && request.auth.token.hospital_operational_status == 'ACTIVE'
+        && ('membership_status' in request.auth.token)
+        && request.auth.token.membership_status == 'ACTIVE';
+    }
+
+    function sameHospital(hospitalId) {
+      return isActiveVerifiedHospital()
+        && string(request.auth.token.hospital_id) == string(hospitalId);
+    }
+
+    function hasStaffRole(targetRole) {
+      return isActiveVerifiedHospital()
+        && ('staff_role' in request.auth.token)
+        && request.auth.token.staff_role == targetRole;
+    }
+
+    function isVerifiedDoctor() {
+      return role() == 'doctor'
+        && hasStaffRole('DOCTOR')
+        && ('credential_status' in request.auth.token)
+        && request.auth.token.credential_status == 'VERIFIED';
+    }
+
+    function isPatientOwner(patientId) {
+      return isSignedIn()
+        && ('patient_id' in request.auth.token)
+        && request.auth.token.patient_id != null
+        && string(request.auth.token.patient_id) == string(patientId);
+    }
+
+    function isGrantedCaregiver(patientId) {
+      return isSignedIn()
+        && ('granted_patient_ids' in request.auth.token)
+        && (string(patientId) in request.auth.token.granted_patient_ids
+            || int(patientId) in request.auth.token.granted_patient_ids);
+    }
+
+    function isHouseholdMember(householdId) {
+      return isSignedIn()
+        && ('household_ids' in request.auth.token)
+        && (string(householdId) in request.auth.token.household_ids
+            || int(householdId) in request.auth.token.household_ids);
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Hospitals (Public Discovery for Verified/Active; Strict Write Isolation)
+    // -------------------------------------------------------------------------
+    match /hospitals/{hospitalId} {
+      allow read: if isAdmin()
+        || sameHospital(hospitalId)
+        || (isSignedIn()
+            && resource.data.status == 'VERIFIED'
+            && resource.data.operational_status == 'ACTIVE');
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        || (hasStaffRole('HOSPITAL_ADMIN')
+            && sameHospital(hospitalId)
+            && !request.resource.data.diff(resource.data).affectedKeys()
+                .hasAny(['status', 'operational_status', 'verified_by_user_id', 'verified_at']));
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Institutional Onboarding Applications (No Self-Approval)
+    // -------------------------------------------------------------------------
+    match /hospital_onboarding_applications/{applicationId} {
+      allow read: if isAdmin()
+        || (isSignedIn() && string(resource.data.applicant_user_id) == userIdStr());
+      allow create: if (isApplicant() || role() == 'patient' || role() == 'family')
+        && string(request.resource.data.applicant_user_id) == userIdStr()
+        && request.resource.data.application_status == 'DRAFT'
+        && !('hospital_id' in request.resource.data && request.resource.data.hospital_id != null);
+      allow update: if isAdmin()
+        || (isSignedIn()
+            && string(resource.data.applicant_user_id) == userIdStr()
+            && resource.data.application_status in ['DRAFT', 'CLARIFICATION_REQUIRED', 'REJECTED']
+            && request.resource.data.application_status in ['DRAFT', 'SUBMITTED', 'WITHDRAWN']
+            && request.resource.data.hospital_id == resource.data.hospital_id
+            && request.resource.data.reviewed_by_user_id == resource.data.reviewed_by_user_id);
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Institutional Staff Memberships, Invitations & Doctor Credentials
+    // -------------------------------------------------------------------------
+    match /hospital_staff_memberships/{membershipId} {
+      allow read: if isAdmin()
+        || (isSignedIn() && string(resource.data.user_id) == userIdStr())
+        || (hasStaffRole('HOSPITAL_ADMIN') && sameHospital(resource.data.hospital_id));
+      allow create, update: if isAdmin()
+        || (hasStaffRole('HOSPITAL_ADMIN') && sameHospital(request.resource.data.hospital_id));
+      allow delete: if false;
+    }
+
+    match /hospital_staff_invitations/{invitationId} {
+      allow read: if isAdmin()
+        || (hasStaffRole('HOSPITAL_ADMIN') && sameHospital(resource.data.hospital_id));
+      allow create, update: if hasStaffRole('HOSPITAL_ADMIN')
+        && sameHospital(request.resource.data.hospital_id);
+      allow delete: if false;
+    }
+
+    match /doctor_credentials/{credentialId} {
+      allow read: if isAdmin()
+        || (role() == 'doctor' && ('doctor_id' in request.auth.token)
+            && string(resource.data.doctor_id) == string(request.auth.token.doctor_id))
+        || (hasStaffRole('HOSPITAL_ADMIN') && sameHospital(resource.data.hospital_id));
+      allow create: if role() == 'doctor'
+        && ('doctor_id' in request.auth.token)
+        && string(request.resource.data.doctor_id) == string(request.auth.token.doctor_id)
+        && request.resource.data.credential_status == 'PENDING_REVIEW';
+      // Verification status transitions reserved strictly for Platform Admin (no self-verification)
+      allow update: if isAdmin()
+        && string(resource.data.submitted_by_user_id) != userIdStr();
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Operational Hospital Resources (RESOURCE_MANAGER Attestation Only)
+    // -------------------------------------------------------------------------
+    match /hospital_resources/{resourceId} {
+      allow read: if isSignedIn() && (isAdmin() || isActiveVerifiedHospital() || isVerifiedDoctor());
+      allow create, update: if hasStaffRole('RESOURCE_MANAGER')
+        && sameHospital(request.resource.data.hospital_id);
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Emergency Cases & Incident Reports (Scoped Multi-Tenant Access)
+    // -------------------------------------------------------------------------
+    match /emergency_cases/{caseId} {
+      allow read: if isSignedIn() && (
+        isPatientOwner(resource.data.patient_id)
+        || isGrantedCaregiver(resource.data.patient_id)
+        || sameHospital(resource.data.hospital_id)
+        || (isVerifiedDoctor() && sameHospital(resource.data.hospital_id))
+      );
+      allow create: if isSignedIn() && (
+        isPatientOwner(request.resource.data.patient_id)
+        || isGrantedCaregiver(request.resource.data.patient_id)
+      ) && request.resource.data.hospital_id == null
+        && request.resource.data.doctor_id == null
+        && request.resource.data.status == 'CREATED';
+      allow update: if isSignedIn() && (
+        isPatientOwner(resource.data.patient_id)
+        || sameHospital(resource.data.hospital_id)
+        || (isVerifiedDoctor() && sameHospital(resource.data.hospital_id))
+      );
+      allow delete: if false;
+    }
+
+    match /incident_reports/{reportId} {
+      allow read: if isSignedIn() && (
+        isPatientOwner(resource.data.patient_id)
+        || isGrantedCaregiver(resource.data.patient_id)
+        || sameHospital(resource.data.hospital_id)
+        || (isVerifiedDoctor() && sameHospital(resource.data.hospital_id))
+      );
+      allow create: if isSignedIn() && (
+        isPatientOwner(request.resource.data.patient_id)
+        || isGrantedCaregiver(request.resource.data.patient_id)
+        || (isVerifiedDoctor() && sameHospital(request.resource.data.hospital_id))
+      );
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Clinical Authority Collections (Verified Physician Approval Only — Never Admin)
+    // -------------------------------------------------------------------------
+    match /clinical_handovers/{handoverId} {
+      // Family role cannot inspect internal clinical handovers directly
+      allow read: if isSignedIn() && (
+        isPatientOwner(resource.data.patient_id)
+        || sameHospital(resource.data.hospital_id)
+        || (isVerifiedDoctor() && sameHospital(resource.data.hospital_id))
+      );
+      allow create, update: if isVerifiedDoctor() && sameHospital(request.resource.data.hospital_id);
+      allow delete: if false;
+    }
+
+    match /discharge_summaries/{summaryId} {
+      allow read: if isSignedIn() && (
+        isPatientOwner(resource.data.patient_id)
+        || isGrantedCaregiver(resource.data.patient_id)
+        || sameHospital(resource.data.hospital_id)
+        || (isVerifiedDoctor() && sameHospital(resource.data.hospital_id))
+      );
+      allow create, update: if isVerifiedDoctor() && sameHospital(request.resource.data.hospital_id);
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Households & Personal Patient Health Identity / Everyday Care
+    // -------------------------------------------------------------------------
+    match /households/{householdId} {
+      allow read: if isHouseholdMember(householdId);
+      allow create: if role() in ['patient', 'family'];
+      allow update: if isHouseholdMember(householdId);
+      allow delete: if false;
+    }
+
+    match /patients/{patientId} {
+      allow read: if isPatientOwner(patientId)
+        || isGrantedCaregiver(patientId)
+        || (isVerifiedDoctor() && resource.data.active_hospital_id != null
+            && sameHospital(resource.data.active_hospital_id));
+      allow create: if role() in ['patient', 'family'];
+      allow update: if isPatientOwner(patientId) || isGrantedCaregiver(patientId);
+      allow delete: if false;
+
+      match /medical_reports/{reportId} {
+        allow read: if isPatientOwner(patientId) || isGrantedCaregiver(patientId) || isVerifiedDoctor();
+        allow write: if isPatientOwner(patientId) || isGrantedCaregiver(patientId);
+      }
+
+      match /clinical_facts/{factId} {
+        allow read: if isPatientOwner(patientId) || isGrantedCaregiver(patientId) || isVerifiedDoctor();
+        allow create, update: if isPatientOwner(patientId) || isGrantedCaregiver(patientId) || isVerifiedDoctor();
+        allow delete: if false;
+      }
+
+      match /care_notes/{noteId} {
+        allow read: if (isPatientOwner(patientId) || isGrantedCaregiver(patientId))
+          && (resource.data.visibility != 'PRIVATE_AUTHOR'
+              || string(resource.data.author_user_id) == userIdStr());
+        allow create: if isPatientOwner(patientId) || isGrantedCaregiver(patientId);
+        allow update, delete: if (isPatientOwner(patientId) || isGrantedCaregiver(patientId))
+          && (resource.data.visibility != 'PRIVATE_AUTHOR'
+              || string(resource.data.author_user_id) == userIdStr());
+      }
+
+      match /{careSubcollection}/{docId} {
+        allow read, write: if careSubcollection in [
+          'prescriptions',
+          'medication_reminders',
+          'reminder_occurrences',
+          'care_tasks',
+          'appointments'
+        ] && (isPatientOwner(patientId) || isGrantedCaregiver(patientId));
+      }
+    }
+
+    // Default deny catch-all: any unlisted collection or unauthenticated access is blocked.
     match /{document=**} {
       allow read, write: if false;
     }
