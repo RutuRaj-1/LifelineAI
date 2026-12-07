@@ -88,10 +88,18 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 ## Hospital
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| GET | `/hospital/resources` | hospital, doctor | Usable capacity (`staffed - occupied - maintenance - holds`), freshness, status |
+| GET | `/hospital/resources` | hospital, doctor | Usable capacity (`staffed - occupied - maintenance - holds`), `tracking_mode`, `cleaning_count`, freshness, status |
+| PATCH | `/hospital/resources/{id}/tracking-mode` | `RESOURCE_CONFIGURE` | Explicitly switch `AGGREGATE_ONLY` <-> `UNIT_TRACKED` (blocks `409` on active holds/allocations) |
 | POST | `/hospital/reserve` | hospital | `{ case_id, resource_type }` -> delegates to `resource_service` (requires accepted referral) |
-| GET | `/hospital/queue` | hospital | Active accepted cases, priority-sorted |
-| POST | `/hospital/cases/{id}/arrival`, `/handover/acknowledge` | `ARRIVAL_CONFIRM` | Confirm physical patient arrival or acknowledge clinical handover |
+| GET/POST/PATCH | `/hospital/wards`, `/wards/{id}` | `PHYSICAL_RESOURCE_READ` / `WARD_MANAGE` | Create/manage department-scoped wards (`ACTIVE`, `LIMITED`, `CLOSED`, `ARCHIVED`) |
+| GET/POST/PATCH | `/hospital/rooms`, `/rooms/{id}` | `PHYSICAL_RESOURCE_READ` / `ROOM_MANAGE` | Create/manage ward-scoped rooms & bays (`BAY`, `ICU_POD`, `ISOLATION`, etc.) |
+| GET/POST/PATCH/DEL | `/hospital/physical-resources`, `/{id}` | `PHYSICAL_RESOURCE_READ` / `MANAGE` | Individual beds/OTs/devices with `Available/Reserved/Occupied/Cleaning/Maintenance/Unstaffed/Unavailable` derived state & archive guard (`409` if occupied/reserved) |
+| POST/GET | `/hospital/physical-resources/{id}/attest`, `/history` | `PHYSICAL_RESOURCE_ATTEST` / `READ` | Attest physical readiness & staffing + append-only audit trail |
+| GET/POST | `/hospital/allocations`, `/allocations/{id}/occupy`, `/reassign`, `/release` | `PHYSICAL_RESOURCE_READ` / `BED_ASSIGN` / `BED_RELEASE` | Atomic single-winner bed reservation, arrival occupancy, atomic reassignment, and `CLEANING`/`MAINTENANCE` turnaround release |
+| GET/POST | `/hospital/encounters`, `/{id}/register` | `ENCOUNTER_READ_OPERATIONAL` / `ENCOUNTER_REGISTER` | Reception registry (pre-arrival referral, linked walk-in, temporary unidentified + identity reconciliation) |
+| POST/GET | `/hospital/encounters/{id}/transfer`, `/{id}/movements` | `ENCOUNTER_MOVEMENT_COORDINATE` / `ENCOUNTER_READ_OPERATIONAL` | Auditable internal movement across departments/wards/rooms/beds (`ICU`/`OT` escalation requires active `VERIFIED` physician auth) |
+| GET | `/hospital/queue` | hospital | Active accepted cases, priority-sorted (includes operational `encounter` summary) |
+| POST | `/hospital/cases/{id}/arrival`, `/handover/acknowledge` | `ARRIVAL_CONFIRM` | Confirm physical patient arrival (idempotently advances `PatientEncounter`) or acknowledge clinical handover |
 
 ## Institutional Onboarding, Verification & Staff Access
 | Method | Path | Auth | Notes |
@@ -121,7 +129,7 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 | POST | `/notifications/{id}/read` | any | Mark read |
 
 ## WebSocket
-`GET /ws?token=<jwt>` — role- and live-scope-checked domain events emitted strictly **after** DB commit: `EMERGENCY_INITIATED`, `SummaryGenerated`, `INCIDENT_REPORT_RECEIVED`, `REFERRAL_DISPATCHED`, `REFERRAL_ACCEPTED`, `REFERRAL_DECLINED`, `REFERRAL_CANCELLED`, `RESOURCE_STATUS_UPDATED`, `DoctorAssigned`, `PATIENT_ARRIVED`, `HANDOVER_GENERATED`, `HANDOVER_APPROVED`, `EMERGENCY_COMPLETED`, `PRESCRIPTION_RECORDED`, `PRESCRIPTION_UPDATED`, `MEDICATION_REMINDER_CREATED`, `MEDICATION_REMINDER_DUE`, `MEDICATION_REMINDER_UPDATED`, `MEDICATION_REMINDER_ACKNOWLEDGED`, `APPOINTMENT_CREATED`, `APPOINTMENT_UPDATED`, `CARE_NOTE_UPDATED`, `CARE_TASK_ASSIGNED`, `CARE_TASK_UPDATED`, `CARE_TASK_COMPLETED`.
+`GET /ws?token=<jwt>` — role- and live-scope-checked domain events emitted strictly **after** DB commit: `EMERGENCY_INITIATED`, `SummaryGenerated`, `INCIDENT_REPORT_RECEIVED`, `REFERRAL_DISPATCHED`, `REFERRAL_ACCEPTED`, `REFERRAL_DECLINED`, `REFERRAL_CANCELLED`, `RESOURCE_STATUS_UPDATED`, `PHYSICAL_RESOURCE_UNIT_UPDATED`, `BED_ALLOCATION_UPDATED`, `ENCOUNTER_UPDATED`, `PATIENT_MOVED`, `DoctorAssigned`, `PATIENT_ARRIVED`, `HANDOVER_GENERATED`, `HANDOVER_APPROVED`, `EMERGENCY_COMPLETED`, `PRESCRIPTION_RECORDED`, `PRESCRIPTION_UPDATED`, `MEDICATION_REMINDER_CREATED`, `MEDICATION_REMINDER_DUE`, `MEDICATION_REMINDER_UPDATED`, `MEDICATION_REMINDER_ACKNOWLEDGED`, `APPOINTMENT_CREATED`, `APPOINTMENT_UPDATED`, `CARE_NOTE_UPDATED`, `CARE_TASK_ASSIGNED`, `CARE_TASK_UPDATED`, `CARE_TASK_COMPLETED`.
 Each frame carries ids only (`case_id`, `patient_id`, `hospital_id`, `status`); clients re-fetch the relevant
 REST endpoint, which re-applies permission checks server-side.
 

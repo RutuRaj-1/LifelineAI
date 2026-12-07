@@ -732,6 +732,17 @@ def record_patient_arrival(
     case.handover_status = "ARRIVED"
     case.updated_at = now
 
+    from . import encounter_service
+
+    encounter_service.create_or_link_referral_encounter(
+        db,
+        case=case,
+        hospital_id=hosp.id,
+        actor_user=hospital_user,
+        register_immediately=False,
+        commit=False,
+    )
+
     log = ActivityLog(
         case_id=case.id,
         event="PATIENT_ARRIVED",

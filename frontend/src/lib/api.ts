@@ -91,6 +91,7 @@ export interface CaseDetail {
   hospital: { id: number; name: string; address: string; lat: number; lng: number; phone?: string } | null;
   doctor: { id: number; name: string; specialty: string } | null;
   summary_ready: boolean; symptoms?: string; checklist?: ChecklistItem[]; ai_summary?: AiSummary | null;
+  encounter?: PatientEncounterItem | null;
 }
 export interface TimelineEntry { event: string; detail: string; actor: string; at: string; }
 export interface PatientProfile {
@@ -110,7 +111,7 @@ export interface PatientProfile {
   is_representative_manager?: boolean;
 }
 export interface ReportSummary { id: number; patient_id: number; title: string; report_type: string; report_date?: string; ocr_status: string; original_filename?: string; uploaded_at: string; }
-export interface DoctorSummary { id: number; name: string; specialty: string; qualification?: string; hospital_id: number; is_available: boolean; }
+export interface DoctorSummary { id: number; user_id: number; name: string; specialty: string; qualification?: string; hospital_id: number; is_available: boolean; }
 export interface NotificationItem {
   id: number; case_id: number | null; patient_id?: number | null; entity_type?: string | null; entity_id?: number | null;
   title: string; message: string; channel: string; is_read: boolean; created_at: string;
@@ -258,8 +259,10 @@ export interface OperationalResource {
   resource_type: string;
   total: number;
   physical_capacity: number;
-  staffed_capacity: number;
+  tracking_mode?: string;
+  staffed_capacity: number | null;
   occupied_count: number;
+  cleaning_count?: number;
   maintenance_count: number;
   active_reserved_holds: number;
   usable_capacity: number;
@@ -274,15 +277,19 @@ export interface OperationalResource {
 
 export interface ResourceStatusHistory {
   id: number;
-  hospital_resource_id: number;
+  hospital_resource_id?: number | null;
+  physical_resource_unit_id?: number | null;
   previous_status?: string | null;
   new_status: string;
+  previous_staffing_status?: string | null;
+  new_staffing_status?: string | null;
   previous_available_count?: number | null;
   new_available_count: number;
   verification_source: string;
   verified_by_user_id?: number | null;
   verified_at?: string | null;
   remarks?: string | null;
+  reason?: string | null;
   created_at?: string | null;
 }
 
@@ -346,6 +353,9 @@ export interface ReferralItem {
   clarification_notes?: string | null;
   responses: ReferralResponseItem[];
   patient_summary?: ReferralPatientSummary | null;
+  active_reservation_id?: number | null;
+  active_reservation_status?: string | null;
+  physical_allocation?: ResourceAllocationItem | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -1453,5 +1463,257 @@ export const adminApi = {
     api.post<DoctorCredentialItem>(`/admin/doctor-credentials/${credId}/suspend`, { review_notes }),
   listVerificationEvents: () =>
     api.get<VerificationEventItem[]>("/admin/verification-events"),
+};
+
+// ==============================================================================
+// Physical Hospital Resources, Bed Board & Patient Encounters (Prompt 06)
+// ==============================================================================
+
+export interface HospitalWardItem {
+  id: number;
+  hospital_id: number;
+  department_id: number;
+  department_name?: string | null;
+  ward_name: string;
+  ward_code: string;
+  ward_type: string;
+  floor?: string | null;
+  operational_status: string;
+  room_count: number;
+  unit_counts: Record<string, number>;
+  created_at?: string | null;
+}
+
+export interface HospitalRoomItem {
+  id: number;
+  hospital_id: number;
+  ward_id: number;
+  ward_name?: string | null;
+  department_id?: number | null;
+  room_number: string;
+  room_name: string;
+  room_type: string;
+  operational_status: string;
+  unit_count: number;
+}
+
+export interface PhysicalResourceUnitItem {
+  id: number;
+  hospital_id: number;
+  hospital_resource_id?: number | null;
+  department_id: number;
+  department_name?: string | null;
+  ward_id?: number | null;
+  ward_name?: string | null;
+  room_id?: number | null;
+  room_number?: string | null;
+  room_name?: string | null;
+  unit_code: string;
+  unit_name: string;
+  resource_type: string;
+  operational_status: string;
+  staffing_status: string;
+  allocation_state: string;
+  freshness_status: string;
+  display_status: string;
+  is_eligible: boolean;
+  eligibility_reason: string;
+  freshness_window_minutes: number;
+  last_verified_at?: string | null;
+  notes?: string | null;
+  active_allocation_id?: number | null;
+  current_encounter_reference?: string | null;
+}
+
+export interface BedBoardSummary {
+  total_configured: number;
+  operational_staffed: number;
+  available: number;
+  reserved: number;
+  occupied: number;
+  cleaning: number;
+  maintenance: number;
+  unstaffed: number;
+  unavailable_or_unknown: number;
+}
+
+export interface ResourceAllocationItem {
+  id: number;
+  hospital_id: number;
+  physical_resource_unit_id: number;
+  unit_code?: string | null;
+  unit_name?: string | null;
+  resource_type?: string | null;
+  department_id?: number | null;
+  department_name?: string | null;
+  ward_id?: number | null;
+  ward_name?: string | null;
+  room_id?: number | null;
+  room_number?: string | null;
+  patient_encounter_id?: number | null;
+  encounter_reference?: string | null;
+  emergency_case_id?: number | null;
+  resource_reservation_id?: number | null;
+  allocation_status: string;
+  assigned_at?: string | null;
+  occupied_at?: string | null;
+  released_at?: string | null;
+  release_reason?: string | null;
+  notes?: string | null;
+}
+
+export interface PatientMovementItem {
+  id: number;
+  hospital_id: number;
+  patient_encounter_id: number;
+  from_department_id?: number | null;
+  from_department_name?: string | null;
+  to_department_id?: number | null;
+  to_department_name?: string | null;
+  from_ward_name?: string | null;
+  to_ward_name?: string | null;
+  from_room_number?: string | null;
+  to_room_number?: string | null;
+  from_bed_code?: string | null;
+  to_bed_code?: string | null;
+  movement_reason: string;
+  clinical_authorization_ref?: string | null;
+  authorized_by_doctor_name?: string | null;
+  recorded_by_name?: string | null;
+  moved_at?: string | null;
+}
+
+export interface PatientEncounterItem {
+  id: number;
+  hospital_id: number;
+  patient_id?: number | null;
+  emergency_case_id?: number | null;
+  encounter_reference: string;
+  encounter_type: string;
+  encounter_status: string;
+  identity_status: string;
+  patient_display_name: string;
+  contact_phone?: string | null;
+  current_department_id?: number | null;
+  current_department_name?: string | null;
+  current_ward_id?: number | null;
+  current_ward_name?: string | null;
+  current_room_id?: number | null;
+  current_room_number?: string | null;
+  current_bed_id?: number | null;
+  current_bed_code?: string | null;
+  arrival_at?: string | null;
+  registered_at?: string | null;
+  operational_notes?: string | null;
+  active_allocation?: ResourceAllocationItem | null;
+  allocations?: ResourceAllocationItem[];
+  movements?: PatientMovementItem[];
+  created_at?: string | null;
+}
+
+export const hospitalInventoryApi = {
+  listWards: (departmentId?: number) => {
+    const q = departmentId ? `?department_id=${departmentId}` : "";
+    return api.get<HospitalWardItem[]>(`/hospital/wards${q}`);
+  },
+  createWard: (data: {
+    department_id: number; ward_name: string; ward_code: string;
+    ward_type: string; floor?: string; operational_status?: string;
+  }) => api.post<HospitalWardItem>("/hospital/wards", data),
+  updateWard: (wardId: number, data: { ward_name?: string; operational_status?: string; floor?: string }) =>
+    api.patch<HospitalWardItem>(`/hospital/wards/${wardId}`, data),
+
+  listRooms: (wardId?: number) => {
+    const q = wardId ? `?ward_id=${wardId}` : "";
+    return api.get<HospitalRoomItem[]>(`/hospital/rooms${q}`);
+  },
+  createRoom: (data: {
+    ward_id: number; room_number: string; room_name: string; room_type: string; operational_status?: string;
+  }) => api.post<HospitalRoomItem>("/hospital/rooms", data),
+  updateRoom: (roomId: number, data: { room_name?: string; operational_status?: string }) =>
+    api.patch<HospitalRoomItem>(`/hospital/rooms/${roomId}`, data),
+
+  switchTrackingMode: (resourceId: number, tracking_mode: "AGGREGATE_ONLY" | "UNIT_TRACKED") =>
+    api.patch<OperationalResource>(`/hospital/resources/${resourceId}/tracking-mode`, { tracking_mode }),
+
+  listPhysicalUnits: (params?: {
+    department_id?: number; ward_id?: number; display_status?: string; resource_type?: string;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.department_id) q.set("department_id", String(params.department_id));
+    if (params?.ward_id) q.set("ward_id", String(params.ward_id));
+    if (params?.display_status) q.set("display_status", params.display_status);
+    if (params?.resource_type) q.set("resource_type", params.resource_type);
+    const qs = q.toString();
+    return api.get<{ hospital_id: number; summary: BedBoardSummary; items: PhysicalResourceUnitItem[] }>(
+      `/hospital/physical-resources${qs ? `?${qs}` : ""}`
+    );
+  },
+  createPhysicalUnit: (data: {
+    department_id: number; ward_id?: number; room_id?: number;
+    unit_code: string; unit_name: string; resource_type: string;
+    operational_status?: string; staffing_status?: string; notes?: string;
+  }) => api.post<PhysicalResourceUnitItem>("/hospital/physical-resources", data),
+  attestPhysicalUnit: (unitId: number, data: {
+    operational_status: string; staffing_status: string; reason?: string; notes?: string;
+  }) => api.post<PhysicalResourceUnitItem>(`/hospital/physical-resources/${unitId}/attest`, data),
+  archivePhysicalUnit: (unitId: number) =>
+    api.delete<PhysicalResourceUnitItem>(`/hospital/physical-resources/${unitId}`),
+  getUnitHistory: (unitId: number) =>
+    api.get<ResourceStatusHistory[]>(`/hospital/physical-resources/${unitId}/history`),
+
+  listAllocations: (statusFilter?: string) => {
+    const q = statusFilter ? `?status_filter=${encodeURIComponent(statusFilter)}` : "";
+    return api.get<ResourceAllocationItem[]>(`/hospital/allocations${q}`);
+  },
+  createAllocation: (data: {
+    physical_resource_unit_id: number;
+    patient_encounter_id?: number;
+    emergency_case_id?: number;
+    resource_reservation_id?: number;
+    occupy_immediately?: boolean;
+    notes?: string;
+  }) => api.post<ResourceAllocationItem>("/hospital/allocations", data),
+  occupyAllocation: (allocationId: number, patientEncounterId?: number) => {
+    const q = patientEncounterId ? `?patient_encounter_id=${patientEncounterId}` : "";
+    return api.post<ResourceAllocationItem>(`/hospital/allocations/${allocationId}/occupy${q}`, {});
+  },
+  reassignAllocation: (allocationId: number, new_physical_resource_unit_id: number, reason: string) =>
+    api.post<ResourceAllocationItem>(`/hospital/allocations/${allocationId}/reassign`, {
+      new_physical_resource_unit_id,
+      reason,
+    }),
+  releaseAllocation: (allocationId: number, data: {
+    release_reason: string; mark_cleaning?: boolean; mark_maintenance?: boolean; notes?: string;
+  }) => api.post<ResourceAllocationItem>(`/hospital/allocations/${allocationId}/release`, data),
+};
+
+export const hospitalEncountersApi = {
+  list: (params?: { status_filter?: string; department_id?: number; search?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.status_filter) q.set("status_filter", params.status_filter);
+    if (params?.department_id) q.set("department_id", String(params.department_id));
+    if (params?.search) q.set("search", params.search);
+    const qs = q.toString();
+    return api.get<PatientEncounterItem[]>(`/hospital/encounters${qs ? `?${qs}` : ""}`);
+  },
+  create: (data: {
+    patient_id?: number; emergency_case_id?: number; encounter_type: string;
+    temporary_display_name?: string; temporary_phone?: string; temporary_demographics_notes?: string;
+    department_id?: number; ward_id?: number; room_id?: number; operational_notes?: string;
+  }) => api.post<PatientEncounterItem>("/hospital/encounters", data),
+  get: (encounterId: number) =>
+    api.get<PatientEncounterItem>(`/hospital/encounters/${encounterId}`),
+  register: (encounterId: number, data: {
+    patient_id?: number; operational_notes?: string; encounter_status?: string;
+    department_id?: number; ward_id?: number; room_id?: number;
+  }) => api.post<PatientEncounterItem>(`/hospital/encounters/${encounterId}/register`, data),
+  transfer: (encounterId: number, data: {
+    to_department_id?: number; to_ward_id?: number; to_room_id?: number; to_bed_id?: number;
+    movement_reason: string; clinical_authorization_ref?: string; authorized_by_doctor_user_id?: number;
+  }) => api.post<{ encounter: PatientEncounterItem; movement: PatientMovementItem }>(
+    `/hospital/encounters/${encounterId}/transfer`,
+    data
+  ),
 };
 

@@ -665,11 +665,24 @@ export default function DoctorDashboard() {
                   <p className="text-[10px] text-navy-900/50">GPS Coordinates verified</p>
                 </div>
                 <div>
-                  <span className="font-bold text-navy-900/60 uppercase text-[10px]">Confirmed Destination</span>
+                  <span className="font-bold text-navy-900/60 uppercase text-[10px]">Confirmed Destination & Encounter Location</span>
                   {selected.hospital ? (
-                    <p className="mt-0.5 font-semibold text-teal-800">
-                      {selected.hospital.name} ({selected.hospital.address})
-                    </p>
+                    <div className="mt-0.5 space-y-1">
+                      <p className="font-semibold text-teal-800">
+                        {selected.hospital.name} ({selected.hospital.address})
+                      </p>
+                      {selected.encounter && (
+                        <p className="text-[11px] text-navy-900/80">
+                          Encounter <span className="font-mono font-semibold">{selected.encounter.encounter_reference}</span> ({selected.encounter.encounter_status})
+                          {selected.encounter.active_allocation ? (
+                            <> · Bed <span className="font-mono font-semibold">{selected.encounter.active_allocation.unit_code || `Unit #${selected.encounter.active_allocation.physical_resource_unit_id}`}</span>
+                            {selected.encounter.active_allocation.ward_name ? ` (${selected.encounter.active_allocation.ward_name}${selected.encounter.active_allocation.room_number ? ` / ${selected.encounter.active_allocation.room_number}` : ""})` : ""}</>
+                          ) : (
+                            " · Awaiting physical bed placement"
+                          )}
+                        </p>
+                      )}
+                    </div>
                   ) : (
                     <p className="mt-0.5 text-navy-900/50 italic">
                       Multi-hospital referral evaluation active

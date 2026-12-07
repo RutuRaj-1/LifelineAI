@@ -1398,3 +1398,145 @@ class DoctorCredentialSubmitIn(BaseModel):
 class DoctorCredentialReviewIn(BaseModel):
     review_notes: str | None = Field(default=None, max_length=1000)
 
+
+# ==============================================================================
+# Physical Hospital Resources, Bed Allocation & Patient Encounters (Prompt 06)
+# ==============================================================================
+
+WardType = Literal["EMERGENCY", "ICU", "GENERAL", "OBSERVATION", "SPECIALTY", "OTHER"]
+WardOperationalStatus = Literal["ACTIVE", "LIMITED", "CLOSED", "ARCHIVED"]
+RoomType = Literal["BAY", "ISOLATION", "PRIVATE", "SEMI_PRIVATE", "ICU_POD", "PROCEDURE", "WARD_AREA", "OTHER"]
+RoomOperationalStatus = Literal["ACTIVE", "CLEANING", "MAINTENANCE", "CLOSED", "ARCHIVED"]
+PhysicalResourceType = Literal["ER_BED", "ICU_BED", "OT", "CT_SCANNER", "CATH_LAB", "VENTILATOR"]
+PhysicalUnitOperationalStatus = Literal[
+    "OPERATIONAL", "CLEANING", "MAINTENANCE", "NON_OPERATIONAL", "CLOSED", "SUSPENDED"
+]
+StaffingStatus = Literal["STAFFED", "UNSTAFFED", "UNKNOWN"]
+InventoryTrackingMode = Literal["AGGREGATE_ONLY", "UNIT_TRACKED"]
+EncounterType = Literal["EMERGENCY_REFERRAL", "EMERGENCY_WALK_IN", "OBSERVATION", "INPATIENT", "TRANSFER"]
+EncounterStatus = Literal[
+    "EXPECTED", "ARRIVED", "REGISTERED", "ACTIVE", "ADMITTED", "TRANSFERRED", "DISCHARGED", "CLOSED", "CANCELLED"
+]
+
+
+class WardCreateIn(BaseModel):
+    department_id: int
+    ward_name: str = Field(..., min_length=2, max_length=120)
+    ward_code: str = Field(..., min_length=1, max_length=40)
+    ward_type: WardType = "GENERAL"
+    floor: str | None = Field(default=None, max_length=40)
+    operational_status: Literal["ACTIVE", "LIMITED", "CLOSED"] = "ACTIVE"
+
+
+class WardUpdateIn(BaseModel):
+    ward_name: str | None = Field(default=None, min_length=2, max_length=120)
+    ward_type: WardType | None = None
+    floor: str | None = Field(default=None, max_length=40)
+    operational_status: WardOperationalStatus | None = None
+
+
+class RoomCreateIn(BaseModel):
+    ward_id: int
+    room_number: str = Field(..., min_length=1, max_length=40)
+    room_name: str = Field(..., min_length=1, max_length=120)
+    room_type: RoomType = "BAY"
+    operational_status: Literal["ACTIVE", "CLEANING", "MAINTENANCE", "CLOSED"] = "ACTIVE"
+
+
+class RoomUpdateIn(BaseModel):
+    room_name: str | None = Field(default=None, min_length=1, max_length=120)
+    room_type: RoomType | None = None
+    operational_status: RoomOperationalStatus | None = None
+
+
+class PhysicalUnitCreateIn(BaseModel):
+    department_id: int
+    ward_id: int | None = None
+    room_id: int | None = None
+    unit_code: str = Field(..., min_length=1, max_length=60)
+    unit_name: str = Field(..., min_length=1, max_length=120)
+    resource_type: PhysicalResourceType
+    operational_status: PhysicalUnitOperationalStatus = "OPERATIONAL"
+    staffing_status: StaffingStatus = "UNKNOWN"
+    freshness_window_minutes: int = Field(default=60, ge=5, le=1440)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class PhysicalUnitUpdateIn(BaseModel):
+    ward_id: int | None = None
+    room_id: int | None = None
+    unit_name: str | None = Field(default=None, min_length=1, max_length=120)
+    operational_status: PhysicalUnitOperationalStatus | None = None
+    staffing_status: StaffingStatus | None = None
+    freshness_window_minutes: int | None = Field(default=None, ge=5, le=1440)
+    notes: str | None = Field(default=None, max_length=1000)
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class PhysicalUnitAttestIn(BaseModel):
+    operational_status: PhysicalUnitOperationalStatus = "OPERATIONAL"
+    staffing_status: StaffingStatus = "STAFFED"
+    freshness_window_minutes: int | None = Field(default=None, ge=5, le=1440)
+    reason: str | None = Field(default=None, max_length=500)
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class InventoryModeUpdateIn(BaseModel):
+    tracking_mode: InventoryTrackingMode
+
+
+class EncounterCreateIn(BaseModel):
+    patient_id: int | None = None
+    emergency_case_id: int | None = None
+    encounter_type: EncounterType = "EMERGENCY_WALK_IN"
+    temporary_display_name: str | None = Field(default=None, max_length=160)
+    temporary_phone: str | None = Field(default=None, max_length=40)
+    temporary_demographics_notes: str | None = Field(default=None, max_length=1000)
+    department_id: int | None = None
+    ward_id: int | None = None
+    room_id: int | None = None
+    operational_notes: str | None = Field(default=None, max_length=1000)
+
+
+class EncounterRegisterIn(BaseModel):
+    patient_id: int | None = None
+    temporary_display_name: str | None = Field(default=None, max_length=160)
+    temporary_phone: str | None = Field(default=None, max_length=40)
+    temporary_demographics_notes: str | None = Field(default=None, max_length=1000)
+    department_id: int | None = None
+    ward_id: int | None = None
+    room_id: int | None = None
+    operational_notes: str | None = Field(default=None, max_length=1000)
+    encounter_status: EncounterStatus | None = None
+
+
+class AllocationCreateIn(BaseModel):
+    physical_resource_unit_id: int
+    patient_encounter_id: int | None = None
+    emergency_case_id: int | None = None
+    resource_reservation_id: int | None = None
+    occupy_immediately: bool = False
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class AllocationReassignIn(BaseModel):
+    new_physical_resource_unit_id: int
+    reason: str = Field(..., min_length=2, max_length=500)
+
+
+class AllocationReleaseIn(BaseModel):
+    release_reason: str = Field(..., min_length=2, max_length=160)
+    mark_cleaning: bool = True
+    mark_maintenance: bool = False
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class EncounterTransferIn(BaseModel):
+    to_department_id: int | None = None
+    to_ward_id: int | None = None
+    to_room_id: int | None = None
+    to_bed_id: int | None = None
+    movement_reason: str = Field(..., min_length=2, max_length=255)
+    clinical_authorization_ref: str | None = Field(default=None, max_length=120)
+    authorized_by_doctor_user_id: int | None = None
+

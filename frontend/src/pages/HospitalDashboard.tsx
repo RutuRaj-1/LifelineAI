@@ -21,11 +21,15 @@ import {
   StaffMembershipItem,
   StaffInvitationItem,
   VerificationEventItem,
+  hospitalInventoryApi,
+  PhysicalResourceUnitItem,
 } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useEmergencyEvents } from "../lib/ws";
 import { TYPE_LABEL, priorityLabel, timeAgo } from "../lib/format";
 import StatusStepper from "../components/StatusStepper";
+import PhysicalBedBoardPanel from "../components/hospital/PhysicalBedBoardPanel";
+import EncounterRegistryPanel from "../components/hospital/EncounterRegistryPanel";
 import {
   EmergencyStatusBadge,
   ReferralStatusBadge,
@@ -41,7 +45,16 @@ interface Resource {
   freshness_status?: string;
 }
 
-type TabKey = "queue" | "referrals" | "resources" | "profile" | "departments" | "capabilities" | "staff";
+type TabKey =
+  | "queue"
+  | "referrals"
+  | "resources"
+  | "bed_board"
+  | "encounters"
+  | "profile"
+  | "departments"
+  | "capabilities"
+  | "staff";
 
 export default function HospitalDashboard() {
   const { me } = useAuth();
@@ -79,6 +92,10 @@ export default function HospitalDashboard() {
   const [clarifyQuestion, setClarifyQuestion] = useState("");
   const [actionInProgress, setActionInProgress] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [bindBedRef, setBindBedRef] = useState<ReferralItem | null>(null);
+  const [availableBedsForBind, setAvailableBedsForBind] = useState<PhysicalResourceUnitItem[]>([]);
+  const [selectedBedToBind, setSelectedBedToBind] = useState<string>("");
+  const [bindingBed, setBindingBed] = useState(false);
 
   // Operational Resource Intelligence (Prompt 06)
   const [operationalResources, setOperationalResources] = useState<OperationalResource[]>([]);
@@ -264,26 +281,67 @@ export default function HospitalDashboard() {
     }
   }
 
-  useEffect(() => {
-    refreshQueue();
-    loadOperationalResources();
-    loadIncomingReferrals();
-  }, [refreshQueue, loadOperationalResources, loadIncomingReferrals]);
+  async function openBindBedPicker(refItem: ReferralItem) {
+    setBindBedRef(refItem);
+    setSelectedBedToBind("");
+    try {
+      const res = await hospitalInventoryApi.listPhysicalUnits({ display_status: "Available" });
+      setAvailableBedsForBind(res.items);
+    } catch {
+      setAvailableBedsForBind([]);
+    }
+  }
+
+  async function handleBindBedToReferral() {
+    if (!bindBedRef || !selectedBedToBind || !bindBedRef.active_reservation_id) return;
+    setBindingBed(true);
+    try {
+      await hospitalInventoryApi.createAllocation({
+        physical_resource_unit_id: Number(selectedBedToBind),
+        resource_reservation_id: bindBedRef.active_reservation_id,
+        emergency_case_id: bindBedRef.emergency_case_id,
+      });
+      setBindBedRef(null);
+      setSelectedBedToBind("");
+      loadIncomingReferrals();
+      loadOperationalResources();
+      refreshQueue();
+      setRegistryMessage(`Physical bed bound to Referral #${bindBedRef.id}.`);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : "Failed to bind physical bed");
+    } finally {
+      setBindingBed(false);
+    }
+  }
 
   useEffect(() => {
-    if (activeTab === "resources") {
+    if (!perms.length) return;
+    if (perms.includes("ENCOUNTER_OPERATIONAL_READ")) refreshQueue();
+    if (perms.includes("RESOURCE_READ") || perms.includes("PHYSICAL_RESOURCE_READ")) {
       loadOperationalResources();
-    } else if (activeTab === "referrals") {
-      loadIncomingReferrals();
-    } else if (activeTab !== "queue") {
       loadRegistry();
     }
-  }, [activeTab, loadRegistry, loadOperationalResources, loadIncomingReferrals]);
+    if (perms.includes("REFERRAL_REVIEW")) loadIncomingReferrals();
+  }, [perms, refreshQueue, loadOperationalResources, loadIncomingReferrals, loadRegistry]);
+
+  useEffect(() => {
+    if (!perms.length) return;
+    if (activeTab === "resources" && perms.includes("RESOURCE_READ")) {
+      loadOperationalResources();
+    } else if (activeTab === "referrals" && perms.includes("REFERRAL_REVIEW")) {
+      loadIncomingReferrals();
+    } else if (activeTab === "bed_board" || activeTab === "encounters") {
+      loadRegistry();
+      if (perms.includes("RESOURCE_READ")) loadOperationalResources();
+    } else if (activeTab !== "queue" && activeTab !== "staff") {
+      loadRegistry();
+    }
+  }, [activeTab, perms, loadRegistry, loadOperationalResources, loadIncomingReferrals]);
 
   useEmergencyEvents(() => {
-    refreshQueue();
-    loadOperationalResources();
-    loadIncomingReferrals();
+    if (perms.includes("ENCOUNTER_OPERATIONAL_READ")) refreshQueue();
+    if (perms.includes("RESOURCE_READ")) loadOperationalResources();
+    if (perms.includes("REFERRAL_REVIEW")) loadIncomingReferrals();
   });
 
   useEffect(() => {
@@ -465,7 +523,7 @@ export default function HospitalDashboard() {
   function openAttestModal(r: OperationalResource) {
     setAttestModalResource(r);
     setAttestForm({
-      staffed_capacity: r.staffed_capacity,
+      staffed_capacity: r.staffed_capacity ?? 0,
       occupied_count: r.occupied_count,
       maintenance_count: r.maintenance_count,
       operational_status: r.operational_status,
@@ -545,7 +603,9 @@ export default function HospitalDashboard() {
   useEffect(() => {
     if (!perms.length) return;
     if (activeTab === "queue" && !perms.includes("ENCOUNTER_OPERATIONAL_READ")) {
-      if (perms.includes("REFERRAL_REVIEW")) setActiveTab("referrals");
+      if (perms.includes("ENCOUNTER_READ_OPERATIONAL")) setActiveTab("encounters");
+      else if (perms.includes("PHYSICAL_RESOURCE_READ")) setActiveTab("bed_board");
+      else if (perms.includes("REFERRAL_REVIEW")) setActiveTab("referrals");
       else if (perms.includes("RESOURCE_READ")) setActiveTab("resources");
       else if (perms.includes("HOSPITAL_STAFF_MANAGE")) setActiveTab("staff");
     }
@@ -633,6 +693,30 @@ export default function HospitalDashboard() {
               }`}
             >
               🩺 Operational Resources ({operationalResources.length || resources.length})
+            </button>
+          )}
+          {hasPerm("PHYSICAL_RESOURCE_READ") && (
+            <button
+              onClick={() => setActiveTab("bed_board")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === "bed_board"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
+              }`}
+            >
+              🛏️ Bed Board & Wards
+            </button>
+          )}
+          {hasPerm("ENCOUNTER_READ_OPERATIONAL") && (
+            <button
+              onClick={() => setActiveTab("encounters")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === "encounters"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
+              }`}
+            >
+              🗂️ Reception & Encounters
             </button>
           )}
           {hasPerm("HOSPITAL_PROFILE_MANAGE") && (
@@ -779,6 +863,33 @@ export default function HospitalDashboard() {
                   </span>
                 </div>
                 <StatusStepper status={selected.status} />
+                {selected.encounter && (
+                  <div className="rounded-lg border border-teal-200 bg-teal-50/60 px-3 py-2 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-semibold font-mono">{selected.encounter.encounter_reference}</span>
+                      {" · "}
+                      <span className="uppercase">{selected.encounter.encounter_status}</span>
+                      {selected.encounter.active_allocation ? (
+                        <span className="ml-2 font-medium">
+                          · Bed: <span className="font-mono">{selected.encounter.active_allocation.unit_code || `Unit #${selected.encounter.active_allocation.physical_resource_unit_id}`}</span>
+                          {selected.encounter.active_allocation.ward_name ? ` (${selected.encounter.active_allocation.ward_name}${selected.encounter.active_allocation.room_number ? ` / ${selected.encounter.active_allocation.room_number}` : ""})` : ""}
+                          {" ["}{selected.encounter.active_allocation.allocation_status}{"]"}
+                        </span>
+                      ) : (
+                        <span className="ml-2 text-amber-800">· No physical bed assigned yet</span>
+                      )}
+                    </div>
+                    {hasPerm("ENCOUNTER_READ_OPERATIONAL") && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("encounters")}
+                        className="text-[11px] font-semibold text-teal-800 underline"
+                      >
+                        Manage Bed / Transfer →
+                      </button>
+                    )}
+                  </div>
+                )}
                 <p className="text-sm text-navy-900/80">
                   <span className="font-medium">Reported symptoms:</span> {selected.symptoms || "—"}</p>
 
@@ -1089,6 +1200,21 @@ export default function HospitalDashboard() {
                         <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded border border-emerald-200">
                           ✓ Accepted & Capacity Reserved
                         </span>
+                        {r.physical_allocation ? (
+                          <span className="text-xs font-semibold text-teal-800 bg-teal-50 px-2.5 py-1 rounded border border-teal-200">
+                            🛏️ {r.physical_allocation.unit_code || `Unit #${r.physical_allocation.physical_resource_unit_id}`} ({r.physical_allocation.allocation_status})
+                          </span>
+                        ) : (
+                          r.active_reservation_id && hasPerm("BED_ASSIGN") && (
+                            <button
+                              type="button"
+                              onClick={() => openBindBedPicker(r)}
+                              className="btn-secondary text-xs"
+                            >
+                              🛏️ Bind Physical Bed
+                            </button>
+                          )
+                        )}
                         <button
                           onClick={async () => {
                             try {
@@ -1429,6 +1555,66 @@ export default function HospitalDashboard() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* --- TAB: BED BOARD & WARDS (Prompt 06) --- */}
+      {activeTab === "bed_board" && (
+        <PhysicalBedBoardPanel
+          departments={departments}
+          perms={perms}
+          operationalResources={operationalResources}
+          onRefreshParent={() => {
+            loadOperationalResources();
+            if (hasPerm("ENCOUNTER_OPERATIONAL_READ")) refreshQueue();
+          }}
+        />
+      )}
+
+      {/* --- TAB: RECEPTION & PATIENT ENCOUNTERS (Prompt 06) --- */}
+      {activeTab === "encounters" && (
+        <EncounterRegistryPanel
+          departments={departments}
+          doctors={doctors}
+          perms={perms}
+          onRefreshParent={() => {
+            if (hasPerm("RESOURCE_READ")) loadOperationalResources();
+            if (hasPerm("ENCOUNTER_OPERATIONAL_READ")) refreshQueue();
+          }}
+        />
+      )}
+
+      {bindBedRef && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-900/40 p-4">
+          <div className="card w-full max-w-md p-5 space-y-4">
+            <h3 className="font-display text-lg font-bold text-navy-900">Bind Physical Bed to Referral #{bindBedRef.id}</h3>
+            <p className="text-xs text-navy-900/70">
+              Select an operational, staffed, available physical unit to bind to Reservation #{bindBedRef.active_reservation_id}.
+            </p>
+            <select
+              className="input text-xs w-full"
+              value={selectedBedToBind}
+              onChange={(e) => setSelectedBedToBind(e.target.value)}
+            >
+              <option value="">Select available physical unit…</option>
+              {availableBedsForBind.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.unit_code} ({u.resource_type} · {u.unit_name})
+                </option>
+              ))}
+            </select>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setBindBedRef(null)} className="btn-secondary text-xs">Cancel</button>
+              <button
+                type="button"
+                disabled={!selectedBedToBind || bindingBed}
+                onClick={handleBindBedToReferral}
+                className="btn-primary text-xs"
+              >
+                {bindingBed ? "Binding..." : "Confirm Physical Binding"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

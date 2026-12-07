@@ -12,12 +12,21 @@ Calculates usable capacity based on:
 """
 from datetime import datetime, timedelta, timezone
 import logging
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
 
 from ..events import hub
-from ..models import HospitalResource, ResourceReservation, ResourceStatusHistory
+from ..models import (
+    HospitalDepartment,
+    HospitalResource,
+    HospitalRoom,
+    HospitalWard,
+    PhysicalResourceUnit,
+    ResourceAllocation,
+    ResourceReservation,
+    ResourceStatusHistory,
+)
 from . import runner
 
 logger = logging.getLogger("lifeline.resource_service")
@@ -107,22 +116,51 @@ def expire_stale_reservations(db: Session, resource_id: int | None = None) -> in
 
 def get_active_reserved_holds(db: Session, resource_id: int) -> int:
     """
-    Calculates active held units consuming capacity.
-    Active holds include 'HELD' (not expired) and 'CONFIRMED' (awaiting consumption).
-    'RELEASED', 'EXPIRED', and 'CONSUMED' do not consume reservation holds.
+    Calculates active held units consuming capacity:
+    - Referral reservations in HELD / CONFIRMED state.
+    - For UNIT_TRACKED resources: physical ResourceAllocations in HELD / RESERVED
+      without a covering HELD / CONFIRMED referral reservation (walk-ins or arrived
+      encounters awaiting physical bed placement), preventing double-counting.
     """
-    # Clean up stale holds first
     expire_stale_reservations(db, resource_id)
 
-    holds_sum = (
+    referral_holds = int(
         db.query(func.coalesce(func.sum(ResourceReservation.quantity), 0))
         .filter(
             ResourceReservation.hospital_resource_id == resource_id,
             ResourceReservation.reservation_status.in_(["HELD", "CONFIRMED"]),
         )
         .scalar()
+        or 0
     )
-    return int(holds_sum or 0)
+
+    resource = db.get(HospitalResource, resource_id)
+    if not resource or getattr(resource, "tracking_mode", "AGGREGATE_ONLY") != "UNIT_TRACKED":
+        return referral_holds
+
+    covered_res_subq = (
+        db.query(ResourceReservation.id)
+        .filter(ResourceReservation.reservation_status.in_(["HELD", "CONFIRMED"]))
+    )
+    unit_only_holds = int(
+        db.query(func.count(ResourceAllocation.id))
+        .join(
+            PhysicalResourceUnit,
+            ResourceAllocation.physical_resource_unit_id == PhysicalResourceUnit.id,
+        )
+        .filter(
+            PhysicalResourceUnit.hospital_resource_id == resource_id,
+            PhysicalResourceUnit.archived_at.is_(None),
+            ResourceAllocation.allocation_status.in_(["HELD", "RESERVED"]),
+            or_(
+                ResourceAllocation.resource_reservation_id.is_(None),
+                ~ResourceAllocation.resource_reservation_id.in_(covered_res_subq),
+            ),
+        )
+        .scalar()
+        or 0
+    )
+    return referral_holds + unit_only_holds
 
 
 def calculate_usable_capacity(resource: HospitalResource, active_holds: int = 0) -> int:
@@ -507,11 +545,14 @@ def consume_reservation(
     res.updated_at = now
     db.flush()
 
-    # Shift from reservation hold to active occupancy
+    # Shift from reservation hold to active occupancy (or reconcile unit-tracked capacity)
     if res.hospital_resource:
-        res.hospital_resource.occupied_count = (res.hospital_resource.occupied_count or 0) + res.quantity
-        res.hospital_resource.updated_at = now
-        sync_legacy_available(db, res.hospital_resource)
+        if getattr(res.hospital_resource, "tracking_mode", "AGGREGATE_ONLY") == "UNIT_TRACKED":
+            reconcile_unit_tracked_resource(db, res.hospital_resource, commit=False)
+        else:
+            res.hospital_resource.occupied_count = (res.hospital_resource.occupied_count or 0) + res.quantity
+            res.hospital_resource.updated_at = now
+            sync_legacy_available(db, res.hospital_resource)
 
     if commit:
         db.commit()
@@ -523,3 +564,255 @@ def consume_reservation(
                 calculate_freshness(res.hospital_resource),
             )
     return res
+
+
+# ==============================================================================
+# Unit-Level Physical Readiness & Aggregate-to-Physical Reconciliation (Prompt 06)
+# ==============================================================================
+
+
+def calculate_unit_freshness(unit: PhysicalResourceUnit, now: datetime | None = None) -> str:
+    """Classifies freshness of an individual physical unit."""
+    if unit.archived_at is not None or unit.operational_status in ("NON_OPERATIONAL", "CLOSED", "SUSPENDED"):
+        return "SUSPENDED"
+    if not unit.last_verified_at:
+        return "UNKNOWN"
+    current = now or utc_now()
+    last_v = unit.last_verified_at
+    if last_v.tzinfo is None:
+        last_v = last_v.replace(tzinfo=timezone.utc)
+    window_minutes = unit.freshness_window_minutes or 60
+    if (current - last_v).total_seconds() <= window_minutes * 60:
+        return "FRESH"
+    return "STALE"
+
+
+def is_unit_eligible_for_allocation(db: Session, unit: PhysicalResourceUnit) -> tuple[bool, str]:
+    """Determines whether an individual physical unit is eligible for a new reservation/occupancy."""
+    if unit.archived_at is not None:
+        return False, f"Unit {unit.unit_code} is archived."
+    if unit.allocation_state != "UNALLOCATED":
+        return False, f"Unit {unit.unit_code} is already {unit.allocation_state}."
+    dept = db.get(HospitalDepartment, unit.department_id)
+    if not dept or dept.operational_status not in ("ACTIVE", "LIMITED"):
+        return False, "Parent department is inactive or closed."
+    if unit.ward_id is not None:
+        ward = db.get(HospitalWard, unit.ward_id)
+        if not ward or ward.archived_at is not None or ward.operational_status not in ("ACTIVE", "LIMITED"):
+            return False, "Parent ward is closed, archived, or inactive."
+    if unit.room_id is not None:
+        room = db.get(HospitalRoom, unit.room_id)
+        if not room or room.archived_at is not None or room.operational_status != "ACTIVE":
+            return False, f"Parent room is unavailable ({room.operational_status if room else 'MISSING'})."
+    if unit.operational_status != "OPERATIONAL":
+        return False, f"Unit {unit.unit_code} operational status is {unit.operational_status}."
+    if unit.staffing_status != "STAFFED":
+        return False, f"Unit {unit.unit_code} staffing status is {unit.staffing_status}."
+    freshness = calculate_unit_freshness(unit)
+    if freshness != "FRESH":
+        return False, f"Unit {unit.unit_code} readiness attestation is {freshness}."
+    return True, "FRESH"
+
+
+def derive_unit_display_status(db: Session, unit: PhysicalResourceUnit) -> str:
+    """Derives clear user-facing bed board label without conflating underlying states."""
+    if unit.archived_at is not None:
+        return "Unavailable"
+    if unit.allocation_state == "OCCUPIED":
+        return "Occupied"
+    if unit.allocation_state in ("HELD", "RESERVED"):
+        return "Reserved"
+    if unit.operational_status == "CLEANING":
+        return "Cleaning"
+    if unit.operational_status == "MAINTENANCE":
+        return "Maintenance"
+    if unit.operational_status in ("NON_OPERATIONAL", "CLOSED", "SUSPENDED"):
+        return "Unavailable"
+    if unit.ward_id:
+        ward = db.get(HospitalWard, unit.ward_id)
+        if not ward or ward.operational_status not in ("ACTIVE", "LIMITED"):
+            return "Unavailable"
+    if unit.room_id:
+        room = db.get(HospitalRoom, unit.room_id)
+        if not room or room.operational_status != "ACTIVE":
+            return "Cleaning" if room and room.operational_status == "CLEANING" else (
+                "Maintenance" if room and room.operational_status == "MAINTENANCE" else "Unavailable"
+            )
+    if unit.staffing_status == "UNSTAFFED":
+        return "Unstaffed"
+    if unit.staffing_status == "UNKNOWN" or calculate_unit_freshness(unit) == "UNKNOWN":
+        return "Unknown"
+    if calculate_unit_freshness(unit) == "STALE":
+        return "Unavailable"
+    return "Available"
+
+
+def reconcile_unit_tracked_resource(
+    db: Session,
+    resource: HospitalResource,
+    *,
+    commit: bool = False,
+) -> HospitalResource:
+    """Authoritative reconciliation of HospitalResource aggregates from individual PhysicalResourceUnit rows."""
+    if getattr(resource, "tracking_mode", "AGGREGATE_ONLY") != "UNIT_TRACKED":
+        sync_legacy_available(db, resource)
+        if commit:
+            db.commit()
+            db.refresh(resource)
+        return resource
+
+    units = (
+        db.query(PhysicalResourceUnit)
+        .filter(
+            PhysicalResourceUnit.hospital_id == resource.hospital_id,
+            PhysicalResourceUnit.resource_type == resource.resource_type,
+            PhysicalResourceUnit.archived_at.is_(None),
+        )
+        .all()
+    )
+    now = utc_now()
+    for u in units:
+        if u.hospital_resource_id != resource.id:
+            u.hospital_resource_id = resource.id
+
+    physical_total = len(units)
+    staffed_units = [u for u in units if u.staffing_status == "STAFFED"]
+    occupied_count = sum(1 for u in units if u.allocation_state == "OCCUPIED")
+    cleaning_count = sum(1 for u in units if u.allocation_state != "OCCUPIED" and u.operational_status == "CLEANING")
+
+    ready_staffed_free_or_held = 0
+    unready_staffed_count = 0
+    latest_verified: datetime | None = None
+
+    for u in units:
+        if u.last_verified_at:
+            lv = u.last_verified_at if u.last_verified_at.tzinfo else u.last_verified_at.replace(tzinfo=timezone.utc)
+            if latest_verified is None or lv > latest_verified:
+                latest_verified = lv
+
+    for u in staffed_units:
+        if u.allocation_state == "OCCUPIED":
+            continue
+        dept = db.get(HospitalDepartment, u.department_id)
+        dept_ok = bool(dept and dept.operational_status in ("ACTIVE", "LIMITED"))
+        ward_ok = True
+        if u.ward_id is not None:
+            ward = db.get(HospitalWard, u.ward_id)
+            ward_ok = bool(ward and ward.archived_at is None and ward.operational_status in ("ACTIVE", "LIMITED"))
+        room_ok = True
+        if u.room_id is not None:
+            room = db.get(HospitalRoom, u.room_id)
+            room_ok = bool(room and room.archived_at is None and room.operational_status == "ACTIVE")
+        fresh_ok = calculate_unit_freshness(u, now) == "FRESH"
+        if u.operational_status == "OPERATIONAL" and dept_ok and ward_ok and room_ok and fresh_ok:
+            ready_staffed_free_or_held += 1
+        else:
+            unready_staffed_count += 1
+
+    resource.total = physical_total
+    resource.occupied_count = occupied_count
+    resource.cleaning_count = cleaning_count
+    resource.maintenance_count = unready_staffed_count
+    if physical_total == 0 or all(u.staffing_status == "UNKNOWN" for u in units):
+        resource.staffed_capacity = None
+        resource.operational_status = "UNKNOWN"
+    else:
+        resource.staffed_capacity = len(staffed_units)
+        if ready_staffed_free_or_held > 0 or occupied_count > 0:
+            resource.operational_status = "FUNCTIONAL"
+        elif cleaning_count > 0 or unready_staffed_count > 0:
+            resource.operational_status = "MAINTENANCE"
+        else:
+            resource.operational_status = "UNSTAFFED"
+
+    if latest_verified is not None:
+        resource.last_verified_at = latest_verified
+    resource.updated_at = now
+
+    active_holds = get_active_reserved_holds(db, resource.id)
+    usable = calculate_usable_capacity(resource, active_holds)
+    resource.available = usable
+
+    if commit:
+        db.commit()
+        db.refresh(resource)
+    else:
+        db.flush()
+    return resource
+
+
+def set_resource_tracking_mode(
+    db: Session,
+    resource: HospitalResource,
+    new_mode: str,
+    user_id: int | None,
+    *,
+    commit: bool = True,
+) -> HospitalResource:
+    """Explicitly switches tracking mode between AGGREGATE_ONLY and UNIT_TRACKED without silent accounting corruption."""
+    norm = new_mode.strip().upper()
+    if norm not in ("AGGREGATE_ONLY", "UNIT_TRACKED"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Unsupported tracking_mode '{new_mode}'.")
+    current_mode = getattr(resource, "tracking_mode", "AGGREGATE_ONLY")
+    if current_mode == norm:
+        return resource
+
+    if norm == "AGGREGATE_ONLY":
+        active_unit_allocs = (
+            db.query(ResourceAllocation)
+            .join(PhysicalResourceUnit, ResourceAllocation.physical_resource_unit_id == PhysicalResourceUnit.id)
+            .filter(
+                PhysicalResourceUnit.hospital_id == resource.hospital_id,
+                PhysicalResourceUnit.resource_type == resource.resource_type,
+                ResourceAllocation.allocation_status.in_(["HELD", "RESERVED", "OCCUPIED"]),
+            )
+            .count()
+        )
+        if active_unit_allocs > 0:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Cannot switch to AGGREGATE_ONLY while individual physical allocations remain active.",
+            )
+        resource.tracking_mode = "AGGREGATE_ONLY"
+        sync_legacy_available(db, resource)
+    else:
+        referral_holds = int(
+            db.query(func.coalesce(func.sum(ResourceReservation.quantity), 0))
+            .filter(
+                ResourceReservation.hospital_resource_id == resource.id,
+                ResourceReservation.reservation_status.in_(["HELD", "CONFIRMED"]),
+            )
+            .scalar()
+            or 0
+        )
+        eligible_units = 0
+        for u in (
+            db.query(PhysicalResourceUnit)
+            .filter(
+                PhysicalResourceUnit.hospital_id == resource.hospital_id,
+                PhysicalResourceUnit.resource_type == resource.resource_type,
+                PhysicalResourceUnit.archived_at.is_(None),
+            )
+            .all()
+        ):
+            ok, _ = is_unit_eligible_for_allocation(db, u)
+            if ok:
+                eligible_units += 1
+        if referral_holds > eligible_units:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Cannot switch to UNIT_TRACKED: {referral_holds} active holds exceed {eligible_units} eligible physical units.",
+            )
+        resource.tracking_mode = "UNIT_TRACKED"
+        reconcile_unit_tracked_resource(db, resource, commit=False)
+
+    if user_id:
+        resource.verified_by_user_id = user_id
+    resource.updated_at = utc_now()
+    if commit:
+        db.commit()
+        db.refresh(resource)
+        broadcast_resource_update(resource, resource.available, calculate_freshness(resource))
+    else:
+        db.flush()
+    return resource

@@ -4,7 +4,7 @@
 
 [![Event Verification](https://img.shields.io/badge/Off%20Campus%20Code-2J3A5Z-blue?style=for-the-badge&logo=github)](https://github.com/RutuRaj-1/LifelineAI)
 [![Build Status](https://img.shields.io/badge/Build-Passing-emerald?style=for-the-badge&logo=githubactions)](https://github.com/RutuRaj-1/LifelineAI)
-[![Tests Passing](https://img.shields.io/badge/Tests-93%2F93%20Passed%20(100%25)-success?style=for-the-badge&logo=pytest)](https://github.com/RutuRaj-1/LifelineAI)
+[![Tests Passing](https://img.shields.io/badge/Tests-98%2F98%20Passed%20(100%25)-success?style=for-the-badge&logo=pytest)](https://github.com/RutuRaj-1/LifelineAI)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%7C%20TypeScript%20%7C%20Vite-61DAFB?style=for-the-badge&logo=react)](https://github.com/RutuRaj-1/LifelineAI)
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%7C%20Python%203.14-009688?style=for-the-badge&logo=fastapi)](https://github.com/RutuRaj-1/LifelineAI)
 [![Architecture](https://img.shields.io/badge/AI%20Governance-Non--Diagnostic%20RAG-indigo?style=for-the-badge&logo=openai)](https://github.com/RutuRaj-1/LifelineAI)
@@ -206,6 +206,7 @@ LifeLine AI starts with a **clean, unpopulated database** (zero pre-seeded hospi
 - **Platform Administrator Bootstrap (`create-admin` CLI):** Provision the first authorized Platform Administrator on an empty migrated database using `python -m backend.app.cli create-admin --email <email> --full-name "<name>" --password "<password>"`. No hardcoded admin credentials or seed scripts exist.
 - **Hospital Onboarding & Institutional Verification (`/hospital/apply`):** Healthcare institutions apply online, upload supporting registration/license documentation into isolated private storage, respond to admin clarifications on `/admin`, and upon approval automatically activate a verified `Hospital` and `HOSPITAL_ADMIN` membership with zero fabricated departments or bed counts.
 - **Institutional Staff & Doctor Credential Governance (`/hospital` & `/doctor`):** Hospital Administrators invite staff with single-use SHA-256 tokens (`/hospital/accept-invite`) across explicit sub-roles (`HOSPITAL_ADMIN`, `RECEPTIONIST`, `RESOURCE_MANAGER`, `EMERGENCY_COORDINATOR`, `DOCTOR`). Physicians submit medical registration evidence on `/doctor` (`PENDING_REVIEW -> VERIFIED`) before gaining assignment eligibility or clinical sign-off authority.
+- **Physical Resource Inventory, Bed Board & Reception Encounter Registry (`/hospital`):** Verified hospitals configure their own department-scoped **wards, rooms, and physical beds/devices** (`ER_BED`, `ICU_BED`, `OT`, `VENTILATOR`, etc.), track physical readiness & staffing (`OPERATIONAL` vs `CLEANING`/`MAINTENANCE` + `STAFFED`/`UNSTAFFED` + staleness), explicitly bind specific physical beds to accepted referral reservations without double-counting, register referral arrivals and walk-in/temporary unidentified encounters (`EMERGENCY_WALK_IN`), and execute auditable internal patient transfers (`ICU`/`OT` escalation requires verified physician authorization).
 
 ---
 
@@ -219,11 +220,11 @@ pytest backend/tests -v
 ```
 
 ```
-93 passed across 20 isolated test modules (backend/test.db & backend/.test_uploads/)
+98 passed across 21 isolated test modules (backend/test.db & backend/.test_uploads/)
 ```
 
-- **Frontend Compilation:** `npm run build` runs with strict TypeScript checking (`tsc -b && vite build`) with **0 errors**.
-- **Migration Reversibility:** Verified reversible upgrade and downgrade across full Alembic chain (`001 -> 009 -> 001 -> base -> head`).
+- **Frontend Compilation:** `npm run build` runs with strict TypeScript checking (`tsc -b && vite build`) with **0 errors** (62 modules).
+- **Migration Reversibility:** Verified reversible upgrade and downgrade across full Alembic chain (`001 -> 010 -> 009 -> 001 -> base -> head`).
 
 ---
 
@@ -245,7 +246,7 @@ LifeLineAI/
 ├── PROJECT.md                       # Comprehensive platform architecture & phase documentation
 ├── README.md                        # Master project documentation & event submission
 ├── alembic.ini                      # Database migration configuration
-├── alembic/                         # Reversible schema revisions (001 through 009)
+├── alembic/                         # Reversible schema revisions (001 through 010)
 │   └── versions/
 ├── backend/
 │   ├── app/
@@ -254,9 +255,9 @@ LifeLineAI/
 │   │   ├── models.py                # Complete SQLAlchemy relational domain models
 │   │   ├── schemas.py               # Pydantic v2 data validation schemas
 │   │   ├── security.py              # JWT authentication, sub-role RBAC & clinical credential dependencies
-│   │   ├── routers/                 # Modular API controllers (Patient, Onboarding, Staff, Admin, Doctor, Hospital, etc.)
-│   │   └── services/                # Business logic, institutional access, household governance, reminder & handover services
-│   ├── tests/                       # 20 test suites covering 93 unit & integration tests
+│   │   ├── routers/                 # Modular API controllers (Patient, Onboarding, Staff, Admin, Doctor, Hospital, Inventory, Encounters)
+│   │   └── services/                # Business logic, institutional access, inventory/bed allocation, encounters, movement & handover services
+│   ├── tests/                       # 21 test suites covering 98 unit & integration tests
 │   └── requirements.txt             # Python dependencies
 ├── frontend/
 │   ├── src/

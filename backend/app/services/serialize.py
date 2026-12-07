@@ -15,15 +15,21 @@ from ..models import (
     HospitalDepartment,
     HospitalOnboardingApplication,
     HospitalResource,
+    HospitalRoom,
     HospitalStaffInvitation,
     HospitalStaffMembership,
     HospitalVerificationEvent,
+    HospitalWard,
     InstitutionalVerificationDocument,
     MedicalReport,
     Patient,
     PatientClinicalFact,
+    PatientEncounter,
+    PatientMovementHistory,
+    PhysicalResourceUnit,
     ReferralRequest,
     ReferralResponse,
+    ResourceAllocation,
     ResourceReservation,
     ResourceStatusHistory,
 )
@@ -196,8 +202,10 @@ def resource_dict(r: HospitalResource, active_holds: int = 0, detail: bool = Fal
         "resource_type": r.resource_type,
         "total": r.total,
         "physical_capacity": r.total,
+        "tracking_mode": getattr(r, "tracking_mode", "AGGREGATE_ONLY"),
         "staffed_capacity": r.staffed_capacity,
         "occupied_count": occupied,
+        "cleaning_count": getattr(r, "cleaning_count", 0) or 0,
         "maintenance_count": maintenance,
         "active_reserved_holds": active_holds,
         "usable_capacity": usable,
@@ -220,14 +228,18 @@ def resource_history_dict(h: ResourceStatusHistory) -> dict:
     return {
         "id": h.id,
         "hospital_resource_id": h.hospital_resource_id,
+        "physical_resource_unit_id": getattr(h, "physical_resource_unit_id", None),
         "previous_status": h.previous_status,
         "new_status": h.new_status,
+        "previous_staffing_status": getattr(h, "previous_staffing_status", None),
+        "new_staffing_status": getattr(h, "new_staffing_status", None),
         "previous_available_count": h.previous_available_count,
         "new_available_count": h.new_available_count,
         "verification_source": h.verification_source,
         "verified_by_user_id": h.verified_by_user_id,
         "verified_at": h.verified_at.isoformat() if h.verified_at else None,
         "remarks": h.remarks,
+        "reason": getattr(h, "reason", None),
         "created_at": h.created_at.isoformat() if h.created_at else None,
     }
 
@@ -316,6 +328,21 @@ def case_dict(c: EmergencyCase, role: str, detail: bool = False) -> dict:
             "emergency_contacts": p.emergency_contacts or [],
         })
         out["checklist"] = c.checklist or []
+        if role in ("hospital", "doctor", "admin"):
+            from sqlalchemy.orm import object_session
+
+            sess = object_session(c)
+            if sess is not None and c.id is not None:
+                enc = (
+                    sess.query(PatientEncounter)
+                    .filter(
+                        PatientEncounter.emergency_case_id == c.id,
+                        PatientEncounter.encounter_status != "CANCELLED",
+                    )
+                    .order_by(PatientEncounter.id.desc())
+                    .first()
+                )
+                out["encounter"] = encounter_dict(enc, detail=False) if enc else None
         if detail:
             out["ai_summary"] = c.ai_summary
     return out
@@ -363,6 +390,28 @@ def referral_request_dict(r: ReferralRequest, role: str = "hospital", detail: bo
         "updated_at": r.updated_at.isoformat() if r.updated_at else None,
         "responses": [referral_response_dict(resp) for resp in (r.responses or [])],
     }
+
+    active_resv = next(
+        (resv for resv in (r.reservations or []) if resv.reservation_status in ("HELD", "CONFIRMED", "CONSUMED")),
+        None,
+    )
+    out["active_reservation_id"] = active_resv.id if active_resv else None
+    out["active_reservation_status"] = active_resv.reservation_status if active_resv else None
+    out["physical_allocation"] = None
+    if active_resv is not None:
+        from sqlalchemy.orm import object_session
+
+        sess = object_session(r)
+        if sess is not None:
+            alloc = (
+                sess.query(ResourceAllocation)
+                .filter(
+                    ResourceAllocation.resource_reservation_id == active_resv.id,
+                    ResourceAllocation.allocation_status.in_(["HELD", "RESERVED", "OCCUPIED"]),
+                )
+                .first()
+            )
+            out["physical_allocation"] = allocation_dict(alloc) if alloc else None
 
     # Data minimization: provide only necessary clinical context for receiving hospital or coordinator
     if patient:
@@ -613,3 +662,195 @@ def doctor_credential_dict(cred: DoctorCredential) -> dict:
         "created_at": cred.created_at.isoformat() if cred.created_at else None,
         "updated_at": cred.updated_at.isoformat() if cred.updated_at else None,
     }
+
+
+def ward_dict(w: HospitalWard, unit_counts: dict[str, int] | None = None) -> dict:
+    return {
+        "id": w.id,
+        "hospital_id": w.hospital_id,
+        "department_id": w.department_id,
+        "department_name": w.department.department_name if w.department else None,
+        "ward_name": w.ward_name,
+        "ward_code": w.ward_code,
+        "ward_type": w.ward_type,
+        "floor": w.floor,
+        "operational_status": w.operational_status,
+        "room_count": len([r for r in (w.rooms or []) if r.archived_at is None]),
+        "unit_counts": unit_counts or {},
+        "created_at": w.created_at.isoformat() if w.created_at else None,
+        "updated_at": w.updated_at.isoformat() if w.updated_at else None,
+        "archived_at": w.archived_at.isoformat() if w.archived_at else None,
+    }
+
+
+def room_dict(r: HospitalRoom) -> dict:
+    return {
+        "id": r.id,
+        "hospital_id": r.hospital_id,
+        "ward_id": r.ward_id,
+        "ward_name": r.ward.ward_name if r.ward else None,
+        "department_id": r.ward.department_id if r.ward else None,
+        "room_number": r.room_number,
+        "room_name": r.room_name,
+        "room_type": r.room_type,
+        "operational_status": r.operational_status,
+        "unit_count": len([u for u in (r.units or []) if u.archived_at is None]),
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+        "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+        "archived_at": r.archived_at.isoformat() if r.archived_at else None,
+    }
+
+
+def physical_unit_dict(
+    db: Session,
+    u: PhysicalResourceUnit,
+    *,
+    active_allocation: ResourceAllocation | None = None,
+    include_encounter_ref: bool = True,
+) -> dict:
+    freshness = resource_service.calculate_unit_freshness(u)
+    eligible, eligibility_reason = resource_service.is_unit_eligible_for_allocation(db, u)
+    display_status = resource_service.derive_unit_display_status(db, u)
+
+    encounter_ref = None
+    if include_encounter_ref and active_allocation:
+        if active_allocation.encounter:
+            encounter_ref = active_allocation.encounter.encounter_reference
+        elif active_allocation.emergency_case_id:
+            encounter_ref = f"CASE-{active_allocation.emergency_case_id}"
+
+    return {
+        "id": u.id,
+        "hospital_id": u.hospital_id,
+        "hospital_resource_id": u.hospital_resource_id,
+        "department_id": u.department_id,
+        "department_name": u.department.department_name if u.department else None,
+        "ward_id": u.ward_id,
+        "ward_name": u.ward.ward_name if u.ward else None,
+        "room_id": u.room_id,
+        "room_number": u.room.room_number if u.room else None,
+        "room_name": u.room.room_name if u.room else None,
+        "unit_code": u.unit_code,
+        "unit_name": u.unit_name,
+        "resource_type": u.resource_type,
+        "operational_status": u.operational_status,
+        "staffing_status": u.staffing_status,
+        "allocation_state": u.allocation_state,
+        "freshness_status": freshness,
+        "display_status": display_status,
+        "is_eligible": eligible,
+        "eligibility_reason": eligibility_reason,
+        "freshness_window_minutes": u.freshness_window_minutes,
+        "last_verified_at": u.last_verified_at.isoformat() if u.last_verified_at else None,
+        "verified_by_user_id": u.verified_by_user_id,
+        "notes": u.notes,
+        "active_allocation_id": active_allocation.id if active_allocation else None,
+        "current_encounter_reference": encounter_ref,
+        "created_at": u.created_at.isoformat() if u.created_at else None,
+        "updated_at": u.updated_at.isoformat() if u.updated_at else None,
+        "archived_at": u.archived_at.isoformat() if u.archived_at else None,
+    }
+
+
+def allocation_dict(a: ResourceAllocation) -> dict:
+    u = a.physical_unit
+    return {
+        "id": a.id,
+        "hospital_id": a.hospital_id,
+        "physical_resource_unit_id": a.physical_resource_unit_id,
+        "unit_code": u.unit_code if u else None,
+        "unit_name": u.unit_name if u else None,
+        "resource_type": u.resource_type if u else None,
+        "department_id": u.department_id if u else None,
+        "department_name": u.department.department_name if u and u.department else None,
+        "ward_id": u.ward_id if u else None,
+        "ward_name": u.ward.ward_name if u and u.ward else None,
+        "room_id": u.room_id if u else None,
+        "room_number": u.room.room_number if u and u.room else None,
+        "patient_encounter_id": a.patient_encounter_id,
+        "encounter_reference": a.encounter.encounter_reference if a.encounter else None,
+        "emergency_case_id": a.emergency_case_id,
+        "resource_reservation_id": a.resource_reservation_id,
+        "allocation_status": a.allocation_status,
+        "assigned_by_user_id": a.assigned_by_user_id,
+        "assigned_at": a.assigned_at.isoformat() if a.assigned_at else None,
+        "occupied_at": a.occupied_at.isoformat() if a.occupied_at else None,
+        "released_at": a.released_at.isoformat() if a.released_at else None,
+        "released_by_user_id": a.released_by_user_id,
+        "release_reason": a.release_reason,
+        "notes": a.notes,
+    }
+
+
+def movement_dict(m: PatientMovementHistory) -> dict:
+    return {
+        "id": m.id,
+        "hospital_id": m.hospital_id,
+        "patient_encounter_id": m.patient_encounter_id,
+        "from_department_id": m.from_department_id,
+        "from_department_name": m.from_department.department_name if m.from_department else None,
+        "to_department_id": m.to_department_id,
+        "to_department_name": m.to_department.department_name if m.to_department else None,
+        "from_ward_id": m.from_ward_id,
+        "from_ward_name": m.from_ward.ward_name if m.from_ward else None,
+        "to_ward_id": m.to_ward_id,
+        "to_ward_name": m.to_ward.ward_name if m.to_ward else None,
+        "from_room_id": m.from_room_id,
+        "from_room_number": m.from_room.room_number if m.from_room else None,
+        "to_room_id": m.to_room_id,
+        "to_room_number": m.to_room.room_number if m.to_room else None,
+        "from_bed_id": m.from_bed_id,
+        "from_bed_code": m.from_bed.unit_code if m.from_bed else None,
+        "to_bed_id": m.to_bed_id,
+        "to_bed_code": m.to_bed.unit_code if m.to_bed else None,
+        "movement_reason": m.movement_reason,
+        "clinical_authorization_ref": m.clinical_authorization_ref,
+        "authorized_by_doctor_user_id": m.authorized_by_doctor_user_id,
+        "authorized_by_doctor_name": m.authorized_by_doctor.full_name if m.authorized_by_doctor else None,
+        "recorded_by_user_id": m.recorded_by_user_id,
+        "recorded_by_name": m.recorded_by.full_name if m.recorded_by else None,
+        "moved_at": m.moved_at.isoformat() if m.moved_at else None,
+    }
+
+
+def encounter_dict(e: PatientEncounter, detail: bool = False) -> dict:
+    p = e.patient
+    display_name = p.display_name if p else (e.temporary_display_name or f"Unidentified Patient ({e.encounter_reference})")
+    out = {
+        "id": e.id,
+        "hospital_id": e.hospital_id,
+        "patient_id": e.patient_id,
+        "emergency_case_id": e.emergency_case_id,
+        "encounter_reference": e.encounter_reference,
+        "encounter_type": e.encounter_type,
+        "encounter_status": e.encounter_status,
+        "identity_status": e.identity_status,
+        "patient_display_name": display_name,
+        "contact_phone": p.contact_phone if p else e.temporary_phone,
+        "current_department_id": e.current_department_id,
+        "current_department_name": e.current_department.department_name if e.current_department else None,
+        "current_ward_id": e.current_ward_id,
+        "current_ward_name": e.current_ward.ward_name if e.current_ward else None,
+        "current_room_id": e.current_room_id,
+        "current_room_number": e.current_room.room_number if e.current_room else None,
+        "current_bed_id": e.current_bed_id,
+        "current_bed_code": e.current_bed.unit_code if e.current_bed else None,
+        "arrival_at": e.arrival_at.isoformat() if e.arrival_at else None,
+        "registered_at": e.registered_at.isoformat() if e.registered_at else None,
+        "registered_by_user_id": e.registered_by_user_id,
+        "operational_notes": e.operational_notes,
+        "discharge_at": e.discharge_at.isoformat() if e.discharge_at else None,
+        "closed_at": e.closed_at.isoformat() if e.closed_at else None,
+        "created_at": e.created_at.isoformat() if e.created_at else None,
+        "updated_at": e.updated_at.isoformat() if e.updated_at else None,
+        "active_allocation": None,
+    }
+    active_alloc = next(
+        (a for a in (e.allocations or []) if a.allocation_status in ("HELD", "RESERVED", "OCCUPIED")),
+        None,
+    )
+    out["active_allocation"] = allocation_dict(active_alloc) if active_alloc else None
+    if detail:
+        out["allocations"] = [allocation_dict(a) for a in sorted(e.allocations or [], key=lambda x: x.id, reverse=True)]
+        out["movements"] = [movement_dict(m) for m in sorted(e.movements or [], key=lambda x: x.id, reverse=True)]
+    return out

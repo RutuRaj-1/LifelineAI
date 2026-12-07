@@ -290,10 +290,12 @@ class HospitalResource(Base):
 
     # Operational status and verification additions
     department_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_departments.id", ondelete="SET NULL"), index=True)
+    tracking_mode: Mapped[str] = mapped_column(String(24), default="AGGREGATE_ONLY")  # AGGREGATE_ONLY | UNIT_TRACKED
     operational_status: Mapped[str] = mapped_column(String(30), default="FUNCTIONAL")  # FUNCTIONAL | LIMITED | MAINTENANCE | NON_OPERATIONAL | UNSTAFFED | UNKNOWN
     staffed_capacity: Mapped[int | None] = mapped_column(Integer)
     occupied_count: Mapped[int] = mapped_column(Integer, default=0)
     maintenance_count: Mapped[int] = mapped_column(Integer, default=0)
+    cleaning_count: Mapped[int] = mapped_column(Integer, default=0)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     verified_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     status_source: Mapped[str] = mapped_column(String(40), default="MANUAL")  # MANUAL | INTEGRATION | SENSOR | AUDIT
@@ -311,18 +313,28 @@ class ResourceStatusHistory(Base):
     __tablename__ = "resource_status_history"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    hospital_resource_id: Mapped[int] = mapped_column(ForeignKey("hospital_resources.id", ondelete="CASCADE"), index=True)
+    hospital_resource_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_resources.id", ondelete="CASCADE"), index=True)
+    physical_resource_unit_id: Mapped[int | None] = mapped_column(
+        ForeignKey("physical_resource_units.id", ondelete="CASCADE"), index=True
+    )
     previous_status: Mapped[str | None] = mapped_column(String(30))
     new_status: Mapped[str] = mapped_column(String(30))
+    previous_staffing_status: Mapped[str | None] = mapped_column(String(20))
+    new_staffing_status: Mapped[str | None] = mapped_column(String(20))
     previous_available_count: Mapped[int | None] = mapped_column(Integer)
     new_available_count: Mapped[int] = mapped_column(Integer)
     verification_source: Mapped[str] = mapped_column(String(40), default="MANUAL")
     verified_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     remarks: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
 
-    resource: Mapped["HospitalResource"] = relationship(back_populates="status_history")
+    resource: Mapped["HospitalResource | None"] = relationship(back_populates="status_history")
+    physical_unit: Mapped["PhysicalResourceUnit | None"] = relationship(
+        back_populates="status_history",
+        foreign_keys=[physical_resource_unit_id],
+    )
     verified_by: Mapped["User | None"] = relationship(foreign_keys=[verified_by_user_id])
 
 
@@ -1363,3 +1375,253 @@ class DoctorCredential(Base):
     hospital: Mapped["Hospital"] = relationship()
     submitted_by: Mapped["User"] = relationship(foreign_keys=[submitted_by_user_id])
     reviewed_by: Mapped["User | None"] = relationship(foreign_keys=[reviewed_by_user_id])
+
+
+# ==============================================================================
+# Physical Hospital Resources, Bed Allocation & Patient Encounters (Prompt 06)
+# ==============================================================================
+
+
+class HospitalWard(Base):
+    """Physical or operational ward inside a hospital department."""
+    __tablename__ = "hospital_wards"
+    __table_args__ = (
+        UniqueConstraint("hospital_id", "ward_code", name="uq_hospital_ward_code"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    department_id: Mapped[int] = mapped_column(ForeignKey("hospital_departments.id", ondelete="CASCADE"), index=True)
+    ward_name: Mapped[str] = mapped_column(String(120))
+    ward_code: Mapped[str] = mapped_column(String(40))
+    ward_type: Mapped[str] = mapped_column(String(30), default="GENERAL")  # EMERGENCY | ICU | GENERAL | OBSERVATION | SPECIALTY | OTHER
+    floor: Mapped[str | None] = mapped_column(String(40))
+    operational_status: Mapped[str] = mapped_column(String(30), default="ACTIVE", index=True)  # ACTIVE | LIMITED | CLOSED | ARCHIVED
+    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    hospital: Mapped["Hospital"] = relationship()
+    department: Mapped["HospitalDepartment"] = relationship()
+    rooms: Mapped[list["HospitalRoom"]] = relationship(back_populates="ward", cascade="all, delete-orphan")
+
+
+class HospitalRoom(Base):
+    """Identifiable room, treatment bay, or pod inside a ward."""
+    __tablename__ = "hospital_rooms"
+    __table_args__ = (
+        UniqueConstraint("ward_id", "room_number", name="uq_ward_room_number"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    ward_id: Mapped[int] = mapped_column(ForeignKey("hospital_wards.id", ondelete="CASCADE"), index=True)
+    room_number: Mapped[str] = mapped_column(String(40))
+    room_name: Mapped[str] = mapped_column(String(120))
+    room_type: Mapped[str] = mapped_column(String(40), default="BAY")  # BAY | ISOLATION | PRIVATE | SEMI_PRIVATE | ICU_POD | PROCEDURE | WARD_AREA | OTHER
+    operational_status: Mapped[str] = mapped_column(String(30), default="ACTIVE", index=True)  # ACTIVE | CLEANING | MAINTENANCE | CLOSED | ARCHIVED
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    hospital: Mapped["Hospital"] = relationship()
+    ward: Mapped["HospitalWard"] = relationship(back_populates="rooms")
+    units: Mapped[list["PhysicalResourceUnit"]] = relationship(back_populates="room")
+
+
+class PhysicalResourceUnit(Base):
+    """Individually identifiable bed or tracked clinical resource unit."""
+    __tablename__ = "physical_resource_units"
+    __table_args__ = (
+        UniqueConstraint("hospital_id", "unit_code", name="uq_hospital_physical_unit_code"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    hospital_resource_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hospital_resources.id", ondelete="SET NULL"), index=True
+    )
+    department_id: Mapped[int] = mapped_column(ForeignKey("hospital_departments.id", ondelete="CASCADE"), index=True)
+    ward_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_wards.id", ondelete="SET NULL"), index=True)
+    room_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_rooms.id", ondelete="SET NULL"), index=True)
+    unit_code: Mapped[str] = mapped_column(String(60))
+    unit_name: Mapped[str] = mapped_column(String(120))
+    resource_type: Mapped[str] = mapped_column(String(30), index=True)  # ER_BED | ICU_BED | OT | CT_SCANNER | CATH_LAB | VENTILATOR
+    operational_status: Mapped[str] = mapped_column(String(30), default="OPERATIONAL", index=True)  # OPERATIONAL | CLEANING | MAINTENANCE | NON_OPERATIONAL | CLOSED | SUSPENDED
+    staffing_status: Mapped[str] = mapped_column(String(20), default="UNKNOWN", index=True)  # STAFFED | UNSTAFFED | UNKNOWN
+    allocation_state: Mapped[str] = mapped_column(String(20), default="UNALLOCATED", index=True)  # UNALLOCATED | HELD | RESERVED | OCCUPIED
+    freshness_window_minutes: Mapped[int] = mapped_column(Integer, default=60)
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    verified_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    hospital: Mapped["Hospital"] = relationship()
+    hospital_resource: Mapped["HospitalResource | None"] = relationship()
+    department: Mapped["HospitalDepartment"] = relationship()
+    ward: Mapped["HospitalWard | None"] = relationship()
+    room: Mapped["HospitalRoom | None"] = relationship(back_populates="units")
+    verified_by: Mapped["User | None"] = relationship(foreign_keys=[verified_by_user_id])
+    status_history: Mapped[list["ResourceStatusHistory"]] = relationship(
+        back_populates="physical_unit",
+        foreign_keys="ResourceStatusHistory.physical_resource_unit_id",
+        cascade="all, delete-orphan",
+    )
+
+
+class PatientEncounter(Base):
+    """Hospital-specific operational visit or admission episode linked to canonical Patient."""
+    __tablename__ = "patient_encounters"
+    __table_args__ = (
+        UniqueConstraint("hospital_id", "encounter_reference", name="uq_hospital_encounter_ref"),
+        Index(
+            "uq_hospital_case_encounter",
+            "hospital_id",
+            "emergency_case_id",
+            unique=True,
+            sqlite_where=text("emergency_case_id IS NOT NULL AND encounter_status != 'CANCELLED'"),
+            postgresql_where=text("emergency_case_id IS NOT NULL AND encounter_status != 'CANCELLED'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    patient_id: Mapped[int | None] = mapped_column(ForeignKey("patients.id", ondelete="SET NULL"), index=True)
+    emergency_case_id: Mapped[int | None] = mapped_column(
+        ForeignKey("emergency_cases.id", ondelete="SET NULL"), index=True
+    )
+    encounter_reference: Mapped[str] = mapped_column(String(60))
+    encounter_type: Mapped[str] = mapped_column(String(30), default="EMERGENCY_WALK_IN")  # EMERGENCY_REFERRAL | EMERGENCY_WALK_IN | OBSERVATION | INPATIENT | TRANSFER
+    encounter_status: Mapped[str] = mapped_column(String(30), default="ARRIVED", index=True)  # EXPECTED | ARRIVED | REGISTERED | ACTIVE | ADMITTED | TRANSFERRED | DISCHARGED | CLOSED | CANCELLED
+    identity_status: Mapped[str] = mapped_column(String(30), default="LINKED")  # LINKED | TEMPORARY_UNIDENTIFIED | RECONCILED
+    temporary_display_name: Mapped[str | None] = mapped_column(String(160))
+    temporary_phone: Mapped[str | None] = mapped_column(String(40))
+    temporary_demographics_notes: Mapped[str | None] = mapped_column(Text)
+    current_department_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hospital_departments.id", ondelete="SET NULL"), index=True
+    )
+    current_ward_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hospital_wards.id", ondelete="SET NULL"), index=True
+    )
+    current_room_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hospital_rooms.id", ondelete="SET NULL"), index=True
+    )
+    current_bed_id: Mapped[int | None] = mapped_column(
+        ForeignKey("physical_resource_units.id", ondelete="SET NULL"), index=True
+    )
+    arrival_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    registered_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    operational_notes: Mapped[str | None] = mapped_column(Text)
+    discharge_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    hospital: Mapped["Hospital"] = relationship()
+    patient: Mapped["Patient | None"] = relationship()
+    emergency_case: Mapped["EmergencyCase | None"] = relationship()
+    current_department: Mapped["HospitalDepartment | None"] = relationship()
+    current_ward: Mapped["HospitalWard | None"] = relationship()
+    current_room: Mapped["HospitalRoom | None"] = relationship()
+    current_bed: Mapped["PhysicalResourceUnit | None"] = relationship(foreign_keys=[current_bed_id])
+    registered_by: Mapped["User | None"] = relationship(foreign_keys=[registered_by_user_id])
+    allocations: Mapped[list["ResourceAllocation"]] = relationship(
+        back_populates="encounter", cascade="all, delete-orphan"
+    )
+    movements: Mapped[list["PatientMovementHistory"]] = relationship(
+        back_populates="encounter", cascade="all, delete-orphan"
+    )
+
+
+class ResourceAllocation(Base):
+    """Physical bed/equipment allocation bound to a reservation, emergency case, or encounter."""
+    __tablename__ = "resource_allocations"
+    __table_args__ = (
+        Index(
+            "uq_unit_single_active_allocation",
+            "physical_resource_unit_id",
+            unique=True,
+            sqlite_where=text("allocation_status IN ('HELD', 'RESERVED', 'OCCUPIED')"),
+            postgresql_where=text("allocation_status IN ('HELD', 'RESERVED', 'OCCUPIED')"),
+        ),
+        Index(
+            "uq_reservation_single_active_unit",
+            "resource_reservation_id",
+            unique=True,
+            sqlite_where=text("resource_reservation_id IS NOT NULL AND allocation_status IN ('HELD', 'RESERVED', 'OCCUPIED')"),
+            postgresql_where=text("resource_reservation_id IS NOT NULL AND allocation_status IN ('HELD', 'RESERVED', 'OCCUPIED')"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    physical_resource_unit_id: Mapped[int] = mapped_column(
+        ForeignKey("physical_resource_units.id", ondelete="CASCADE"), index=True
+    )
+    patient_encounter_id: Mapped[int | None] = mapped_column(
+        ForeignKey("patient_encounters.id", ondelete="SET NULL"), index=True
+    )
+    emergency_case_id: Mapped[int | None] = mapped_column(
+        ForeignKey("emergency_cases.id", ondelete="SET NULL"), index=True
+    )
+    resource_reservation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("resource_reservations.id", ondelete="SET NULL"), index=True
+    )
+    allocation_status: Mapped[str] = mapped_column(String(24), default="RESERVED", index=True)  # HELD | RESERVED | OCCUPIED | RELEASED | CANCELLED | EXPIRED
+    assigned_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    occupied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    released_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    release_reason: Mapped[str | None] = mapped_column(String(160))
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    hospital: Mapped["Hospital"] = relationship()
+    physical_unit: Mapped["PhysicalResourceUnit"] = relationship()
+    encounter: Mapped["PatientEncounter | None"] = relationship(back_populates="allocations")
+    emergency_case: Mapped["EmergencyCase | None"] = relationship()
+    reservation: Mapped["ResourceReservation | None"] = relationship()
+    assigned_by: Mapped["User | None"] = relationship(foreign_keys=[assigned_by_user_id])
+    released_by: Mapped["User | None"] = relationship(foreign_keys=[released_by_user_id])
+
+
+class PatientMovementHistory(Base):
+    """Append-only internal hospital location transfer ledger."""
+    __tablename__ = "patient_movement_histories"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    patient_encounter_id: Mapped[int] = mapped_column(
+        ForeignKey("patient_encounters.id", ondelete="CASCADE"), index=True
+    )
+    from_department_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_departments.id", ondelete="SET NULL"))
+    to_department_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_departments.id", ondelete="SET NULL"))
+    from_ward_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_wards.id", ondelete="SET NULL"))
+    to_ward_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_wards.id", ondelete="SET NULL"))
+    from_room_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_rooms.id", ondelete="SET NULL"))
+    to_room_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_rooms.id", ondelete="SET NULL"))
+    from_bed_id: Mapped[int | None] = mapped_column(ForeignKey("physical_resource_units.id", ondelete="SET NULL"))
+    to_bed_id: Mapped[int | None] = mapped_column(ForeignKey("physical_resource_units.id", ondelete="SET NULL"))
+    movement_reason: Mapped[str] = mapped_column(String(255))
+    clinical_authorization_ref: Mapped[str | None] = mapped_column(String(120))
+    authorized_by_doctor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    recorded_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    moved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+    encounter: Mapped["PatientEncounter"] = relationship(back_populates="movements")
+    from_department: Mapped["HospitalDepartment | None"] = relationship(foreign_keys=[from_department_id])
+    to_department: Mapped["HospitalDepartment | None"] = relationship(foreign_keys=[to_department_id])
+    from_ward: Mapped["HospitalWard | None"] = relationship(foreign_keys=[from_ward_id])
+    to_ward: Mapped["HospitalWard | None"] = relationship(foreign_keys=[to_ward_id])
+    from_room: Mapped["HospitalRoom | None"] = relationship(foreign_keys=[from_room_id])
+    to_room: Mapped["HospitalRoom | None"] = relationship(foreign_keys=[to_room_id])
+    from_bed: Mapped["PhysicalResourceUnit | None"] = relationship(foreign_keys=[from_bed_id])
+    to_bed: Mapped["PhysicalResourceUnit | None"] = relationship(foreign_keys=[to_bed_id])
+    authorized_by_doctor: Mapped["User | None"] = relationship(foreign_keys=[authorized_by_doctor_user_id])
+    recorded_by: Mapped["User"] = relationship(foreign_keys=[recorded_by_user_id])

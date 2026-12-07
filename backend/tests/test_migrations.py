@@ -55,6 +55,12 @@ EXPECTED_DOMAIN_TABLES = EXPECTED_BASE_TABLES.union({
     "hospital_staff_memberships",
     "hospital_staff_invitations",
     "doctor_credentials",
+    "hospital_wards",
+    "hospital_rooms",
+    "physical_resource_units",
+    "patient_encounters",
+    "resource_allocations",
+    "patient_movement_histories",
 })
 
 
@@ -116,7 +122,25 @@ def test_alembic_upgrade_and_downgrade_full_chain():
         assert {"patient_id", "source_type", "verification_status", "status"}.issubset(rx_cols)
         notif_cols = {c["name"] for c in insp2.get_columns("notifications")}
         assert {"patient_id", "entity_type", "entity_id", "dedupe_key"}.issubset(notif_cols)
+        hr_cols = {c["name"] for c in insp2.get_columns("hospital_resources")}
+        assert {"tracking_mode", "cleaning_count"}.issubset(hr_cols)
+        hist_cols = {c["name"] for c in insp2.get_columns("resource_status_history")}
+        assert {"physical_resource_unit_id", "previous_staffing_status", "new_staffing_status", "reason"}.issubset(hist_cols)
+        enc_cols = {c["name"] for c in insp2.get_columns("patient_encounters")}
+        assert {"hospital_id", "encounter_reference", "encounter_type", "encounter_status", "identity_status"}.issubset(enc_cols)
+        alloc_cols = {c["name"] for c in insp2.get_columns("resource_allocations")}
+        assert {"physical_resource_unit_id", "patient_encounter_id", "resource_reservation_id", "allocation_status"}.issubset(alloc_cols)
         engine2.dispose()
+
+        # 2b. Verify clean 010 -> 009 downgrade and back to head
+        command.downgrade(cfg, "009_institutional_onboarding_and_staff_access")
+        engine2b = create_engine(db_url)
+        tables_009 = set(inspect(engine2b).get_table_names())
+        assert "physical_resource_units" not in tables_009
+        assert "patient_encounters" not in tables_009
+        assert "resource_allocations" not in tables_009
+        engine2b.dispose()
+        command.upgrade(cfg, "head")
 
         # 3. Downgrade back to 001_initial_schema
         command.downgrade(cfg, "001_initial_schema")
