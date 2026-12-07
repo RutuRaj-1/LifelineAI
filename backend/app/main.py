@@ -13,6 +13,7 @@ from .routers import (
     auth,
     doctor,
     emergency,
+    family_care,
     hospital,
     hospital_registry,
     households,
@@ -31,6 +32,7 @@ settings = get_settings()
 async def lifespan(_: FastAPI):
     import asyncio
 
+    from .services import reminder_service
     from .services.runner import bind_loop
 
     # In development/test environments, auto-create tables if running without migrations
@@ -40,7 +42,18 @@ async def lifespan(_: FastAPI):
         logging.getLogger("uvicorn.info").info("Production mode: schema managed via Alembic migrations.")
 
     bind_loop(asyncio.get_running_loop())
-    yield
+    worker_task = None
+    if settings.app_env != "test":
+        worker_task = asyncio.create_task(reminder_service.reminder_worker_loop(interval_seconds=30))
+    try:
+        yield
+    finally:
+        if worker_task is not None:
+            worker_task.cancel()
+            try:
+                await worker_task
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(
@@ -80,6 +93,7 @@ for r in (
     post_emergency.router,
     post_emergency.follow_up_router,
     households.router,
+    family_care.router,
 ):
     app.include_router(r, prefix="/api")
 app.include_router(ws_router)  # /ws (unprefixed - kept at root for simple reverse-proxy rules)

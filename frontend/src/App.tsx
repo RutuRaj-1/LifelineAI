@@ -31,6 +31,8 @@ export default function App() {
         <Route path="/hospital" element={<Protected role="hospital"><HospitalDashboard /></Protected>} />
         <Route path="/doctor" element={<Protected role="doctor"><DoctorDashboard /></Protected>} />
         <Route path="/family" element={<Protected roles={["family", "patient"]}><FamilyPortal /></Protected>} />
+        <Route path="/family/households/:householdId" element={<Protected roles={["family", "patient"]}><FamilyPortal /></Protected>} />
+        <Route path="/family/households/:householdId/members/:patientId" element={<Protected roles={["family", "patient"]}><FamilyPortal /></Protected>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </>

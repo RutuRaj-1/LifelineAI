@@ -43,13 +43,23 @@ IMPLEMENTED_SCOPES: tuple[str, ...] = (
     "EMERGENCY_STATUS_READ",
     "INCIDENT_REPORT_CREATE",
     "CARE_CONTINUITY_READ",
+    "PRESCRIPTION_READ",
+    "PRESCRIPTION_MANAGE",
+    "MEDICATION_REMINDER_READ",
+    "MEDICATION_REMINDER_MANAGE",
+    "MEDICATION_REMINDER_ACKNOWLEDGE",
+    "APPOINTMENT_READ",
+    "APPOINTMENT_MANAGE",
+    "CARE_NOTE_READ",
+    "CARE_NOTE_MANAGE",
+    "CARE_TASK_READ",
+    "CARE_TASK_MANAGE",
+    "CARE_TASK_COMPLETE",
 )
 
 RESERVED_FUTURE_SCOPES: tuple[str, ...] = (
-    "CARE_NOTE_MANAGE",
-    "CARE_TASK_MANAGE",
-    "REMINDER_MANAGE",
-    "APPOINTMENT_MANAGE",
+    "CONSENT_DELEGATE_LIMITED",
+    "BILLING_READ",
 )
 
 
@@ -193,6 +203,20 @@ def get_granted_scopes(db: Session, user_id: int, patient_id: int) -> set[str]:
     if p.user_id is not None and p.user_id == user_id:
         return set(IMPLEMENTED_SCOPES)
 
+    if p.profile_type in ("DEPENDENT", "REPRESENTATIVE_MANAGED"):
+        rep_rel = (
+            db.query(CaregiverRelationship)
+            .filter(
+                CaregiverRelationship.patient_id == patient_id,
+                CaregiverRelationship.caregiver_user_id == user_id,
+                CaregiverRelationship.authority_type == "REPRESENTATIVE_MANAGED",
+                CaregiverRelationship.status == "ACTIVE",
+            )
+            .first()
+        )
+        if rep_rel is not None:
+            return set(IMPLEMENTED_SCOPES)
+
     expire_stale_grants(db, patient_id=patient_id)
     now = utc_now()
 
@@ -250,6 +274,46 @@ def accessible_patient_ids(db: Session, user: User) -> set[int]:
         if get_granted_scopes(db, user.id, pid):
             ids.add(pid)
     return ids
+
+
+def users_with_patient_scope(db: Session, patient_id: int, scope: str) -> list[int]:
+    """Returns distinct user_ids currently authorized for `scope` on `patient_id`."""
+    p = db.get(Patient, patient_id)
+    if not p or scope not in IMPLEMENTED_SCOPES:
+        return []
+    expire_stale_grants(db, patient_id=patient_id)
+    now = utc_now()
+    user_ids: set[int] = set()
+    if p.user_id is not None:
+        user_ids.add(p.user_id)
+
+    if p.profile_type in ("DEPENDENT", "REPRESENTATIVE_MANAGED"):
+        reps = (
+            db.query(CaregiverRelationship.caregiver_user_id)
+            .filter(
+                CaregiverRelationship.patient_id == patient_id,
+                CaregiverRelationship.authority_type == "REPRESENTATIVE_MANAGED",
+                CaregiverRelationship.status == "ACTIVE",
+            )
+            .all()
+        )
+        user_ids.update(uid for (uid,) in reps)
+
+    rows = (
+        db.query(PatientAccessGrant.grantee_user_id)
+        .filter(
+            PatientAccessGrant.patient_id == patient_id,
+            PatientAccessGrant.scope == scope,
+            PatientAccessGrant.status == "ACTIVE",
+            or_(PatientAccessGrant.valid_until.is_(None), PatientAccessGrant.valid_until > now),
+        )
+        .distinct()
+        .all()
+    )
+    for (uid,) in rows:
+        if scope in get_granted_scopes(db, uid, patient_id):
+            user_ids.add(uid)
+    return sorted(user_ids)
 
 
 def has_active_case_grant(db: Session, doctor_user: User, case_id: int) -> bool:

@@ -3,7 +3,7 @@
 > **Core Principle:** *Move Information Before the Patient, Not After.*  
 > **System Category:** Agentic AI-Powered Emergency Healthcare Readiness, Referral Coordination & Clinical Continuity Platform  
 > **Repository:** `https://github.com/RutuRaj-1/LifelineAI.git` (`main` branch, Zero-Docker native runtime)  
-> **API Version:** `0.6.0` | **Status:** Development Series 2.0 — Household Architecture & Granular Access Control (84/84 Backend Tests Passing, Strict TypeScript Build Passing)
+> **API Version:** `0.6.0` | **Status:** Development Series 2.0 — Personalized Family Dashboard & Everyday Care Management (`89/89` Backend Tests Passing, Strict TypeScript Build Passing)
 
 ---
 
@@ -44,7 +44,7 @@ LifeLineAI/
 ├── alembic.ini                         # Alembic configuration pointing to alembic/
 ├── alembic/
 │   ├── env.py                          # Dynamic SQLAlchemy URL routing + batch SQLite/Postgres support
-│   └── versions/                       # Reversible schema chain (001 through 007)
+│   └── versions/                       # Reversible schema chain (001 through 008)
 ├── firebase.json                       # Firebase project manifest (Firestore, Storage, Hosting SPA rewrites)
 ├── firestore.rules                     # Collection-level Firestore governance & clinical RBAC rules
 ├── firestore.indexes.json              # Composite index (incident_reports by emergency_case_id, created_at)
@@ -73,9 +73,9 @@ LifeLineAI/
 │   │   ├── cache.py                    # Redis client with automatic in-memory fallback
 │   │   ├── events.py                   # Scoped WebSocket Hub (patient, family, hospital, doctor scoping)
 │   │   ├── ws.py                       # WebSocket endpoint /ws?token=<jwt>
-│   │   ├── routers/                    # 12 FastAPI router modules (13 mounted APIRouter instances)
-│   │   └── services/                   # 14 domain business-logic, authorization, and serialization modules
-│   └── tests/                          # 18 automated test modules (84 passing test cases)
+│   │   ├── routers/                    # 13 FastAPI router modules (14 mounted APIRouter instances)
+│   │   └── services/                   # 20 domain business-logic, authorization, reminder, and serialization modules
+│   └── tests/                          # 19 automated test modules (89 passing test cases)
 │
 ├── database/
 │   └── schema.sql                      # Reference PostgreSQL DDL schema
@@ -155,9 +155,9 @@ LifeLineAI/
 
 ## 4. Database Domain Model & Schema Evolution
 
-All persistence is managed declaratively in [`backend/app/models.py`](backend/app/models.py) (34 models) and evolved via 7 reversible Alembic revisions in [`alembic/versions/`](alembic/versions/).
+All persistence is managed declaratively in [`backend/app/models.py`](backend/app/models.py) (40 models) and evolved via 8 reversible Alembic revisions in [`alembic/versions/`](alembic/versions/).
 
-### 4.1 Complete Domain Entity Catalog (34 Tables)
+### 4.1 Complete Domain Entity Catalog (40 Tables)
 
 | Domain | ORM Class | Table Name | Key Purpose & Constraints |
 |---|---|---|---|
@@ -195,6 +195,12 @@ All persistence is managed declaratively in [`backend/app/models.py`](backend/ap
 | **Households & Access** | `ConsentRecord` | `consent_records` | Append-only consent/revocation/acknowledgment ledger (`REQUESTED`, `GRANTED`, `REVOKED`, etc.) |
 | **Households & Access** | `AccessAuditEvent` | `access_audit_events` | Non-PHI security audit trail (never logs raw tokens or medical payloads) |
 | **Households & Access** | `EmergencyCaseAccessGrant` | `emergency_case_access_grants` | Explicit, revocable, expiring unassigned-case access grant for pre-hospital clinicians |
+| **Family Care** | `PrescriptionRecord` | `prescription_records` | Personal/document/fact/med-rec linked prescriptions (`UNVERIFIED` vs `CLINICIAN_VERIFIED`) |
+| **Family Care** | `MedicationReminderSchedule` | `medication_reminder_schedules` | Durable multi-time, timezone-aware (`ONCE`/`DAILY`/`WEEKDAYS`) schedules + review flags |
+| **Family Care** | `MedicationReminderOccurrence` | `medication_reminder_occurrences` | Individual UTC-anchored occurrences (`uq_reminder_schedule_due_at`), `TAKEN_REPORTED` vs `DISMISSED` |
+| **Family Care** | `CareNote` | `care_notes` | Author-attributed personal/caregiver notes (`PRIVATE_AUTHOR` \| `SHARED_CAREGIVERS`), never clinical diagnoses |
+| **Family Care** | `CareTask` | `care_tasks` | Shared caregiver responsibilities with validated authorized assignees & derived operational overdue state |
+| **Family Care** | `Appointment` | `appointments` | Household/linked follow-up schedule planner (`uq_appointment_follow_up`, non-provider-confirmed) |
 
 ### 4.2 Database Integrity Invariants & Migrations
 - **Alembic Chain (`alembic/versions/`):**
@@ -205,6 +211,7 @@ All persistence is managed declaratively in [`backend/app/models.py`](backend/ap
   5. `005_emergency_orchestration_and_handovers` — `clinical_handovers`, `handover_acknowledgements`, handover versioning, SOS idempotency, incident amendment tracking
   6. `006_post_emergency_continuity_and_outcomes` — `emergency_outcomes`, `discharge_summaries`, `medication_reconciliations`, `follow_up_plans`
   7. `007_household_identity_and_caregiver_permissions` — Multi-member households, invitations, caregiver delegation, granular `patient_access_grants`, consent/audit ledgers, nullable `Patient.user_id`/`family_code` for dependent identities, `emergency_case_access_grants`, and legacy `linked_patient_id` transition notice records.
+  8. `008_family_care_workspace_and_reminders` — `prescription_records`, `medication_reminder_schedules`, `medication_reminder_occurrences`, `care_notes`, `care_tasks`, `appointments` (with `uq_appointment_follow_up`), and additive notification metadata (`patient_id`, `entity_type`, `entity_id`, `dedupe_key`).
 - **SQLite Concurrency & Integrity (`backend/app/db.py`):** Enables `PRAGMA journal_mode=WAL` and `PRAGMA foreign_keys=ON` on every SQLite connection with a 30s lock timeout, plus global `MetaData(naming_convention=...)` for portable Alembic SQLite batch migrations and PostgreSQL deployments.
 
 ---
@@ -331,7 +338,7 @@ Every authenticated session routes strictly to its role-gated workspace:
 Verified directly on `main` prior to finalizing this specification:
 
 ### 7.1 Backend Test Suite (`pytest backend/tests -v`)
-**Result:** **84 passed (100% pass rate)** across 18 isolated test files (with synthetic fixtures strictly confined to `backend/tests/` and isolated `backend/test.db` + `backend/.test_uploads/`):
+**Result:** **89 passed (100% pass rate)** across 19 isolated test files (with synthetic fixtures strictly confined to `backend/tests/` and isolated `backend/test.db` + `backend/.test_uploads/`):
 
 | Test File | Tests | Verified Scope |
 |---|:---:|---|
@@ -344,19 +351,20 @@ Verified directly on `main` prior to finalizing this specification:
 | `test_emergency_orchestration.py` | 8 | Read-only referral GET invariant, concurrent accept conflict & rollback, SOS idempotency, handover & arrival (updated to explicit caregiver & clinician case grants) |
 | `test_emergency_pipeline.py` | 2 | Non-mutating AI information pipeline + family redaction via explicit caregiver grant |
 | `test_hospital_registry.py` | 5 | Public registry discovery, profile submission, departments, capabilities verification, RBAC |
-| `test_migrations.py` | 1 | Full Alembic reversible chain `001 -> ... -> 007 -> 001 -> base -> head` on isolated DB |
+| `test_migrations.py` | 1 | Full Alembic reversible chain `001 -> ... -> 008 -> 001 -> base -> head` on isolated DB |
 | `test_operational_resources.py` | 5 | Usable capacity formula, freshness windows, staff attestations, reservation lifecycle, tenant isolation |
 | `test_patient_intelligence.py` | 5 | Health vault, clinical facts CRUD, provenance immutability, longitudinal timeline, IDOR isolation |
 | `test_pilot_e2e_and_security.py` | 4 | Master 14-step E2E emergency lifecycle journey, IDOR, malicious/oversized upload block, prompt injection defense |
 | `test_post_emergency.py` | 6 | Outcome recording/amendments, discharge OCR, summary approval gate, med reconciliation promotion, follow-ups |
 | `test_prompt02_architecture_and_safety.py` | 8 | SOS unassigned creation + AI failure isolation, agent mutation blocks, zero/unknown/stale capacity guards, atomic acceptance rollback, state machine, RBAC & Firebase rules |
 | `test_prompt03_households_and_permissions.py` | 6 | Legacy `family_code` rejection & `linked_patient_id` non-authorization, Scenarios A–F (households, dependents without fake User rows, scoped caregiver requests/non-escalation/expiry/revocation + immediate WS cutoff, clinician unassigned-case isolation, ownership transfer) |
+| `test_prompt04_family_care_workspace.py` | 5 | Member workspace isolation, permission-filtered overviews, caregiver notes/tasks + private note boundary, durable timezone reminder clock-advance + idempotent notification dedupe + revocation cutoff + obsolete flagging, FollowUpPlan linkage, historical SOS initiator revocation |
 | `test_referral_engine.py` | 7 | Eligibility discovery, parallel broadcast idempotency, inbox isolation, clarification, decline, cancel release |
 | `test_referral_integrity.py` | 2 | Single accepted invariant across multiple referrals + audit history preservation |
-| **Total** | **84** | **All 84 tests passing (isolated SQLite & temp upload test harness)** |
+| **Total** | **89** | **All 89 tests passing (isolated SQLite & temp upload test harness)** |
 
 ### 7.2 Frontend Type-Check & Production Build (`npm run build`)
-- Executed `tsc -b && vite build` in `frontend/`: **52 modules transformed** with **0 errors**.
+- Executed `tsc -b && vite build` in `frontend/`: **58 modules transformed** with **0 errors**. (`npm run lint` remains unavailable because `eslint` is not installed in the frontend dev environment.)
 
 ---
 
@@ -459,3 +467,25 @@ Verified directly on `main` prior to finalizing this specification:
 - **Frontend Workspace Integration (`Register.tsx`, `FamilyPortal.tsx`, `PatientHome.tsx`, `App.tsx`, `Navbar.tsx`, `api.ts`):**
   - Removed legacy `family_code` registration field and deprecated profile badge. Added minimal functional `/family` portal tabs (accessible to `family` and `patient` accounts) for household creation, invitations, individual/dependent profile creation with explicit authority acknowledgment, scoped Health Vault browsing, delegated SOS, and caregiver request/grant/revocation management.
 - **Verification & Legacy Test Updates:** Verified **84/84 backend tests passing** (including 6 new Scenario A–F and security tests in `test_prompt03_households_and_permissions.py`, plus updates to legacy fixtures in `test_emergency_pipeline.py`, `test_emergency_orchestration.py`, `test_pilot_e2e_and_security.py`, `test_post_emergency.py`, `test_referral_engine.py`, and `test_prompt02_architecture_and_safety.py` to use explicit caregiver & clinician case grants), clean `tsc -b && vite build`, `compileall`, reversible `001..007` Alembic tests, and an empty operational `backend/lifeline.db` (`0` business rows across all 34 tables).
+
+---
+
+## 12. Development Series 2.0 — Prompt 04/11: Personalized Family Dashboard & Everyday Healthcare Management
+
+- **Two-Level Personalized Family Architecture (`FamilyPortal.tsx`, `frontend/src/components/family/`, `App.tsx`):**
+  - **Level A (Household Overview — `/family`, `/family/households/{id}`):** Displays household selector, pending invitations, non-clinical member cards, and permission-filtered household feeds (upcoming reminders, appointments, outstanding care tasks, active emergencies, unread alerts).
+  - **Level B (Individual Member Workspace — `/family/households/{id}/members/{patient_id}`):** Modular `MemberHealthWorkspace.tsx` + `PrescriptionManager.tsx`, `MedicationReminderManager.tsx`, `AppointmentManager.tsx`, `CareNotesManager.tsx`, `CareTasksManager.tsx`. Rapid member switching clears previous sensitive member state and uses request-sequence guards so stale in-flight fetches never leak across profiles; no private clinical data is written to `localStorage`.
+- **Database Entities & Migration `008` (`models.py`, `alembic/versions/008_family_care_workspace_and_reminders.py`):**
+  - Added `prescription_records`, `medication_reminder_schedules`, `medication_reminder_occurrences` (`uq_reminder_schedule_due_at`), `care_notes`, `care_tasks`, and `appointments` (`uq_appointment_follow_up`), plus additive `patient_id`, `entity_type`, `entity_id`, and `dedupe_key` (`uq_notifications_dedupe_key`) on `notifications`.
+- **Prescription Record Safety (`prescription_service.py`):** Supports existing document/fact/med-rec linked and personal prescriptions while maintaining explicit attribution (`PATIENT_REPORTED` | `CAREGIVER_REPORTED` | `DOCUMENT_UPLOADED` | `CLINICAL_FACT_LINKED` | `MED_RECONCILIATION_LINKED`). Patient/caregiver entries remain `UNVERIFIED` unless backed by an approved clinician `MedicationReconciliation`; caregivers cannot mutate dosage/frequency on `CLINICIAN_VERIFIED` prescriptions (`HTTP 403`).
+- **Durable Medication Reminder Scheduling & Delivery (`reminder_service.py`, `main.py`, `notifications.py`):**
+  - Supports `ONCE`, `DAILY`, and `WEEKDAYS` recurrences, multiple daily `HH:MM` times, validated IANA timezones stored in UTC, pause/resume/cancel lifecycle, and `TAKEN_REPORTED` vs `DISMISSED` vs `SKIPPED` acknowledgements (explicitly non-clinical self/caregiver report).
+  - Background worker (`reminder_worker_loop` on non-test lifespan) runs idempotent `process_due_reminders()` using `db.flush()` stage boundaries, unique `(schedule_id, due_at)` occurrence checks, unique `dedupe_key` notification guards, live caregiver scope verification prior to dispatch and in `GET /api/notifications`, plus automatic obsolete reminder flagging/pausing when a linked `MedicationReconciliation` stops/changes or medication fact is deactivated.
+- **Care Notes, Care Tasks & Appointments (`care_note_service.py`, `care_task_service.py`, `appointment_service.py`):**
+  - `CareNote` keeps author/editor attribution, `PRIVATE_AUTHOR` vs `SHARED_CAREGIVERS` visibility (enforced in REST, WS, and timeline), archival, and strict separation from clinical diagnoses/facts.
+  - `CareTask` validates that assignees hold active `CARE_TASK_*` access on that patient (`400` otherwise), computes operational `is_overdue`, and audits completion actor/timestamp.
+  - `Appointment` distinguishes `HOUSEHOLD_ENTERED` / `FOLLOW_UP_LINKED` from provider confirmation, supports list & calendar views, links cleanly once to existing `FollowUpPlan` rows (`409` on duplicate), and never auto-completes clinical follow-ups.
+- **Extended Granular Permission Matrix (`access_service.py`, `events.py`, `family_overview_service.py`):**
+  - Expanded `IMPLEMENTED_SCOPES` from 11 to **23 active scopes** (adding `PRESCRIPTION_READ/MANAGE`, `MEDICATION_REMINDER_READ/MANAGE/ACKNOWLEDGE`, `APPOINTMENT_READ/MANAGE`, `CARE_NOTE_READ/MANAGE`, `CARE_TASK_READ/MANAGE/COMPLETE`). Existing grants never auto-expand; live WS `Hub._visible` evaluates per-event `required_scope` and `allowed_user_ids`; historical SOS `initiated_by_user_id` confers zero post-revocation case visibility.
+- **Health Timeline Integration (`patient.py`):** Integrated `PRESCRIPTION`, `PERSONAL_CARE` (`CARE_NOTE`, `PERSONAL_CARE_EVENT`, `REMINDER_HISTORY`) categories alongside `CLINICAL`, `DOCUMENTS`, and `EMERGENCY` events with strict per-scope filtering and `category` query support.
+- **Verification & Limitations:** Verified **89/89 backend tests passing** (including 5 new multi-scenario/clock-advance tests in `test_prompt04_family_care_workspace.py` and updated `test_migrations.py`), `python -m compileall -q backend/app ai`, `tsc -b && vite build` (**58 modules**, **0 errors**), FastAPI `/health` startup `200 OK`, and clean empty `backend/lifeline.db` (**41 tables**, **0 business rows**). Remaining limitations: in-process reminder worker and Starlette WS hub operate single-process only; remote FCM/Twilio SMS remain disabled (`channel="dashboard"`); `eslint` is unavailable in the frontend environment; Prompt 05 institutional hospital/staff onboarding remains upcoming.

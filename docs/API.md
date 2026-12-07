@@ -44,6 +44,24 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 | GET | `/health-profiles/{patient_id}/consent-history`, `/audit-events` | consent authority | Inspect append-only consent ledger and non-PHI audit events |
 | GET | `/access-scopes` | any | List implemented & reserved future scope catalogs |
 
+## Family Dashboard & Everyday Care Management
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| GET | `/households/{id}/care-overview` | active household member | Permission-filtered upcoming reminders, appointments, tasks & member directory |
+| GET | `/health-profiles/{patient_id}/overview` | any active scope on profile | Strictly scope-filtered counts & upcoming care items |
+| GET/POST | `/health-profiles/{patient_id}/prescriptions` | `PRESCRIPTION_READ` / `MANAGE` | Personal, document, fact, or verified med-rec linked prescription records |
+| PATCH | `/prescriptions/{id}` | `PRESCRIPTION_MANAGE` | Archive/stop/edit personal notes (`403` on clinician-verified dosage edits) |
+| GET/POST | `/health-profiles/{patient_id}/medication-reminders` | `MEDICATION_REMINDER_READ` / `MANAGE` | Timezone-aware (`ONCE`/`DAILY`/`WEEKDAYS`), multi-time persistent schedules |
+| PATCH/POST | `/medication-reminders/{id}`, `/{pause,resume,cancel}` | `MEDICATION_REMINDER_MANAGE` | Update or transition schedule lifecycle safely |
+| GET | `/health-profiles/{patient_id}/reminder-occurrences` | `MEDICATION_REMINDER_READ` | Materialized UTC-anchored reminder occurrences |
+| POST | `/reminder-occurrences/{id}/acknowledge`, `/skip` | `MEDICATION_REMINDER_ACKNOWLEDGE` | Records `TAKEN_REPORTED` vs `DISMISSED` vs `SKIPPED` with actor/timestamp |
+| GET/POST | `/health-profiles/{patient_id}/care-notes` | `CARE_NOTE_READ` / `MANAGE` | Author-attributed personal/caregiver notes (`PRIVATE_AUTHOR` \| `SHARED_CAREGIVERS`) |
+| PATCH/DELETE | `/care-notes/{id}` | `CARE_NOTE_MANAGE` | Edit or archive care note (author-checked for private notes) |
+| GET/POST | `/health-profiles/{patient_id}/care-tasks` | `CARE_TASK_READ` / `MANAGE` | Shared caregiving tasks with assignee scope validation & overdue indicator |
+| PATCH/POST | `/care-tasks/{id}`, `/{id}/complete` | `CARE_TASK_MANAGE` / `COMPLETE` | Update task or mark completed with actor attribution |
+| GET/POST | `/health-profiles/{patient_id}/appointments` | `APPOINTMENT_READ` / `MANAGE` | Personal & `FollowUpPlan`-linked schedules (`409` on duplicate follow-up link) |
+| PATCH | `/appointments/{id}` | `APPOINTMENT_MANAGE` | Reschedule, complete, or cancel appointment cleanly |
+
 ## Emergency
 | Method | Path | Auth | Notes |
 |---|---|---|---|
@@ -88,7 +106,7 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 | POST | `/notifications/{id}/read` | any | Mark read |
 
 ## WebSocket
-`GET /ws?token=<jwt>` — role-scoped live events emitted strictly **after** DB commit: `EMERGENCY_INITIATED`, `SummaryGenerated`, `INCIDENT_REPORT_RECEIVED`, `REFERRAL_DISPATCHED`, `REFERRAL_ACCEPTED`, `REFERRAL_DECLINED`, `REFERRAL_CANCELLED`, `RESOURCE_STATUS_UPDATED`, `DoctorAssigned`, `PATIENT_ARRIVED`, `HANDOVER_GENERATED`, `HANDOVER_APPROVED`, `EMERGENCY_COMPLETED`.
+`GET /ws?token=<jwt>` — role- and live-scope-checked domain events emitted strictly **after** DB commit: `EMERGENCY_INITIATED`, `SummaryGenerated`, `INCIDENT_REPORT_RECEIVED`, `REFERRAL_DISPATCHED`, `REFERRAL_ACCEPTED`, `REFERRAL_DECLINED`, `REFERRAL_CANCELLED`, `RESOURCE_STATUS_UPDATED`, `DoctorAssigned`, `PATIENT_ARRIVED`, `HANDOVER_GENERATED`, `HANDOVER_APPROVED`, `EMERGENCY_COMPLETED`, `PRESCRIPTION_RECORDED`, `PRESCRIPTION_UPDATED`, `MEDICATION_REMINDER_CREATED`, `MEDICATION_REMINDER_DUE`, `MEDICATION_REMINDER_UPDATED`, `MEDICATION_REMINDER_ACKNOWLEDGED`, `APPOINTMENT_CREATED`, `APPOINTMENT_UPDATED`, `CARE_NOTE_UPDATED`, `CARE_TASK_ASSIGNED`, `CARE_TASK_UPDATED`, `CARE_TASK_COMPLETED`.
 Each frame carries ids only (`case_id`, `patient_id`, `hospital_id`, `status`); clients re-fetch the relevant
 REST endpoint, which re-applies permission checks server-side.
 

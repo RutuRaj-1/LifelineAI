@@ -43,6 +43,12 @@ EXPECTED_DOMAIN_TABLES = EXPECTED_BASE_TABLES.union({
     "consent_records",
     "access_audit_events",
     "emergency_case_access_grants",
+    "prescription_records",
+    "medication_reminder_schedules",
+    "medication_reminder_occurrences",
+    "care_notes",
+    "care_tasks",
+    "appointments",
 })
 
 
@@ -100,6 +106,10 @@ def test_alembic_upgrade_and_downgrade_full_chain():
         assert "household_id" in case_cols and "initiated_by_user_id" in case_cols
         grant_cols = {c["name"] for c in insp2.get_columns("patient_access_grants")}
         assert {"patient_id", "grantee_user_id", "scope", "status", "valid_until"}.issubset(grant_cols)
+        rx_cols = {c["name"] for c in insp2.get_columns("prescription_records")}
+        assert {"patient_id", "source_type", "verification_status", "status"}.issubset(rx_cols)
+        notif_cols = {c["name"] for c in insp2.get_columns("notifications")}
+        assert {"patient_id", "entity_type", "entity_id", "dedupe_key"}.issubset(notif_cols)
         engine2.dispose()
 
         # 3. Downgrade back to 001_initial_schema
@@ -116,6 +126,9 @@ def test_alembic_upgrade_and_downgrade_full_chain():
         assert "households" not in tables_reverted
         assert "patient_access_grants" not in tables_reverted
         assert "emergency_case_access_grants" not in tables_reverted
+        assert "prescription_records" not in tables_reverted
+        assert "medication_reminder_schedules" not in tables_reverted
+        assert "appointments" not in tables_reverted
         assert EXPECTED_BASE_TABLES.issubset(tables_reverted)
         engine3.dispose()
 

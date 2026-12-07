@@ -8,6 +8,8 @@ from ai.ocr import extract_text
 from ..config import get_settings
 from ..db import get_db
 from ..models import (
+    Appointment,
+    CareNote,
     ClinicalProvenance,
     DischargeSummary,
     EmergencyCase,
@@ -15,13 +17,15 @@ from ..models import (
     FollowUpPlan,
     MedicalReport,
     MedicationReconciliation,
+    MedicationReminderOccurrence,
     Patient,
     PatientClinicalFact,
+    PrescriptionRecord,
     User,
 )
 from ..schemas import PatientClinicalFactUpdate, PatientSelfFactCreate, PatientUpdate
 from ..security import can_access_patient, current_user, require_roles
-from ..services import access_service, storage
+from ..services import access_service, prescription_service, storage
 from ..services.serialize import fact_dict, patient_dict, report_dict
 
 router = APIRouter(tags=["Patient & Reports"])
@@ -315,6 +319,13 @@ def deactivate_clinical_fact(
         verification_notes="Deactivated by caregiver." if is_caregiver else "Deactivated by patient.",
     )
     db.add(prov)
+    if fact.fact_type == "MEDICATION":
+        prescription_service.flag_obsolete_prescriptions_and_reminders(
+            db,
+            p.id,
+            clinical_fact_id=fact.id,
+            reason="Linked medication clinical fact was deactivated",
+        )
     db.commit()
     return {"status": "deactivated", "id": fact_id}
 
@@ -325,16 +336,18 @@ def deactivate_clinical_fact(
 def get_health_timeline(
     limit: int = Query(25, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    category: str | None = Query(None, description="Optional category filter (e.g. CLINICAL, PRESCRIPTION, PERSONAL_CARE, EMERGENCY)"),
     patient_id: int | None = Query(None, description="Target patient profile ID"),
     user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Chronological longitudinal health timeline merging reports, structured facts, and emergency events."""
+    """Chronological longitudinal health timeline strictly filtered by caller's active scopes and attribution boundaries."""
     p = _resolve_target_patient(db, user, patient_id, "HEALTH_TIMELINE_READ")
+    scopes = access_service.get_granted_scopes(db, user.id, p.id)
     events = []
 
-    # 1. Medical Report Uploads
-    reports = db.query(MedicalReport).filter(MedicalReport.patient_id == p.id).all()
+    # 1. Medical Report Uploads (MEDICAL_REPORT_READ)
+    reports = db.query(MedicalReport).filter(MedicalReport.patient_id == p.id).all() if "MEDICAL_REPORT_READ" in scopes else []
     for r in reports:
         report_dt_str = r.report_date or (r.uploaded_at.date().isoformat() if r.uploaded_at else "Unknown Date")
         events.append({
@@ -349,11 +362,11 @@ def get_health_timeline(
             "verification_status": "REVIEWED" if r.ocr_status == "ok" else "UNVERIFIED",
             "has_supporting_document": True,
             "report_id": r.id,
-            "metadata": {"report_type": r.report_type, "ocr_status": r.ocr_status},
+            "metadata": {"category": "DOCUMENTS", "report_type": r.report_type, "ocr_status": r.ocr_status},
         })
 
-    # 2. Structured Clinical Facts
-    facts = db.query(PatientClinicalFact).filter(PatientClinicalFact.patient_id == p.id).all()
+    # 2. Structured Clinical Facts (CLINICAL_FACT_READ)
+    facts = db.query(PatientClinicalFact).filter(PatientClinicalFact.patient_id == p.id).all() if "CLINICAL_FACT_READ" in scopes else []
     for f in facts:
         primary_prov = f.provenance_records[0] if f.provenance_records else None
         fact_date = f.effective_from or (f.created_at.date().isoformat() if f.created_at else None)
@@ -369,11 +382,15 @@ def get_health_timeline(
             "verification_status": primary_prov.verification_status if primary_prov else "UNVERIFIED",
             "has_supporting_document": primary_prov.source_report_id is not None if primary_prov else False,
             "report_id": primary_prov.source_report_id if primary_prov else None,
-            "metadata": {"fact_type": f.fact_type, "clinical_status": f.clinical_status},
+            "metadata": {"category": "CLINICAL", "fact_type": f.fact_type, "clinical_status": f.clinical_status},
         })
 
-    # 3. Emergency Events
-    emergencies = db.query(EmergencyCase).filter(EmergencyCase.patient_id == p.id).all()
+    # 3. Emergency Events (EMERGENCY_STATUS_READ or CARE_CONTINUITY_READ)
+    emergencies = (
+        db.query(EmergencyCase).filter(EmergencyCase.patient_id == p.id).all()
+        if (scopes & {"EMERGENCY_STATUS_READ", "CARE_CONTINUITY_READ"})
+        else []
+    )
     for ec in emergencies:
         hosp_name = ec.hospital.name if ec.hospital else "Emergency Coordination Centre"
         case_date = ec.created_at.date().isoformat() if ec.created_at else None
@@ -389,14 +406,16 @@ def get_health_timeline(
             "verification_status": "VERIFIED" if ec.status == "COMPLETED" else "REVIEWED",
             "has_supporting_document": False,
             "report_id": None,
-            "metadata": {"case_id": ec.id, "emergency_type": ec.emergency_type, "status": ec.status},
+            "metadata": {"category": "EMERGENCY", "case_id": ec.id, "emergency_type": ec.emergency_type, "status": ec.status},
         })
 
-    # 4. Approved Discharge Summaries (Prompt 10)
+    # 4. Approved Discharge Summaries (CARE_CONTINUITY_READ)
     summaries = (
         db.query(DischargeSummary)
         .filter(DischargeSummary.patient_id == p.id, DischargeSummary.is_current_approved == True)
         .all()
+        if "CARE_CONTINUITY_READ" in scopes
+        else []
     )
     for ds in summaries:
         hosp_name = ds.hospital.name if ds.hospital else "Hospital"
@@ -413,6 +432,7 @@ def get_health_timeline(
             "has_supporting_document": ds.source_report_id is not None,
             "report_id": ds.source_report_id,
             "metadata": {
+                "category": "EMERGENCY",
                 "summary_id": ds.id,
                 "case_id": ds.emergency_case_id,
                 "primary_diagnosis": ds.primary_diagnosis,
@@ -420,7 +440,7 @@ def get_health_timeline(
             },
         })
 
-    # 5. Clinician-Verified Medication Reconciliation (Prompt 10)
+    # 5. Clinician-Verified Medication Reconciliation (CARE_CONTINUITY_READ)
     med_recs = (
         db.query(MedicationReconciliation)
         .filter(
@@ -428,6 +448,8 @@ def get_health_timeline(
             MedicationReconciliation.verification_status.in_(["VERIFIED", "CLINICIAN_VERIFIED"]),
         )
         .all()
+        if "CARE_CONTINUITY_READ" in scopes
+        else []
     )
     for mr in med_recs:
         rec_date = mr.verified_at.date().isoformat() if mr.verified_at else mr.created_at.date().isoformat()
@@ -444,17 +466,18 @@ def get_health_timeline(
             "has_supporting_document": False,
             "report_id": None,
             "metadata": {
+                "category": "CLINICAL",
                 "medication_name": mr.medication_name,
                 "dosage": mr.dosage,
                 "status": mr.reconciliation_status,
             },
         })
 
-    # 6. Longitudinal Follow-Up Plans (Prompt 10)
+    # 6. Longitudinal Follow-Up Plans (CARE_CONTINUITY_READ)
     follow_ups = (
-        db.query(FollowUpPlan)
-        .filter(FollowUpPlan.patient_id == p.id)
-        .all()
+        db.query(FollowUpPlan).filter(FollowUpPlan.patient_id == p.id).all()
+        if "CARE_CONTINUITY_READ" in scopes
+        else []
     )
     for fu in follow_ups:
         events.append({
@@ -469,8 +492,107 @@ def get_health_timeline(
             "verification_status": "REVIEWED" if fu.verified_by_user_id else "UNVERIFIED",
             "has_supporting_document": False,
             "report_id": None,
-            "metadata": {"specialty": fu.specialty, "status": fu.status, "scheduled_date": fu.scheduled_date},
+            "metadata": {"category": "EMERGENCY", "specialty": fu.specialty, "status": fu.status, "scheduled_date": fu.scheduled_date},
         })
+
+    # 7. Prompt 04: Prescription Records (PRESCRIPTION_READ)
+    if "PRESCRIPTION_READ" in scopes:
+        rxs = db.query(PrescriptionRecord).filter(PrescriptionRecord.patient_id == p.id, PrescriptionRecord.status != "ARCHIVED").all()
+        for rx in rxs:
+            rx_dt = rx.prescription_date or (rx.created_at.date().isoformat() if rx.created_at else None)
+            prov = "CLINICIAN_VERIFIED" if rx.verification_status == "CLINICIAN_VERIFIED" else (
+                "DOCUMENT_EXTRACTED" if rx.source_report_id else rx.source_type
+            )
+            events.append({
+                "id": f"rx-{rx.id}",
+                "event_type": "PRESCRIPTION_RECORDED",
+                "title": f"Prescription: {rx.medication_name} {rx.dosage or ''}".strip(),
+                "description": f"{rx.frequency or 'As instructed'}. Source: {rx.source_type} ({rx.verification_status}).",
+                "event_date": rx_dt,
+                "recorded_at": rx.created_at.isoformat() if rx.created_at else "",
+                "source_reference": f"Prescription #{rx.id}",
+                "provenance_source": prov,
+                "verification_status": rx.verification_status,
+                "has_supporting_document": rx.source_report_id is not None,
+                "report_id": rx.source_report_id,
+                "metadata": {"category": "PRESCRIPTION", "status": rx.status},
+            })
+
+    # 8. Prompt 04: Caregiver Notes (CARE_NOTE_READ, strictly never clinical facts)
+    if "CARE_NOTE_READ" in scopes:
+        notes = (
+            db.query(CareNote)
+            .filter(CareNote.patient_id == p.id, CareNote.status == "ACTIVE")
+            .all()
+        )
+        for cn in notes:
+            if cn.visibility == "PRIVATE_AUTHOR" and cn.created_by_user_id != user.id:
+                continue
+            events.append({
+                "id": f"carenote-{cn.id}",
+                "event_type": "CARE_NOTE",
+                "title": f"Care Note ({cn.category}): {cn.title}",
+                "description": cn.content[:200],
+                "event_date": cn.created_at.date().isoformat() if cn.created_at else None,
+                "recorded_at": cn.created_at.isoformat() if cn.created_at else "",
+                "source_reference": f"Care Note #{cn.id} (Personal Care Observation)",
+                "provenance_source": "CAREGIVER_REPORTED",
+                "verification_status": "PERSONAL_NOTE",
+                "has_supporting_document": False,
+                "report_id": None,
+                "metadata": {"category": "PERSONAL_CARE", "visibility": cn.visibility},
+            })
+
+    # 9. Prompt 04: Personal Appointments (APPOINTMENT_READ)
+    if "APPOINTMENT_READ" in scopes:
+        appts = db.query(Appointment).filter(Appointment.patient_id == p.id).all()
+        for ap in appts:
+            events.append({
+                "id": f"appt-{ap.id}",
+                "event_type": "PERSONAL_CARE_EVENT",
+                "title": f"Appointment: {ap.appointment_title} ({ap.status})",
+                "description": f"{ap.provider_name or ap.specialty or 'Scheduled visit'} ({ap.source_type}).",
+                "event_date": ap.appointment_at.date().isoformat() if ap.appointment_at else None,
+                "recorded_at": ap.created_at.isoformat() if ap.created_at else "",
+                "source_reference": f"Appointment #{ap.id}",
+                "provenance_source": "PERSONAL_CARE_EVENT",
+                "verification_status": "PROVIDER_CONFIRMED" if ap.source_type == "PROVIDER_CONFIRMED" else "HOUSEHOLD_ENTERED",
+                "has_supporting_document": ap.linked_report_id is not None,
+                "report_id": ap.linked_report_id,
+                "metadata": {"category": "PERSONAL_CARE", "status": ap.status},
+            })
+
+    # 10. Prompt 04: Reminder Acknowledgements (MEDICATION_REMINDER_READ)
+    if "MEDICATION_REMINDER_READ" in scopes:
+        occs = (
+            db.query(MedicationReminderOccurrence)
+            .filter(
+                MedicationReminderOccurrence.patient_id == p.id,
+                MedicationReminderOccurrence.status.in_(["ACKNOWLEDGED", "SKIPPED"]),
+            )
+            .order_by(MedicationReminderOccurrence.due_at.desc())
+            .limit(20)
+            .all()
+        )
+        for occ in occs:
+            events.append({
+                "id": f"remocc-{occ.id}",
+                "event_type": "REMINDER_HISTORY",
+                "title": f"Reminder {occ.status}: {occ.schedule.medication_name if occ.schedule else 'Medication'}",
+                "description": f"Scheduled {occ.local_date} {occ.local_time} ({occ.acknowledgement_type or occ.status}). Self/caregiver reported only.",
+                "event_date": occ.local_date,
+                "recorded_at": (occ.acknowledged_at or occ.created_at).isoformat(),
+                "source_reference": f"Reminder Occurrence #{occ.id}",
+                "provenance_source": "PERSONAL_CARE_EVENT",
+                "verification_status": "SELF_REPORTED",
+                "has_supporting_document": False,
+                "report_id": None,
+                "metadata": {"category": "PERSONAL_CARE", "status": occ.status, "acknowledgement_type": occ.acknowledgement_type},
+            })
+
+    if category:
+        cat_upper = category.strip().upper()
+        events = [e for e in events if (e.get("metadata") or {}).get("category") == cat_upper]
 
     # Sort newest date first safely
     def sort_key(ev):

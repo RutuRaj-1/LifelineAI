@@ -1101,3 +1101,139 @@ class ClinicianCaseAccessGrantIn(BaseModel):
     doctor_user_id: int
     purpose: str = Field(default="PRE_HOSPITAL_COORDINATION", max_length=80)
     valid_hours: int = Field(default=4, ge=1, le=72)
+
+
+# ==============================================================================
+# Development Series 2.0 — Prompt 04: Family Care Workspace Schemas
+# ==============================================================================
+
+PrescriptionStatus = Literal["ACTIVE", "STOPPED", "REPLACED", "ARCHIVED"]
+ReminderRecurrenceType = Literal["ONCE", "DAILY", "WEEKDAYS"]
+ReminderAckType = Literal["TAKEN_REPORTED", "DISMISSED"]
+CareNoteCategory = Literal["GENERAL", "CARE_OBSERVATION", "APPOINTMENT_PREPARATION", "FOLLOW_UP", "DOCUMENTATION", "OTHER"]
+CareNoteVisibility = Literal["PRIVATE_AUTHOR", "SHARED_CAREGIVERS"]
+CareTaskCategory = Literal["DOCUMENT_UPLOAD", "APPOINTMENT_COORDINATION", "RECORD_REVIEW", "CAREGIVING_SUPPORT", "FOLLOW_UP", "OTHER"]
+CareTaskPriority = Literal["LOW", "NORMAL", "HIGH", "URGENT"]
+CareTaskStatus = Literal["PENDING", "IN_PROGRESS", "COMPLETED", "CANCELLED"]
+AppointmentStatus = Literal["PLANNED", "SCHEDULED", "COMPLETED", "CANCELLED"]
+
+
+class PrescriptionCreateIn(BaseModel):
+    medication_name: str = Field(..., min_length=1, max_length=160)
+    dosage: str | None = Field(default=None, max_length=80)
+    frequency: str | None = Field(default=None, max_length=80)
+    route: str | None = Field(default=None, max_length=40)
+    instructions: str | None = None
+    prescribing_clinician_name: str | None = Field(default=None, max_length=120)
+    prescription_date: str | None = Field(default=None, max_length=30)
+    source_report_id: int | None = None
+    medication_reconciliation_id: int | None = None
+    medication_clinical_fact_id: int | None = None
+    notes: str | None = None
+
+
+class PrescriptionUpdateIn(BaseModel):
+    status: PrescriptionStatus | None = None
+    dosage: str | None = Field(default=None, max_length=80)
+    frequency: str | None = Field(default=None, max_length=80)
+    instructions: str | None = None
+    notes: str | None = None
+
+
+class ReminderScheduleCreateIn(BaseModel):
+    medication_name: str = Field(..., min_length=1, max_length=160)
+    display_instructions: str | None = None
+    scheduled_local_time: str = Field(default="08:00", max_length=10)
+    reminder_times: list[str] | None = None
+    timezone: str = Field(default="UTC", max_length=64)
+    recurrence_type: ReminderRecurrenceType = "DAILY"
+    recurrence_days: list[int] | None = None
+    start_date: str | None = Field(default=None, max_length=10)
+    end_date: str | None = Field(default=None, max_length=10)
+    prescription_record_id: int | None = None
+    medication_clinical_fact_id: int | None = None
+
+
+class ReminderScheduleUpdateIn(BaseModel):
+    display_instructions: str | None = None
+    reminder_times: list[str] | None = None
+    timezone: str | None = Field(default=None, max_length=64)
+    end_date: str | None = Field(default=None, max_length=10)
+    recurrence_days: list[int] | None = None
+
+
+class ReminderAcknowledgeIn(BaseModel):
+    acknowledgement_type: ReminderAckType = "TAKEN_REPORTED"
+    notes: str | None = Field(default=None, max_length=255)
+
+
+class ReminderSkipIn(BaseModel):
+    notes: str | None = Field(default=None, max_length=255)
+
+
+class CareNoteCreateIn(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    content: str = Field(..., min_length=1)
+    category: CareNoteCategory = "GENERAL"
+    visibility: CareNoteVisibility = "SHARED_CAREGIVERS"
+    household_id: int | None = None
+
+
+class CareNoteUpdateIn(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    content: str | None = Field(default=None, min_length=1)
+    category: CareNoteCategory | None = None
+    visibility: CareNoteVisibility | None = None
+
+
+class CareTaskCreateIn(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    description: str | None = None
+    category: CareTaskCategory = "CAREGIVING_SUPPORT"
+    assigned_to_user_id: int | None = None
+    household_id: int | None = None
+    due_at: datetime | None = None
+    priority: CareTaskPriority = "NORMAL"
+
+
+class CareTaskUpdateIn(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = None
+    category: CareTaskCategory | None = None
+    assigned_to_user_id: int | None = None
+    clear_assignee: bool = False
+    due_at: datetime | None = None
+    priority: CareTaskPriority | None = None
+    status: CareTaskStatus | None = None
+
+
+class CareTaskCompleteIn(BaseModel):
+    completion_notes: str | None = None
+
+
+class AppointmentCreateIn(BaseModel):
+    appointment_title: str = Field(..., min_length=1, max_length=160)
+    appointment_at: datetime
+    timezone: str = Field(default="UTC", max_length=64)
+    provider_name: str | None = Field(default=None, max_length=160)
+    hospital_id: int | None = None
+    specialty: str | None = Field(default=None, max_length=80)
+    location: str | None = Field(default=None, max_length=255)
+    notes: str | None = None
+    status: AppointmentStatus = "SCHEDULED"
+    source_follow_up_plan_id: int | None = None
+    linked_report_id: int | None = None
+    household_id: int | None = None
+    reminder_minutes_before: int | None = Field(default=60, ge=0, le=10080)
+
+
+class AppointmentUpdateIn(BaseModel):
+    appointment_title: str | None = Field(default=None, min_length=1, max_length=160)
+    appointment_at: datetime | None = None
+    timezone: str | None = Field(default=None, max_length=64)
+    provider_name: str | None = Field(default=None, max_length=160)
+    specialty: str | None = Field(default=None, max_length=80)
+    location: str | None = Field(default=None, max_length=255)
+    notes: str | None = None
+    status: AppointmentStatus | None = None
+    reminder_minutes_before: int | None = Field(default=None, ge=0, le=10080)

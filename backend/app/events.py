@@ -45,7 +45,10 @@ class Hub:
             if role in ("patient", "family"):
                 if not patient_id:
                     return False
-                return access_service.has_patient_scope(db, user, patient_id, "EMERGENCY_STATUS_READ")
+                req_scope = info.get("required_scope") or "EMERGENCY_STATUS_READ"
+                if "allowed_user_ids" in info and user_id not in (info.get("allowed_user_ids") or []):
+                    return False
+                return access_service.has_patient_scope(db, user, patient_id, req_scope)
 
             if role == "hospital":
                 return bool(info.get("hospital_id") is not None and scope.get("hospital_id") == info["hospital_id"])
@@ -63,7 +66,11 @@ class Hub:
         return False
 
     async def emit(self, event: str, info: dict, **data):
-        safe_info = {k: v for k, v in info.items() if k != "recipient_user_ids"}
+        safe_info = {
+            k: v
+            for k, v in info.items()
+            if k not in ("recipient_user_ids", "allowed_user_ids", "required_scope")
+        }
         msg = json.dumps({"type": event, "ts": datetime.now(timezone.utc).isoformat(), **safe_info, "data": data})
         dead = []
         for ws, scope in list(self.clients):

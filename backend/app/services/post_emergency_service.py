@@ -711,6 +711,16 @@ def _promote_reconciled_medication(
             )
             db.add(prov)
 
+    if entry.reconciliation_status in ("STOP", "CHANGE"):
+        from . import prescription_service
+
+        prescription_service.flag_obsolete_prescriptions_and_reminders(
+            db,
+            entry.patient_id,
+            medication_name=entry.medication_name,
+            reason=f"Clinician {entry.reconciliation_status} order in Emergency Case #{entry.emergency_case_id}",
+        )
+
 
 def list_medication_reconciliations(db: Session, case_id: int) -> list[MedicationReconciliation]:
     """Returns all medication reconciliation items for an emergency case."""

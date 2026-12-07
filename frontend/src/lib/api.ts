@@ -99,7 +99,10 @@ export interface PatientProfile {
 }
 export interface ReportSummary { id: number; patient_id: number; title: string; report_type: string; report_date?: string; ocr_status: string; original_filename?: string; uploaded_at: string; }
 export interface DoctorSummary { id: number; name: string; specialty: string; qualification?: string; hospital_id: number; is_available: boolean; }
-export interface NotificationItem { id: number; case_id: number | null; title: string; message: string; channel: string; is_read: boolean; created_at: string; }
+export interface NotificationItem {
+  id: number; case_id: number | null; patient_id?: number | null; entity_type?: string | null; entity_id?: number | null;
+  title: string; message: string; channel: string; is_read: boolean; created_at: string;
+}
 
 // --- Prompt 04: Patient Health Vault Interfaces ---
 export interface ClinicalProvenance {
@@ -917,5 +920,272 @@ export const householdApi = {
   },
   getEmergencyHistory: (patientId: number) => api.get<EmergencyHistoryItem[]>(`/patient/emergency-history?patient_id=${patientId}`),
   getFollowUps: (patientId: number) => api.get<FollowUpPlanItem[]>(`/patient/follow-ups?patient_id=${patientId}`),
+  getTimeline: (patientId: number, category?: string, limit = 40) => {
+    const q = new URLSearchParams({ patient_id: String(patientId), limit: String(limit) });
+    if (category) q.set("category", category);
+    return api.get<{ events: HealthTimelineEvent[]; total: number }>(`/patient/health-timeline?${q.toString()}`);
+  },
+};
+
+// ==============================================================================
+// Development Series 2.0 — Prompt 04: Everyday Family Care API
+// ==============================================================================
+
+export interface PrescriptionRecordItem {
+  id: number;
+  patient_id: number;
+  source_report_id?: number | null;
+  medication_reconciliation_id?: number | null;
+  medication_clinical_fact_id?: number | null;
+  recorded_by_user_id: number;
+  recorded_by_name?: string | null;
+  medication_name: string;
+  dosage?: string | null;
+  frequency?: string | null;
+  route?: string | null;
+  instructions?: string | null;
+  prescribing_clinician_name?: string | null;
+  prescription_date?: string | null;
+  source_type: string;
+  verification_status: "UNVERIFIED" | "CLINICIAN_VERIFIED" | string;
+  status: "ACTIVE" | "STOPPED" | "REPLACED" | "ARCHIVED" | string;
+  review_required: boolean;
+  notes?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MedicationReminderScheduleItem {
+  id: number;
+  patient_id: number;
+  prescription_record_id?: number | null;
+  medication_clinical_fact_id?: number | null;
+  medication_name: string;
+  display_instructions?: string | null;
+  scheduled_local_time: string;
+  reminder_times: string[];
+  timezone: string;
+  recurrence_type: "ONCE" | "DAILY" | "WEEKDAYS" | string;
+  recurrence_days?: number[] | null;
+  start_date: string;
+  end_date?: string | null;
+  status: "ACTIVE" | "PAUSED" | "CANCELLED" | "COMPLETED" | string;
+  review_flagged: boolean;
+  review_reason?: string | null;
+  created_by_user_id: number;
+  created_by_name?: string | null;
+  created_at: string;
+}
+
+export interface ReminderOccurrenceItem {
+  id: number;
+  schedule_id: number;
+  patient_id: number;
+  patient_name?: string | null;
+  medication_name?: string | null;
+  display_instructions?: string | null;
+  timezone: string;
+  due_at: string;
+  local_date: string;
+  local_time: string;
+  status: "SCHEDULED" | "DUE" | "ACKNOWLEDGED" | "SKIPPED" | "MISSED" | "CANCELLED" | string;
+  acknowledgement_type?: "DISMISSED" | "TAKEN_REPORTED" | null;
+  notified_at?: string | null;
+  acknowledged_at?: string | null;
+  acknowledged_by_user_id?: number | null;
+  acknowledged_by_name?: string | null;
+  notes?: string | null;
+}
+
+export interface CareNoteItem {
+  id: number;
+  patient_id: number;
+  household_id?: number | null;
+  created_by_user_id: number;
+  created_by_name?: string | null;
+  updated_by_user_id?: number | null;
+  updated_by_name?: string | null;
+  title: string;
+  content: string;
+  category: string;
+  visibility: "PRIVATE_AUTHOR" | "SHARED_CAREGIVERS" | string;
+  status: "ACTIVE" | "ARCHIVED" | string;
+  is_clinical_fact: boolean;
+  provenance_source: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CareTaskItem {
+  id: number;
+  patient_id: number;
+  patient_name?: string | null;
+  household_id?: number | null;
+  title: string;
+  description?: string | null;
+  category: string;
+  assigned_to_user_id?: number | null;
+  assigned_to_name?: string | null;
+  created_by_user_id: number;
+  created_by_name?: string | null;
+  due_at?: string | null;
+  priority: "LOW" | "NORMAL" | "HIGH" | "URGENT" | string;
+  status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED" | string;
+  is_overdue: boolean;
+  completed_at?: string | null;
+  completed_by_user_id?: number | null;
+  completed_by_name?: string | null;
+  completion_notes?: string | null;
+  created_at: string;
+}
+
+export interface AppointmentItem {
+  id: number;
+  patient_id: number;
+  patient_name?: string | null;
+  household_id?: number | null;
+  source_follow_up_plan_id?: number | null;
+  linked_report_id?: number | null;
+  provider_name?: string | null;
+  hospital_id?: number | null;
+  hospital_name?: string | null;
+  specialty?: string | null;
+  appointment_title: string;
+  appointment_at: string;
+  timezone: string;
+  location?: string | null;
+  notes?: string | null;
+  source_type: string;
+  is_provider_confirmed: boolean;
+  status: "PLANNED" | "SCHEDULED" | "COMPLETED" | "CANCELLED" | string;
+  reminder_minutes_before?: number | null;
+  reminder_sent_at?: string | null;
+  created_by_user_id: number;
+  created_by_name?: string | null;
+}
+
+export interface MemberOverviewResponse {
+  patient: PatientProfile;
+  granted_scopes: string[];
+  can_manage_consent: boolean;
+  counts: Record<string, number | null>;
+  upcoming_reminders: ReminderOccurrenceItem[];
+  upcoming_appointments: AppointmentItem[];
+  open_tasks: CareTaskItem[];
+  recent_notes: CareNoteItem[];
+  active_prescriptions: PrescriptionRecordItem[];
+  active_emergency?: {
+    case_id: number;
+    status: string;
+    emergency_type: string;
+    created_at: string;
+    hospital_name?: string | null;
+  } | null;
+}
+
+export interface HouseholdCareOverviewResponse {
+  household: {
+    id: number;
+    name: string;
+    status: string;
+    my_membership_role?: string | null;
+    pending_invitations_count: number;
+  };
+  members: Array<{
+    household_member_id: number;
+    patient_id: number;
+    display_name: string;
+    relationship_label: string;
+    profile_type: string;
+    granted_scopes: string[];
+    has_any_access: boolean;
+  }>;
+  upcoming_appointments: AppointmentItem[];
+  upcoming_reminders: ReminderOccurrenceItem[];
+  outstanding_tasks: CareTaskItem[];
+  active_emergencies: Array<{
+    case_id: number;
+    patient_id: number;
+    patient_name: string;
+    status: string;
+    emergency_type: string;
+    created_at: string;
+  }>;
+}
+
+export const familyCareApi = {
+  getHouseholdOverview: (householdId: number) =>
+    api.get<HouseholdCareOverviewResponse>(`/households/${householdId}/care-overview`),
+  getMemberOverview: (patientId: number) =>
+    api.get<MemberOverviewResponse>(`/health-profiles/${patientId}/overview`),
+
+  listPrescriptions: (patientId: number, includeArchived = false) =>
+    api.get<PrescriptionRecordItem[]>(`/health-profiles/${patientId}/prescriptions?include_archived=${includeArchived}`),
+  createPrescription: (patientId: number, data: {
+    medication_name: string; dosage?: string; frequency?: string; route?: string;
+    instructions?: string; prescribing_clinician_name?: string; prescription_date?: string;
+    source_report_id?: number; medication_reconciliation_id?: number; medication_clinical_fact_id?: number; notes?: string;
+  }) => api.post<PrescriptionRecordItem>(`/health-profiles/${patientId}/prescriptions`, data),
+  updatePrescription: (prescriptionId: number, data: { status?: string; instructions?: string; notes?: string; dosage?: string; frequency?: string }) =>
+    api.patch<PrescriptionRecordItem>(`/prescriptions/${prescriptionId}`, data),
+
+  listReminderSchedules: (patientId: number) =>
+    api.get<MedicationReminderScheduleItem[]>(`/health-profiles/${patientId}/medication-reminders`),
+  createReminderSchedule: (patientId: number, data: {
+    medication_name: string; display_instructions?: string; scheduled_local_time?: string;
+    reminder_times?: string[]; timezone: string; recurrence_type: string;
+    recurrence_days?: number[]; start_date?: string; end_date?: string;
+    prescription_record_id?: number; medication_clinical_fact_id?: number;
+  }) => api.post<MedicationReminderScheduleItem>(`/health-profiles/${patientId}/medication-reminders`, data),
+  pauseReminder: (scheduleId: number) => api.post<MedicationReminderScheduleItem>(`/medication-reminders/${scheduleId}/pause`, {}),
+  resumeReminder: (scheduleId: number) => api.post<MedicationReminderScheduleItem>(`/medication-reminders/${scheduleId}/resume`, {}),
+  cancelReminder: (scheduleId: number) => api.post<MedicationReminderScheduleItem>(`/medication-reminders/${scheduleId}/cancel`, {}),
+  listReminderOccurrences: (patientId: number, statusFilter?: string) => {
+    const q = statusFilter ? `?status_filter=${encodeURIComponent(statusFilter)}` : "";
+    return api.get<ReminderOccurrenceItem[]>(`/health-profiles/${patientId}/reminder-occurrences${q}`);
+  },
+  acknowledgeReminder: (occurrenceId: number, acknowledgement_type: "TAKEN_REPORTED" | "DISMISSED" = "TAKEN_REPORTED", notes?: string) =>
+    api.post<ReminderOccurrenceItem>(`/reminder-occurrences/${occurrenceId}/acknowledge`, { acknowledgement_type, notes }),
+  skipReminder: (occurrenceId: number, notes?: string) =>
+    api.post<ReminderOccurrenceItem>(`/reminder-occurrences/${occurrenceId}/skip`, { notes }),
+
+  listCareNotes: (patientId: number, category?: string, search?: string, includeArchived = false) => {
+    const q = new URLSearchParams({ include_archived: String(includeArchived) });
+    if (category) q.set("category", category);
+    if (search) q.set("search", search);
+    return api.get<CareNoteItem[]>(`/health-profiles/${patientId}/care-notes?${q.toString()}`);
+  },
+  createCareNote: (patientId: number, data: { title: string; content: string; category: string; visibility: string; household_id?: number }) =>
+    api.post<CareNoteItem>(`/health-profiles/${patientId}/care-notes`, data),
+  updateCareNote: (noteId: number, data: { title?: string; content?: string; category?: string; visibility?: string }) =>
+    api.patch<CareNoteItem>(`/care-notes/${noteId}`, data),
+  archiveCareNote: (noteId: number) => api.delete<CareNoteItem>(`/care-notes/${noteId}`),
+
+  listCareTasks: (patientId: number, statusFilter?: string) => {
+    const q = statusFilter ? `?status_filter=${encodeURIComponent(statusFilter)}` : "";
+    return api.get<CareTaskItem[]>(`/health-profiles/${patientId}/care-tasks${q}`);
+  },
+  createCareTask: (patientId: number, data: {
+    title: string; description?: string; category: string; assigned_to_user_id?: number;
+    household_id?: number; due_at?: string; priority: string;
+  }) => api.post<CareTaskItem>(`/health-profiles/${patientId}/care-tasks`, data),
+  updateCareTask: (taskId: number, data: { status?: string; assigned_to_user_id?: number; priority?: string }) =>
+    api.patch<CareTaskItem>(`/care-tasks/${taskId}`, data),
+  completeCareTask: (taskId: number, completion_notes?: string) =>
+    api.post<CareTaskItem>(`/care-tasks/${taskId}/complete`, { completion_notes }),
+
+  listAppointments: (patientId: number, scopeFilter?: "upcoming" | "past") => {
+    const q = scopeFilter ? `?scope_filter=${scopeFilter}` : "";
+    return api.get<AppointmentItem[]>(`/health-profiles/${patientId}/appointments${q}`);
+  },
+  createAppointment: (patientId: number, data: {
+    appointment_title: string; appointment_at: string; timezone: string;
+    provider_name?: string; specialty?: string; location?: string; notes?: string;
+    status?: string; source_follow_up_plan_id?: number; linked_report_id?: number;
+    household_id?: number; reminder_minutes_before?: number;
+  }) => api.post<AppointmentItem>(`/health-profiles/${patientId}/appointments`, data),
+  updateAppointment: (appointmentId: number, data: {
+    appointment_title?: string; appointment_at?: string; status?: string; notes?: string; location?: string;
+  }) => api.patch<AppointmentItem>(`/appointments/${appointmentId}`, data),
 };
 

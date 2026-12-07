@@ -550,12 +550,25 @@ class HandoverAcknowledgement(Base):
 
 class Notification(Base):
     __tablename__ = "notifications"
+    __table_args__ = (
+        Index(
+            "uq_notifications_dedupe_key",
+            "dedupe_key",
+            unique=True,
+            sqlite_where=text("dedupe_key IS NOT NULL"),
+            postgresql_where=text("dedupe_key IS NOT NULL"),
+        ),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     case_id: Mapped[int | None] = mapped_column(ForeignKey("emergency_cases.id"))
+    patient_id: Mapped[int | None] = mapped_column(ForeignKey("patients.id", ondelete="SET NULL"), index=True)
+    entity_type: Mapped[str | None] = mapped_column(String(40))
+    entity_id: Mapped[int | None] = mapped_column(Integer)
+    dedupe_key: Mapped[str | None] = mapped_column(String(160))
     title: Mapped[str] = mapped_column(String(160))
     message: Mapped[str] = mapped_column(Text)
-    channel: Mapped[str] = mapped_column(String(20), default="dashboard")  # dashboard | push | sms
+    channel: Mapped[str] = mapped_column(String(20), default="dashboard")  # dashboard | browser
     is_read: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
@@ -952,3 +965,206 @@ class EmergencyCaseAccessGrant(Base):
     emergency_case: Mapped["EmergencyCase"] = relationship()
     doctor_user: Mapped["User"] = relationship(foreign_keys=[doctor_user_id])
     granted_by: Mapped["User | None"] = relationship(foreign_keys=[granted_by_user_id])
+
+
+# ==============================================================================
+# Development Series 2.0 — Prompt 04: Personalized Family Workspace,
+# Prescriptions, Medication Reminders, Care Notes, Care Tasks & Appointments
+# ==============================================================================
+
+class PrescriptionRecord(Base):
+    """Documents an existing personal prescription or clinician-verified medication reference.
+    Patient/caregiver entries remain strictly UNVERIFIED unless promoted from a clinician workflow."""
+    __tablename__ = "prescription_records"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    source_report_id: Mapped[int | None] = mapped_column(ForeignKey("medical_reports.id", ondelete="SET NULL"), index=True)
+    medication_reconciliation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("medication_reconciliations.id", ondelete="SET NULL"), index=True
+    )
+    medication_clinical_fact_id: Mapped[int | None] = mapped_column(
+        ForeignKey("patient_clinical_facts.id", ondelete="SET NULL"), index=True
+    )
+    recorded_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    medication_name: Mapped[str] = mapped_column(String(160))
+    dosage: Mapped[str | None] = mapped_column(String(80))
+    frequency: Mapped[str | None] = mapped_column(String(80))
+    route: Mapped[str | None] = mapped_column(String(40))
+    instructions: Mapped[str | None] = mapped_column(Text)
+    prescribing_clinician_name: Mapped[str | None] = mapped_column(String(120))
+    prescription_date: Mapped[str | None] = mapped_column(String(30))
+    source_type: Mapped[str] = mapped_column(String(40), default="PATIENT_REPORTED", index=True)
+    verification_status: Mapped[str] = mapped_column(String(30), default="UNVERIFIED", index=True)  # UNVERIFIED | CLINICIAN_VERIFIED
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE", index=True)  # ACTIVE | STOPPED | REPLACED | ARCHIVED
+    review_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    patient: Mapped["Patient"] = relationship()
+    source_report: Mapped["MedicalReport | None"] = relationship()
+    medication_reconciliation: Mapped["MedicationReconciliation | None"] = relationship()
+    medication_clinical_fact: Mapped["PatientClinicalFact | None"] = relationship()
+    recorded_by: Mapped["User"] = relationship(foreign_keys=[recorded_by_user_id])
+
+
+class MedicationReminderSchedule(Base):
+    """Durable database-backed reminder rule for documented existing medications."""
+    __tablename__ = "medication_reminder_schedules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    prescription_record_id: Mapped[int | None] = mapped_column(
+        ForeignKey("prescription_records.id", ondelete="SET NULL"), index=True
+    )
+    medication_clinical_fact_id: Mapped[int | None] = mapped_column(
+        ForeignKey("patient_clinical_facts.id", ondelete="SET NULL"), index=True
+    )
+    medication_name: Mapped[str] = mapped_column(String(160))
+    display_instructions: Mapped[str | None] = mapped_column(Text)
+    scheduled_local_time: Mapped[str] = mapped_column(String(10), default="08:00")
+    reminder_times: Mapped[list] = mapped_column(JSON, default=list)  # list of HH:MM strings
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC")
+    recurrence_type: Mapped[str] = mapped_column(String(20), default="DAILY")  # ONCE | DAILY | WEEKDAYS
+    recurrence_days: Mapped[list | None] = mapped_column(JSON)  # ints 0..6 (Mon..Sun) for WEEKDAYS
+    start_date: Mapped[str] = mapped_column(String(10))  # YYYY-MM-DD
+    end_date: Mapped[str | None] = mapped_column(String(10))
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE", index=True)  # ACTIVE | PAUSED | CANCELLED | COMPLETED
+    review_flagged: Mapped[bool] = mapped_column(Boolean, default=False)
+    review_reason: Mapped[str | None] = mapped_column(String(255))
+    created_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    patient: Mapped["Patient"] = relationship()
+    prescription_record: Mapped["PrescriptionRecord | None"] = relationship()
+    medication_clinical_fact: Mapped["PatientClinicalFact | None"] = relationship()
+    created_by: Mapped["User"] = relationship(foreign_keys=[created_by_user_id])
+    occurrences: Mapped[list["MedicationReminderOccurrence"]] = relationship(
+        back_populates="schedule", cascade="all, delete-orphan"
+    )
+
+
+class MedicationReminderOccurrence(Base):
+    """Individual UTC-anchored reminder occurrence with uniqueness guard preventing duplicates."""
+    __tablename__ = "medication_reminder_occurrences"
+    __table_args__ = (
+        UniqueConstraint("schedule_id", "due_at", name="uq_reminder_schedule_due_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    schedule_id: Mapped[int] = mapped_column(
+        ForeignKey("medication_reminder_schedules.id", ondelete="CASCADE"), index=True
+    )
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    local_date: Mapped[str] = mapped_column(String(10))
+    local_time: Mapped[str] = mapped_column(String(10))
+    status: Mapped[str] = mapped_column(String(20), default="SCHEDULED", index=True)  # SCHEDULED | DUE | ACKNOWLEDGED | SKIPPED | MISSED | CANCELLED
+    acknowledgement_type: Mapped[str | None] = mapped_column(String(30))  # DISMISSED | TAKEN_REPORTED
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    acknowledged_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    notes: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    schedule: Mapped["MedicationReminderSchedule"] = relationship(back_populates="occurrences")
+    patient: Mapped["Patient"] = relationship()
+    acknowledged_by: Mapped["User | None"] = relationship(foreign_keys=[acknowledged_by_user_id])
+
+
+class CareNote(Base):
+    """Attributed personal caregiver observation or preparation note (never a clinician diagnosis)."""
+    __tablename__ = "care_notes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    household_id: Mapped[int | None] = mapped_column(ForeignKey("households.id", ondelete="SET NULL"), index=True)
+    created_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    updated_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    title: Mapped[str] = mapped_column(String(160))
+    content: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(40), default="GENERAL", index=True)  # GENERAL | CARE_OBSERVATION | APPOINTMENT_PREPARATION | FOLLOW_UP | DOCUMENTATION | OTHER
+    visibility: Mapped[str] = mapped_column(String(30), default="SHARED_CAREGIVERS")  # PRIVATE_AUTHOR | SHARED_CAREGIVERS
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE", index=True)  # ACTIVE | ARCHIVED
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    patient: Mapped["Patient"] = relationship()
+    created_by: Mapped["User"] = relationship(foreign_keys=[created_by_user_id])
+    updated_by: Mapped["User | None"] = relationship(foreign_keys=[updated_by_user_id])
+
+
+class CareTask(Base):
+    """Shared caregiving operational responsibility linked to an individual Patient profile."""
+    __tablename__ = "care_tasks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    household_id: Mapped[int | None] = mapped_column(ForeignKey("households.id", ondelete="SET NULL"), index=True)
+    title: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str | None] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(40), default="CAREGIVING_SUPPORT")  # DOCUMENT_UPLOAD | APPOINTMENT_COORDINATION | RECORD_REVIEW | CAREGIVING_SUPPORT | FOLLOW_UP | OTHER
+    assigned_to_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    created_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    priority: Mapped[str] = mapped_column(String(20), default="NORMAL")  # LOW | NORMAL | HIGH | URGENT
+    status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)  # PENDING | IN_PROGRESS | COMPLETED | CANCELLED
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    completion_notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    patient: Mapped["Patient"] = relationship()
+    assigned_to: Mapped["User | None"] = relationship(foreign_keys=[assigned_to_user_id])
+    created_by: Mapped["User"] = relationship(foreign_keys=[created_by_user_id])
+    completed_by: Mapped["User | None"] = relationship(foreign_keys=[completed_by_user_id])
+
+
+class Appointment(Base):
+    """Personally planned/managed medical appointment with optional FollowUpPlan linkage (never implies provider confirmation)."""
+    __tablename__ = "appointments"
+    __table_args__ = (
+        Index(
+            "uq_appointment_follow_up",
+            "source_follow_up_plan_id",
+            unique=True,
+            sqlite_where=text("source_follow_up_plan_id IS NOT NULL AND status != 'CANCELLED'"),
+            postgresql_where=text("source_follow_up_plan_id IS NOT NULL AND status != 'CANCELLED'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    household_id: Mapped[int | None] = mapped_column(ForeignKey("households.id", ondelete="SET NULL"), index=True)
+    source_follow_up_plan_id: Mapped[int | None] = mapped_column(
+        ForeignKey("follow_up_plans.id", ondelete="SET NULL"), index=True
+    )
+    linked_report_id: Mapped[int | None] = mapped_column(
+        ForeignKey("medical_reports.id", ondelete="SET NULL"), index=True
+    )
+    provider_name: Mapped[str | None] = mapped_column(String(160))
+    hospital_id: Mapped[int | None] = mapped_column(ForeignKey("hospitals.id", ondelete="SET NULL"), index=True)
+    specialty: Mapped[str | None] = mapped_column(String(80))
+    appointment_title: Mapped[str] = mapped_column(String(160))
+    appointment_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC")
+    location: Mapped[str | None] = mapped_column(String(255))
+    notes: Mapped[str | None] = mapped_column(Text)
+    source_type: Mapped[str] = mapped_column(String(40), default="HOUSEHOLD_ENTERED")  # HOUSEHOLD_ENTERED | FOLLOW_UP_LINKED | PROVIDER_CONFIRMED
+    status: Mapped[str] = mapped_column(String(20), default="SCHEDULED", index=True)  # PLANNED | SCHEDULED | COMPLETED | CANCELLED
+    reminder_minutes_before: Mapped[int | None] = mapped_column(Integer)
+    reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    patient: Mapped["Patient"] = relationship()
+    source_follow_up_plan: Mapped["FollowUpPlan | None"] = relationship()
+    linked_report: Mapped["MedicalReport | None"] = relationship()
+    hospital: Mapped["Hospital | None"] = relationship()
+    created_by: Mapped["User"] = relationship(foreign_keys=[created_by_user_id])
