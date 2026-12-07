@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from app.db import SessionLocal
 from app.models import (
     ActivityLog,
+    CaregiverRelationship,
     Doctor,
     EmergencyCase,
     EmergencyIncidentReport,
@@ -18,6 +19,7 @@ from app.models import (
     HospitalDepartment,
     HospitalResource,
     Patient,
+    PatientAccessGrant,
     ReferralRequest,
     ResourceReservation,
     User,
@@ -50,7 +52,26 @@ def p2_env(client):
     pat2 = Patient(user_id=u_pat2.id, gender="F", blood_group="A+", family_code=f"P2B{u}".upper()[:10], consent_ai_summary=True)
     db.add_all([pat1, pat2])
     db.flush()
-    u_fam1.linked_patient_id = pat1.id
+    rel = CaregiverRelationship(
+        patient_id=pat1.id,
+        caregiver_user_id=u_fam1.id,
+        relationship_type="SPOUSE",
+        authority_type="PATIENT_DELEGATED",
+        status="ACTIVE",
+        requested_by_user_id=u_pat1.id,
+        accepted_by_user_id=u_pat1.id,
+    )
+    db.add(rel)
+    db.flush()
+    for sc in ("EMERGENCY_TRIGGER", "EMERGENCY_STATUS_READ", "INCIDENT_REPORT_CREATE"):
+        db.add(PatientAccessGrant(
+            patient_id=pat1.id,
+            grantee_user_id=u_fam1.id,
+            caregiver_relationship_id=rel.id,
+            scope=sc,
+            status="ACTIVE",
+            granted_by_user_id=u_pat1.id,
+        ))
 
     h_a = Hospital(name=f"P2 Alpha Hosp {u}", address="1 Alpha Rd", city="Pune", lat=18.52, lng=73.85, status="VERIFIED")
     h_b = Hospital(name=f"P2 Beta Hosp {u}", address="2 Beta Rd", city="Pune", lat=18.54, lng=73.87, status="VERIFIED")
@@ -118,6 +139,7 @@ def p2_env(client):
         "t_doc_a": create_token(u_doc_a),
         "t_doc_b": create_token(u_doc_b),
         "u_fam1_id": u_fam1.id,
+        "u_doc_a_id": u_doc_a.id,
     }
     db.close()
     return data
@@ -139,6 +161,7 @@ def test_sos_creates_unassigned_case_and_works_when_ai_fails(client, p2_env, mon
             "symptoms": "Chest tightness",
             "lat": 18.521,
             "lng": 73.851,
+            "patient_id": p2_env["pat1_id"],
             "origin_type": "FAMILY_ASSISTED",
             "idempotency_key": f"p2-sos-fail-ai-{uuid.uuid4().hex[:6]}",
         },
@@ -165,7 +188,18 @@ def test_sos_creates_unassigned_case_and_works_when_ai_fails(client, p2_env, mon
         c_row = db.get(EmergencyCase, case_id)
         assert c_row.ai_summary is None
 
-    # Coordinating doctor must see unassigned SOS in /doctor/cases (prevents coordination deadlock)
+    # Unrelated doctor must NOT see unassigned case without explicit EmergencyCaseAccessGrant
+    doc_cases_before = client.get("/api/doctor/cases", headers=_auth(p2_env["t_doc_a"]))
+    assert doc_cases_before.status_code == 200
+    assert not any(c["id"] == case_id for c in doc_cases_before.json())
+
+    # Grant explicit coordinating doctor access -> now doctor sees the case
+    gr = client.post(
+        f"/api/emergency/{case_id}/clinician-access",
+        json={"doctor_user_id": p2_env["u_doc_a_id"]},
+        headers=_auth(p2_env["t_pat1"]),
+    )
+    assert gr.status_code == 201
     doc_cases = client.get("/api/doctor/cases", headers=_auth(p2_env["t_doc_a"]))
     assert doc_cases.status_code == 200
     assert any(c["id"] == case_id for c in doc_cases.json())
@@ -189,7 +223,7 @@ def test_sos_idempotency_rejects_cross_patient_key_reuse(client, p2_env):
 
     r3 = client.post(
         "/api/emergency/sos",
-        json={"emergency_type": "stroke", "lat": 18.53, "lng": 73.86, "idempotency_key": key},
+        json={"emergency_type": "stroke", "lat": 18.53, "lng": 73.86, "patient_id": p2_env["pat1_id"], "idempotency_key": key},
         headers=_auth(p2_env["t_fam1"]),
     )
     assert r3.status_code == 409
@@ -230,6 +264,11 @@ def test_ai_recommend_is_read_only_and_hospital_reserve_blocks_unaccepted_case(c
         headers=_auth(p2_env["t_pat1"]),
     )
     case_id = r_sos.json()["id"]
+    client.post(
+        f"/api/emergency/{case_id}/clinician-access",
+        json={"doctor_user_id": p2_env["u_doc_a_id"]},
+        headers=_auth(p2_env["t_pat1"]),
+    )
 
     r_rec = client.post("/api/ai/recommend", json={"case_id": case_id}, headers=_auth(p2_env["t_doc_a"]))
     assert r_rec.status_code == 200
@@ -333,7 +372,13 @@ def test_resource_capacity_zero_unknown_stale_suspended_and_double_count_guards(
         json={"emergency_type": "cardiac", "lat": 18.52, "lng": 73.85, "idempotency_key": f"p2-elig-{uuid.uuid4().hex[:6]}"},
         headers=_auth(p2_env["t_pat1"]),
     )
-    elig = client.get(f"/api/emergency/{sos.json()['id']}/referral-eligibility?requested_resource_type=ICU_BED", headers=_auth(p2_env["t_doc_a"])).json()
+    elig_case_id = sos.json()["id"]
+    client.post(
+        f"/api/emergency/{elig_case_id}/clinician-access",
+        json={"doctor_user_id": p2_env["u_doc_a_id"]},
+        headers=_auth(p2_env["t_pat1"]),
+    )
+    elig = client.get(f"/api/emergency/{elig_case_id}/referral-eligibility?requested_resource_type=ICU_BED", headers=_auth(p2_env["t_doc_a"])).json()
     b_entry = next(h for h in elig["eligible_hospitals"] if h["hospital_id"] == p2_env["h_b_id"])
     assert b_entry["is_eligible"] is False
     assert b_entry["resource_summary"]["usable_capacity"] == 0
@@ -398,6 +443,12 @@ def test_state_machine_authorizations_doctor_assignment_and_handover_isolation(c
     )
     assert sos.status_code == 201
     case_id = sos.json()["id"]
+
+    client.post(
+        f"/api/emergency/{case_id}/clinician-access",
+        json={"doctor_user_id": p2_env["u_doc_a_id"]},
+        headers=_auth(p2_env["t_pat1"]),
+    )
 
     # 2. Invalid direct state transitions MUST be rejected
     assert client.post(f"/api/emergency/{case_id}/status", json={"status": "ARRIVED"}, headers=_auth(p2_env["t_doc_a"])).status_code == 400

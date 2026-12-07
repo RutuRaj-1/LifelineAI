@@ -134,6 +134,10 @@ class WebSocketManager {
 
 const manager = new WebSocketManager();
 
+export function disconnectWs() {
+  manager.disconnect();
+}
+
 /**
  * Subscribes to live emergency events.
  * Event carries event_type and identifiers; handlers should re-fetch via REST for the full payload.

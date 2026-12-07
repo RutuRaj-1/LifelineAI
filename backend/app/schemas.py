@@ -689,6 +689,7 @@ class SOSInitiateIn(BaseModel):
     lng: float = Field(..., ge=-180.0, le=180.0)
     origin_type: str = "PATIENT_SOS"
     patient_id: int | None = None
+    household_id: int | None = None
     location_source: str = "DEVICE_GPS"
     location_accuracy_meters: float | None = None
     idempotency_key: str | None = None
@@ -992,3 +993,111 @@ class EmergencyHistoryItemOut(BaseModel):
     follow_up_count: int = 0
     medication_count: int = 0
     model_config = ConfigDict(from_attributes=True)
+
+
+# ==============================================================================
+# Development Series 2.0 — Prompt 03: Household, Identity & Caregiver Schemas
+# ==============================================================================
+
+RelationshipLabel = Literal["SELF", "SPOUSE", "PARENT", "CHILD", "SIBLING", "GRANDPARENT", "GUARDIAN", "CAREGIVER", "OTHER"]
+DependentProfileType = Literal["DEPENDENT", "REPRESENTATIVE_MANAGED"]
+DependentAuthorityType = Literal["PARENT_GUARDIAN", "REPRESENTATIVE_DECLARED"]
+
+
+class HouseholdCreateIn(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    include_self_profile: bool = True
+    relationship_label: RelationshipLabel = "SELF"
+
+
+class HouseholdUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    status: Literal["ACTIVE", "ARCHIVED"] | None = None
+
+
+class HouseholdMemberSelfAddIn(BaseModel):
+    relationship_label: RelationshipLabel = "SELF"
+
+
+class HouseholdTransferOwnershipIn(BaseModel):
+    new_owner_user_id: int
+
+
+class HouseholdInvitationCreateIn(BaseModel):
+    invited_email: EmailStr
+    intended_membership_role: Literal["OWNER", "MEMBER"] = "MEMBER"
+    relationship_label: RelationshipLabel = "OTHER"
+    expires_in_hours: int = Field(default=72, ge=1, le=720)
+
+
+class HouseholdInvitationTokenIn(BaseModel):
+    token: str = Field(..., min_length=10)
+    attach_self_profile: bool = True
+    relationship_label: RelationshipLabel | None = None
+
+
+class SelfHealthProfileCreateIn(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=120)
+    phone: str | None = None
+    dob: str | None = None
+    gender: str | None = None
+    blood_group: str | None = None
+    address: str | None = None
+    consent_ai_summary: bool = True
+
+
+class DependentProfileCreateIn(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=120)
+    relationship_label: RelationshipLabel = "CHILD"
+    profile_type: DependentProfileType = "DEPENDENT"
+    authority_type: DependentAuthorityType = "PARENT_GUARDIAN"
+    acknowledge_authority: bool = Field(..., description="Must acknowledge claimed caregiving authority")
+    dob: str | None = None
+    gender: str | None = None
+    blood_group: str | None = None
+    phone: str | None = None
+    address: str | None = None
+    known_conditions: str | None = None
+    known_allergies: str | None = None
+    current_medications: str | None = None
+    consent_ai_summary: bool = True
+
+
+class CaregiverRequestCreateIn(BaseModel):
+    relationship_type: RelationshipLabel = "CAREGIVER"
+    requested_scopes: list[str] = Field(..., min_length=1)
+    request_notes: str | None = None
+
+
+class CaregiverRequestReviewIn(BaseModel):
+    granted_scopes: list[str] | None = None
+    valid_until: datetime | None = None
+    notes: str | None = None
+
+
+class CaregiverRequestRejectIn(BaseModel):
+    reason: str | None = None
+
+
+class PatientAccessGrantCreateIn(BaseModel):
+    grantee_user_id: int
+    scopes: list[str] = Field(..., min_length=1)
+    relationship_type: RelationshipLabel = "CAREGIVER"
+    valid_until: datetime | None = None
+    notes: str | None = None
+
+
+class PatientAccessGrantModifyIn(BaseModel):
+    valid_until: datetime | None = None
+    clear_expiry: bool = False
+    notes: str | None = None
+
+
+class PatientAccessGrantRevokeIn(BaseModel):
+    reason: str | None = None
+
+
+class ClinicianCaseAccessGrantIn(BaseModel):
+    doctor_user_id: int
+    purpose: str = Field(default="PRE_HOSPITAL_COORDINATION", max_length=80)
+    valid_hours: int = Field(default=4, ge=1, le=72)

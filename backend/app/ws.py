@@ -24,11 +24,7 @@ async def ws_endpoint(ws: WebSocket, token: str = Query(...)):
         if user.role == "doctor":
             d = db.query(Doctor).filter(Doctor.user_id == user.id).first()
             hospital_id = d.hospital_id if d else None
-        from .models import Patient
-        patient_id = user.linked_patient_id
-        if user.role == "patient":
-            patient_id = db.query(Patient).filter(Patient.user_id == user.id).first().id
-        scope = {"role": user.role, "patient_id": patient_id, "hospital_id": hospital_id}
+        scope = {"user_id": user.id, "role": user.role, "hospital_id": hospital_id}
     await hub.connect(ws, scope)
     try:
         while True:

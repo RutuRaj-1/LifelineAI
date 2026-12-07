@@ -18,6 +18,7 @@ from app.models import (
     ClinicalHandover,
     Doctor,
     EmergencyCase,
+    EmergencyCaseAccessGrant,
     EmergencyIncidentReport,
     HandoverAcknowledgement,
     Hospital,
@@ -25,7 +26,9 @@ from app.models import (
     HospitalDepartment,
     HospitalResource,
     Patient,
+    PatientAccessGrant,
     PatientClinicalFact,
+    CaregiverRelationship,
     ClinicalProvenance,
     ReferralRequest,
     ReferralResponse,
@@ -83,7 +86,26 @@ def orch_fixture(client):
     )
     db.add(patient)
     db.flush()
-    u_fam.linked_patient_id = patient.id
+    rel = CaregiverRelationship(
+        patient_id=patient.id,
+        caregiver_user_id=u_fam.id,
+        relationship_type="SPOUSE",
+        authority_type="PATIENT_DELEGATED",
+        status="ACTIVE",
+        requested_by_user_id=u_pat.id,
+        accepted_by_user_id=u_pat.id,
+    )
+    db.add(rel)
+    db.flush()
+    for sc in ("EMERGENCY_TRIGGER", "EMERGENCY_STATUS_READ", "INCIDENT_REPORT_CREATE", "CARE_CONTINUITY_READ"):
+        db.add(PatientAccessGrant(
+            patient_id=patient.id,
+            grantee_user_id=u_fam.id,
+            caregiver_relationship_id=rel.id,
+            scope=sc,
+            status="ACTIVE",
+            granted_by_user_id=u_pat.id,
+        ))
 
     # 4. Doctor Profile
     doctor = Doctor(user_id=u_doc.id, hospital_id=h_alpha.id, specialty="Emergency Medicine", is_available=True)
@@ -430,6 +452,17 @@ def test_incident_intake_and_corrections(client, orch_fixture):
         headers=_auth_header(token_pat),
     )
     case_id = resp_sos.json()["id"]
+    with SessionLocal() as db:
+        u_doc_row = db.query(User).filter(User.role == "doctor", User.email.like("orch_doc_%")).order_by(User.id.desc()).first()
+        u_pat_row = db.query(User).filter(User.role == "patient", User.email.like("orch_patient_%")).order_by(User.id.desc()).first()
+        db.add(EmergencyCaseAccessGrant(
+            emergency_case_id=case_id,
+            doctor_user_id=u_doc_row.id,
+            granted_by_user_id=u_pat_row.id,
+            purpose="CASE_COORDINATOR",
+            status="ACTIVE",
+        ))
+        db.commit()
 
     # 1. Bystander/Witness Incident Report
     rep_payload = {
@@ -494,6 +527,17 @@ def test_clinical_handover_generation_and_approval_workflow(client, orch_fixture
         headers=_auth_header(token_pat),
     )
     case_id = resp_sos.json()["id"]
+    with SessionLocal() as db:
+        u_doc_row = db.query(User).filter(User.role == "doctor", User.email.like("orch_doc_%")).order_by(User.id.desc()).first()
+        u_pat_row = db.query(User).filter(User.role == "patient", User.email.like("orch_patient_%")).order_by(User.id.desc()).first()
+        db.add(EmergencyCaseAccessGrant(
+            emergency_case_id=case_id,
+            doctor_user_id=u_doc_row.id,
+            granted_by_user_id=u_pat_row.id,
+            purpose="CASE_COORDINATOR",
+            status="ACTIVE",
+        ))
+        db.commit()
 
     # Add witness incident report
     client.post(

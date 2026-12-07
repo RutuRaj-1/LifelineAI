@@ -7,12 +7,14 @@ from ..models import (
     ActivityLog,
     ClinicalHandover,
     EmergencyCase,
+    EmergencyCaseAccessGrant,
     EmergencyIncidentReport,
     HandoverAcknowledgement,
     Patient,
     User,
 )
 from ..schemas import (
+    ClinicianCaseAccessGrantIn,
     ClinicalHandoverApproveIn,
     ClinicalHandoverGenerateIn,
     ClinicalHandoverOut,
@@ -29,7 +31,7 @@ from ..schemas import (
     SOSInitiateIn,
 )
 from ..security import can_access_case, can_access_patient, current_user, require_clinical_authority, require_roles
-from ..services import emergency_service, handover_service, ops
+from ..services import access_service, emergency_service, handover_service, ops
 from ..services.serialize import (
     case_dict,
     clinical_handover_dict,
@@ -90,14 +92,30 @@ def trigger_sos(
 
 @router.get("/active")
 def my_active_emergency(
+    patient_id: int | None = Query(None, description="Optional target health profile id"),
     user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    patient_id = _own_patient(db, user).id if user.role == "patient" else user.linked_patient_id
-    if not patient_id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "No linked patient")
-    c = ops.active_case(db, patient_id)
-    return case_dict(c, user.role, detail=True) if c else None
+    if patient_id is not None:
+        access_service.require_patient_scope(db, user, patient_id, "EMERGENCY_STATUS_READ")
+        c = ops.active_case(db, patient_id)
+        return case_dict(c, user.role, detail=True) if c else None
+
+    own = db.query(Patient).filter(Patient.user_id == user.id).first()
+    if own:
+        c = ops.active_case(db, own.id)
+        if c:
+            return case_dict(c, user.role, detail=True)
+
+    # Check explicitly authorized caregiver EMERGENCY_STATUS_READ profiles
+    for pid in sorted(access_service.accessible_patient_ids(db, user)):
+        if access_service.has_patient_scope(db, user, pid, "EMERGENCY_STATUS_READ"):
+            c = ops.active_case(db, pid)
+            if c:
+                # Non-self caregiver views receive privacy-filtered family payload unless clinical owner
+                role_view = "patient" if own and pid == own.id else "family"
+                return case_dict(c, role_view, detail=True)
+    return None
 
 
 @router.get("/{case_id}")
@@ -109,9 +127,10 @@ def get_emergency(
     c = db.get(EmergencyCase, case_id)
     if not c:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found")
-    if not can_access_patient(db, user, c.patient_id):
+    if user.role != "admin" and not can_access_case(db, user, c, patient_scope="EMERGENCY_STATUS_READ"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed to view this emergency")
-    return case_dict(c, user.role, detail=True)
+    view_role = "family" if (user.role in ("patient", "family") and c.patient.user_id != user.id) else user.role
+    return case_dict(c, view_role, detail=True)
 
 
 @router.get("/{case_id}/timeline")
@@ -123,10 +142,10 @@ def get_timeline(
     c = db.get(EmergencyCase, case_id)
     if not c:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found")
-    if not can_access_patient(db, user, c.patient_id):
+    if user.role != "admin" and not can_access_case(db, user, c, patient_scope="EMERGENCY_STATUS_READ"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed to view this emergency")
     rows = db.query(ActivityLog).filter(ActivityLog.case_id == case_id).order_by(ActivityLog.created_at).all()
-    hide_clinical = user.role == "family"
+    hide_clinical = (user.role == "family") or (user.role == "patient" and c.patient.user_id != user.id)
     return [
         {
             "event": r.event,
@@ -193,7 +212,7 @@ def list_incidents(
     c = db.get(EmergencyCase, case_id)
     if not c:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found")
-    if not can_access_patient(db, user, c.patient_id):
+    if user.role != "admin" and not can_access_case(db, user, c, patient_scope="EMERGENCY_STATUS_READ"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed to view incident reports")
 
     reps = (
@@ -263,7 +282,7 @@ def get_current_handover(
     c = db.get(EmergencyCase, case_id)
     if not c:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found")
-    if not can_access_patient(db, user, c.patient_id):
+    if user.role != "admin" and not can_access_case(db, user, c, patient_scope="CARE_CONTINUITY_READ"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed to view clinical handover")
 
     # If case has current_handover_id, return it
@@ -295,9 +314,10 @@ def get_handover_version(
     h = db.get(ClinicalHandover, handover_id)
     if not h or h.emergency_case_id != case_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Clinical handover not found")
-    if user.role != "admin" and not can_access_case(db, user, h.emergency_case):
+    if user.role != "admin" and not can_access_case(db, user, h.emergency_case, patient_scope="CARE_CONTINUITY_READ"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed to view this clinical handover")
-    return clinical_handover_dict(h, role=user.role)
+    view_role = "family" if (user.role in ("patient", "family") and h.emergency_case.patient.user_id != user.id) else user.role
+    return clinical_handover_dict(h, role=view_role)
 
 
 @router.post("/{case_id}/handover/{handover_id}/approve")
@@ -402,3 +422,77 @@ def complete_case(
 ):
     c = emergency_service.complete_case(db, case_id, user)
     return case_dict(c, user.role, detail=True)
+
+
+# ==============================================================================
+# 6. Explicit Pre-Hospital Clinician Case-Access Grants (Prompt 03)
+# ==============================================================================
+
+@router.post("/{case_id}/clinician-access", status_code=status.HTTP_201_CREATED)
+def grant_clinician_access(
+    case_id: int,
+    body: ClinicianCaseAccessGrantIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Explicitly grants a specific clinician pre-hospital coordination access on an active case."""
+    grant = access_service.grant_clinician_case_access(
+        db,
+        case_id=case_id,
+        doctor_user_id=body.doctor_user_id,
+        acting_user=user,
+        purpose=body.purpose,
+        valid_hours=body.valid_hours,
+    )
+    return {
+        "id": grant.id,
+        "emergency_case_id": grant.emergency_case_id,
+        "doctor_user_id": grant.doctor_user_id,
+        "granted_by_user_id": grant.granted_by_user_id,
+        "purpose": grant.purpose,
+        "status": grant.status,
+        "valid_until": grant.valid_until.isoformat() if grant.valid_until else None,
+        "created_at": grant.created_at.isoformat(),
+    }
+
+
+@router.get("/{case_id}/clinician-access")
+def list_clinician_access_grants(
+    case_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    case = db.get(EmergencyCase, case_id)
+    if not case:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found")
+    if user.role != "admin" and not can_access_case(db, user, case, patient_scope="EMERGENCY_STATUS_READ"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed to view clinician access grants")
+    rows = (
+        db.query(EmergencyCaseAccessGrant)
+        .filter(EmergencyCaseAccessGrant.emergency_case_id == case_id)
+        .order_by(EmergencyCaseAccessGrant.created_at.desc())
+        .all()
+    )
+    return [
+        {
+            "id": g.id,
+            "emergency_case_id": g.emergency_case_id,
+            "doctor_user_id": g.doctor_user_id,
+            "purpose": g.purpose,
+            "status": g.status,
+            "valid_until": g.valid_until.isoformat() if g.valid_until else None,
+            "revoked_at": g.revoked_at.isoformat() if g.revoked_at else None,
+        }
+        for g in rows
+    ]
+
+
+@router.post("/{case_id}/clinician-access/{grant_id}/revoke")
+def revoke_clinician_access(
+    case_id: int,
+    grant_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    grant = access_service.revoke_clinician_case_access(db, case_id, grant_id, user)
+    return {"id": grant.id, "status": grant.status, "revoked_at": grant.revoked_at.isoformat() if grant.revoked_at else None}

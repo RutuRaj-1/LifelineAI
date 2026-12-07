@@ -202,7 +202,7 @@ npm run dev
 
 LifeLine AI starts with a **clean, unpopulated database** (zero pre-seeded hospitals, doctors, patients, reports, or emergency cases) and zero hardcoded demo logins.
 
-- **Public Self-Registration (`/register` / `POST /api/auth/register`):** Allows new **Patient** and **Family** accounts to register cleanly and create profiles, upload medical documents, and manage family links.
+- **Public Self-Registration (`/register` / `POST /api/auth/register`):** Allows new **Patient** and **Family** accounts to register independently, create households, add dependent profiles with explicit caregiving authority, and grant/request scoped permissions without legacy family codes.
 - **Clinical & Institutional Roles (`hospital`, `doctor`, `admin`):** Self-registration for institutional and clinical roles is restricted for authorization safety; in this raw-platform baseline, `hospital`, `doctor`, and `admin` accounts must be provisioned directly via authorized database/admin setup before logging in to configure hospital departments, doctor shifts, and referral queues.
 
 ---
@@ -217,11 +217,11 @@ pytest backend/tests -v
 ```
 
 ```
-78 passed across 17 isolated test modules (backend/test.db & backend/.test_uploads/)
+84 passed across 18 isolated test modules (backend/test.db & backend/.test_uploads/)
 ```
 
 - **Frontend Compilation:** `npm run build` runs with strict TypeScript checking (`tsc -b && vite build`) with **0 errors**.
-- **Migration Reversibility:** Verified reversible upgrade and downgrade across full Alembic chain (`001 -> 006 -> 001 -> base -> head`).
+- **Migration Reversibility:** Verified reversible upgrade and downgrade across full Alembic chain (`001 -> 007 -> 001 -> base -> head`).
 
 ---
 
@@ -243,7 +243,7 @@ LifeLineAI/
 ├── PROJECT.md                       # Comprehensive platform architecture & phase documentation
 ├── README.md                        # Master project documentation & event submission
 ├── alembic.ini                      # Database migration configuration
-├── alembic/                         # Reversible schema revisions (001 through 006)
+├── alembic/                         # Reversible schema revisions (001 through 007)
 │   └── versions/
 ├── backend/
 │   ├── app/
@@ -251,9 +251,9 @@ LifeLineAI/
 │   │   ├── models.py                # Complete SQLAlchemy relational domain models
 │   │   ├── schemas.py               # Pydantic v2 data validation schemas
 │   │   ├── security.py              # JWT authentication & clinical RBAC dependencies
-│   │   ├── routers/                 # Modular API controllers (Patient, Doctor, Hospital, etc.)
-│   │   └── services/                # Business logic, referral engine, and handover services
-│   ├── tests/                       # 17 test suites covering 78 unit & integration tests
+│   │   ├── routers/                 # Modular API controllers (Patient, Households, Doctor, Hospital, etc.)
+│   │   └── services/                # Business logic, household/access governance, referral & handover services
+│   ├── tests/                       # 18 test suites covering 84 unit & integration tests
 │   └── requirements.txt             # Python dependencies
 ├── frontend/
 │   ├── src/

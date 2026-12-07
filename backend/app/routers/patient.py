@@ -21,7 +21,7 @@ from ..models import (
 )
 from ..schemas import PatientClinicalFactUpdate, PatientSelfFactCreate, PatientUpdate
 from ..security import can_access_patient, current_user, require_roles
-from ..services import storage
+from ..services import access_service, storage
 from ..services.serialize import fact_dict, patient_dict, report_dict
 
 router = APIRouter(tags=["Patient & Reports"])
@@ -40,6 +40,25 @@ def _own(db: Session, user: User) -> Patient:
     return p
 
 
+def _resolve_target_patient(
+    db: Session,
+    user: User,
+    patient_id: int | None,
+    scope: str,
+) -> Patient:
+    if patient_id is None:
+        if user.role == "patient":
+            p = _own(db, user)
+            access_service.require_patient_scope(db, user, p.id, scope)
+            return p
+        raise HTTPException(400, "patient_id query parameter is required")
+    p = db.get(Patient, patient_id)
+    if not p:
+        raise HTTPException(404, "Patient not found")
+    access_service.require_patient_scope(db, user, p.id, scope)
+    return p
+
+
 # --- Patient Profile Endpoints ---
 
 @router.get("/patient/me")
@@ -51,23 +70,30 @@ def my_profile(user: User = Depends(require_roles("patient")), db: Session = Dep
 
 @router.get("/patient/health-vault")
 def get_health_vault(
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Query(None, description="Target patient profile ID for authorized caregivers"),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Aggregate overview of the authenticated patient's health vault and clinical facts."""
-    p = _own(db, user)
+    """Aggregate overview of an accessible health vault, filtered by active permission scopes."""
+    p = _resolve_target_patient(db, user, patient_id, "PROFILE_READ")
+    can_reports = access_service.has_patient_scope(db, user, p.id, "MEDICAL_REPORT_READ")
+    can_facts = access_service.has_patient_scope(db, user, p.id, "CLINICAL_FACT_READ")
 
     reports = (
         db.query(MedicalReport)
         .filter(MedicalReport.patient_id == p.id)
         .order_by(MedicalReport.report_date.desc(), MedicalReport.uploaded_at.desc())
         .all()
+        if can_reports
+        else []
     )
     facts = (
         db.query(PatientClinicalFact)
         .filter(PatientClinicalFact.patient_id == p.id)
         .order_by(PatientClinicalFact.created_at.desc())
         .all()
+        if can_facts
+        else []
     )
 
     conditions = [f for f in facts if f.fact_type == "CONDITION" and f.clinical_status == "ACTIVE"]
@@ -122,11 +148,12 @@ def get_health_vault(
 def list_clinical_facts(
     fact_type: str | None = Query(None, description="Filter by fact_type (e.g. CONDITION, ALLERGY, MEDICATION)"),
     clinical_status: str | None = Query(None, description="Filter by status (e.g. ACTIVE, INACTIVE)"),
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Query(None, description="Target patient profile ID"),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Retrieve structured clinical facts for the authenticated patient with full provenance."""
-    p = _own(db, user)
+    """Retrieve structured clinical facts for an accessible patient profile with full provenance."""
+    p = _resolve_target_patient(db, user, patient_id, "CLINICAL_FACT_READ")
     q = db.query(PatientClinicalFact).filter(PatientClinicalFact.patient_id == p.id)
     if fact_type:
         q = q.filter(PatientClinicalFact.fact_type == fact_type.upper())
@@ -139,11 +166,19 @@ def list_clinical_facts(
 @router.get("/patient/clinical-facts/{fact_id}")
 def get_clinical_fact(
     fact_id: int,
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Query(None, description="Target patient profile ID"),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
     """Retrieve an individual clinical fact with all supporting provenance records."""
-    p = _own(db, user)
+    if patient_id is None and user.role == "patient":
+        p = _own(db, user)
+        f = db.get(PatientClinicalFact, fact_id)
+        if not f or f.patient_id != p.id:
+            raise HTTPException(404, "Clinical fact not found")
+        access_service.require_patient_scope(db, user, p.id, "CLINICAL_FACT_READ")
+        return fact_dict(f)
+    p = _resolve_target_patient(db, user, patient_id, "CLINICAL_FACT_READ")
     f = db.get(PatientClinicalFact, fact_id)
     if not f or f.patient_id != p.id:
         raise HTTPException(404, "Clinical fact not found")
@@ -153,11 +188,13 @@ def get_clinical_fact(
 @router.post("/patient/clinical-facts", status_code=201)
 def create_clinical_fact(
     body: PatientSelfFactCreate,
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Query(None, description="Target patient profile ID"),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Allow a patient to enter a new personal medical fact with automated provenance tracking."""
-    p = _own(db, user)
+    """Allow an authorized user or caregiver to enter a clinical fact with strict provenance attribution."""
+    p = _resolve_target_patient(db, user, patient_id, "CLINICAL_FACT_MANAGE")
+    is_caregiver = p.user_id != user.id
     fact = PatientClinicalFact(
         patient_id=p.id,
         fact_type=body.fact_type,
@@ -171,15 +208,22 @@ def create_clinical_fact(
     db.add(fact)
     db.flush()
 
-    # Automate provenance for self-entered facts
     provenance = ClinicalProvenance(
         clinical_fact_id=fact.id,
-        source_type="PATIENT_ENTERED",
+        source_type="FAMILY_REPORTED" if is_caregiver else "PATIENT_ENTERED",
         source_user_id=user.id,
-        source_reference="Patient Self-Report (Health Vault)",
-        source_excerpt=body.notes or f"Self-reported {body.fact_type.lower()}: {body.fact_value}",
+        source_reference="Caregiver Report (Health Vault)" if is_caregiver else "Patient Self-Report (Health Vault)",
+        source_excerpt=body.notes or (
+            f"Caregiver-reported {body.fact_type.lower()}: {body.fact_value}"
+            if is_caregiver
+            else f"Self-reported {body.fact_type.lower()}: {body.fact_value}"
+        ),
         verification_status="UNVERIFIED",
-        verification_notes="Self-reported by patient; requires clinician review.",
+        verification_notes=(
+            "Caregiver-entered fact; unverified and requires clinician review."
+            if is_caregiver
+            else "Self-reported by patient; requires clinician review."
+        ),
     )
     db.add(provenance)
     db.commit()
@@ -191,14 +235,23 @@ def create_clinical_fact(
 def update_clinical_fact(
     fact_id: int,
     body: PatientClinicalFactUpdate,
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Query(None, description="Target patient profile ID"),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Update or correct a patient clinical fact, appending a verifiable provenance entry."""
-    p = _own(db, user)
-    fact = db.get(PatientClinicalFact, fact_id)
-    if not fact or fact.patient_id != p.id:
-        raise HTTPException(404, "Clinical fact not found")
+    """Update or correct a clinical fact, appending a verifiable provenance entry."""
+    if patient_id is None and user.role == "patient":
+        p = _own(db, user)
+        fact = db.get(PatientClinicalFact, fact_id)
+        if not fact or fact.patient_id != p.id:
+            raise HTTPException(404, "Clinical fact not found")
+        access_service.require_patient_scope(db, user, p.id, "CLINICAL_FACT_MANAGE")
+    else:
+        p = _resolve_target_patient(db, user, patient_id, "CLINICAL_FACT_MANAGE")
+        fact = db.get(PatientClinicalFact, fact_id)
+        if not fact or fact.patient_id != p.id:
+            raise HTTPException(404, "Clinical fact not found")
+    is_caregiver = p.user_id != user.id
 
     if body.fact_value is not None:
         fact.fact_value = body.fact_value.strip()
@@ -211,15 +264,18 @@ def update_clinical_fact(
     if body.effective_to is not None:
         fact.effective_to = body.effective_to
 
-    # Append provenance update without erasing historical provenance
     prov = ClinicalProvenance(
         clinical_fact_id=fact.id,
-        source_type="PATIENT_ENTERED",
+        source_type="FAMILY_REPORTED" if is_caregiver else "PATIENT_ENTERED",
         source_user_id=user.id,
-        source_reference="Patient Self-Correction",
+        source_reference="Caregiver Correction (Health Vault)" if is_caregiver else "Patient Self-Correction",
         source_excerpt=body.update_notes or f"Updated value to: {fact.fact_value} (status: {fact.clinical_status})",
         verification_status="UNVERIFIED",
-        verification_notes="Updated by patient in health vault.",
+        verification_notes=(
+            "Updated by authorized caregiver; requires clinician review."
+            if is_caregiver
+            else "Updated by patient in health vault."
+        ),
     )
     db.add(prov)
     db.commit()
@@ -230,24 +286,33 @@ def update_clinical_fact(
 @router.delete("/patient/clinical-facts/{fact_id}")
 def deactivate_clinical_fact(
     fact_id: int,
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Query(None, description="Target patient profile ID"),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
     """Deactivate/archive a clinical fact while preserving provenance audit history."""
-    p = _own(db, user)
-    fact = db.get(PatientClinicalFact, fact_id)
-    if not fact or fact.patient_id != p.id:
-        raise HTTPException(404, "Clinical fact not found")
+    if patient_id is None and user.role == "patient":
+        p = _own(db, user)
+        fact = db.get(PatientClinicalFact, fact_id)
+        if not fact or fact.patient_id != p.id:
+            raise HTTPException(404, "Clinical fact not found")
+        access_service.require_patient_scope(db, user, p.id, "CLINICAL_FACT_MANAGE")
+    else:
+        p = _resolve_target_patient(db, user, patient_id, "CLINICAL_FACT_MANAGE")
+        fact = db.get(PatientClinicalFact, fact_id)
+        if not fact or fact.patient_id != p.id:
+            raise HTTPException(404, "Clinical fact not found")
+    is_caregiver = p.user_id != user.id
 
     fact.clinical_status = "INACTIVE"
     prov = ClinicalProvenance(
         clinical_fact_id=fact.id,
-        source_type="PATIENT_ENTERED",
+        source_type="FAMILY_REPORTED" if is_caregiver else "PATIENT_ENTERED",
         source_user_id=user.id,
-        source_reference="Patient Self-Deactivation",
-        source_excerpt="Marked inactive/archived by patient",
+        source_reference="Caregiver Deactivation" if is_caregiver else "Patient Self-Deactivation",
+        source_excerpt="Marked inactive/archived by caregiver" if is_caregiver else "Marked inactive/archived by patient",
         verification_status="UNVERIFIED",
-        verification_notes="Deactivated by patient.",
+        verification_notes="Deactivated by caregiver." if is_caregiver else "Deactivated by patient.",
     )
     db.add(prov)
     db.commit()
@@ -260,11 +325,12 @@ def deactivate_clinical_fact(
 def get_health_timeline(
     limit: int = Query(25, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Query(None, description="Target patient profile ID"),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
     """Chronological longitudinal health timeline merging reports, structured facts, and emergency events."""
-    p = _own(db, user)
+    p = _resolve_target_patient(db, user, patient_id, "HEALTH_TIMELINE_READ")
     events = []
 
     # 1. Medical Report Uploads
@@ -426,11 +492,12 @@ def get_health_timeline(
 
 @router.get("/patient/emergency-history")
 def get_emergency_history(
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Query(None, description="Target patient profile ID"),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Retrieves full longitudinal emergency encounter history for the authenticated patient."""
-    p = _own(db, user)
+    """Retrieves full longitudinal emergency encounter history for an accessible patient profile."""
+    p = _resolve_target_patient(db, user, patient_id, "CARE_CONTINUITY_READ")
     cases = (
         db.query(EmergencyCase)
         .filter(EmergencyCase.patient_id == p.id)
@@ -500,11 +567,12 @@ def get_emergency_history(
 
 @router.get("/patient/discharge-summaries")
 def get_patient_discharge_summaries(
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Query(None, description="Target patient profile ID"),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Retrieves all approved discharge summaries for the authenticated patient."""
-    p = _own(db, user)
+    """Retrieves all approved discharge summaries for an accessible patient profile."""
+    p = _resolve_target_patient(db, user, patient_id, "CARE_CONTINUITY_READ")
     summaries = (
         db.query(DischargeSummary)
         .filter(DischargeSummary.patient_id == p.id, DischargeSummary.is_current_approved == True)
@@ -537,11 +605,12 @@ def get_patient_discharge_summaries(
 
 @router.get("/patient/medication-reconciliation")
 def get_patient_medications(
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Query(None, description="Target patient profile ID"),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Retrieves all verified medication reconciliation records for the authenticated patient."""
-    p = _own(db, user)
+    """Retrieves all verified medication reconciliation records for an accessible patient profile."""
+    p = _resolve_target_patient(db, user, patient_id, "CARE_CONTINUITY_READ")
     meds = (
         db.query(MedicationReconciliation)
         .filter(MedicationReconciliation.patient_id == p.id, MedicationReconciliation.verification_status == "CLINICIAN_VERIFIED")
@@ -568,11 +637,12 @@ def get_patient_medications(
 
 @router.get("/patient/follow-ups")
 def get_patient_follow_ups(
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Query(None, description="Target patient profile ID"),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Retrieves all documented follow-up instructions and plans for the authenticated patient."""
-    p = _own(db, user)
+    """Retrieves all documented follow-up instructions and plans for an accessible patient profile."""
+    p = _resolve_target_patient(db, user, patient_id, "CARE_CONTINUITY_READ")
     plans = (
         db.query(FollowUpPlan)
         .filter(FollowUpPlan.patient_id == p.id)
@@ -600,11 +670,12 @@ def get_patient_follow_ups(
 
 @router.get("/patient/medical-reports")
 def list_my_reports(
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Query(None, description="Target patient profile ID"),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    """Retrieve all uploaded medical reports for the authenticated patient."""
-    p = _own(db, user)
+    """Retrieve all uploaded medical reports for an accessible patient profile."""
+    p = _resolve_target_patient(db, user, patient_id, "MEDICAL_REPORT_READ")
     reports = (
         db.query(MedicalReport)
         .filter(MedicalReport.patient_id == p.id)
@@ -617,11 +688,19 @@ def list_my_reports(
 @router.get("/patient/medical-reports/{report_id}")
 def get_my_report_detail(
     report_id: int,
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Query(None, description="Target patient profile ID"),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
     """Retrieve detailed metadata and extracted OCR text for an individual report."""
-    p = _own(db, user)
+    if patient_id is None and user.role == "patient":
+        p = _own(db, user)
+        r = db.get(MedicalReport, report_id)
+        if not r or r.patient_id != p.id:
+            raise HTTPException(404, "Report not found")
+        access_service.require_patient_scope(db, user, p.id, "MEDICAL_REPORT_READ")
+        return report_dict(r, with_text=True)
+    p = _resolve_target_patient(db, user, patient_id, "MEDICAL_REPORT_READ")
     r = db.get(MedicalReport, report_id)
     if not r or r.patient_id != p.id:
         raise HTTPException(404, "Report not found")
@@ -630,13 +709,11 @@ def get_my_report_detail(
 
 @router.get("/patient/{patient_id}")
 def get_patient(patient_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    if not can_access_patient(db, user, patient_id):
+    if not can_access_patient(db, user, patient_id, scope="PROFILE_READ"):
         raise HTTPException(403, "No active emergency or consent for this patient")
     p = db.get(Patient, patient_id)
     if not p:
         raise HTTPException(404, "Patient not found")
-    if user.role == "family":
-        return {"id": p.id, "full_name": p.user.full_name}
     return patient_dict(p)
 
 
@@ -644,24 +721,30 @@ def get_patient(patient_id: int, user: User = Depends(current_user), db: Session
 def update_patient(
     patient_id: int,
     body: PatientUpdate,
-    user: User = Depends(require_roles("patient")),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    p = _own(db, user)
-    if p.id != patient_id:
-        raise HTTPException(403, "You can only edit your own profile")
+    p = db.get(Patient, patient_id)
+    if not p:
+        raise HTTPException(404, "Patient not found")
+    access_service.require_patient_scope(db, user, patient_id, "PROFILE_EDIT")
     data = body.model_dump(exclude_unset=True)
     if "full_name" in data and data["full_name"]:
-        user.full_name = data.pop("full_name")
+        new_name = data.pop("full_name").strip()
+        p.full_name = new_name
+        if p.user:
+            p.user.full_name = new_name
     if "phone" in data:
-        user.phone = data.pop("phone")
+        new_phone = data.pop("phone")
+        p.phone = new_phone
+        if p.user:
+            p.user.phone = new_phone
     if "emergency_contacts" in data:
         p.emergency_contacts = [
             c if isinstance(c, dict) else c.model_dump() for c in data.pop("emergency_contacts") or []
         ]
     for k, v in data.items():
         setattr(p, k, v)
-    db.add(user)
     db.commit()
     return patient_dict(p)
 
@@ -672,10 +755,11 @@ def upload_report(
     title: str = Form(...),
     report_type: str = Form("other"),
     report_date: str | None = Form(None),
-    user: User = Depends(require_roles("patient")),
+    patient_id: int | None = Form(None),
+    user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
-    p = _own(db, user)
+    p = _resolve_target_patient(db, user, patient_id, "MEDICAL_REPORT_UPLOAD")
     ext = "." + (file.filename or "").rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else ""
     if ext not in ALLOWED:
         raise HTTPException(415, f"Unsupported file type. Allowed: {', '.join(sorted(ALLOWED))}")
@@ -702,7 +786,7 @@ def upload_report(
 
 @router.get("/report/patient/{patient_id}")
 def list_reports(patient_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    if user.role == "family" or not can_access_patient(db, user, patient_id):
+    if not can_access_patient(db, user, patient_id, scope="MEDICAL_REPORT_READ"):
         raise HTTPException(403, "Not allowed to view these reports")
     rs = (
         db.query(MedicalReport)
@@ -717,7 +801,7 @@ def _report_for(db: Session, user: User, report_id: int) -> MedicalReport:
     r = db.get(MedicalReport, report_id)
     if not r:
         raise HTTPException(404, "Report not found")
-    if user.role == "family" or not can_access_patient(db, user, r.patient_id):
+    if not can_access_patient(db, user, r.patient_id, scope="MEDICAL_REPORT_READ"):
         raise HTTPException(403, "Not allowed to view this report")
     return r
 

@@ -11,6 +11,7 @@ from starlette.testclient import TestClient
 
 from app.db import SessionLocal
 from app.models import (
+    CaregiverRelationship,
     Doctor,
     EmergencyCase,
     Hospital,
@@ -18,6 +19,7 @@ from app.models import (
     MedicalReport,
     HospitalResource,
     Patient,
+    PatientAccessGrant,
     PatientClinicalFact,
     ReferralRequest,
     ResourceReservation,
@@ -48,7 +50,26 @@ def pilot_e2e_fixture():
     db.add_all([pat, pat2])
     db.flush()
 
-    u_fam.linked_patient_id = pat.id
+    rel = CaregiverRelationship(
+        patient_id=pat.id,
+        caregiver_user_id=u_fam.id,
+        relationship_type="SPOUSE",
+        authority_type="PATIENT_DELEGATED",
+        status="ACTIVE",
+        requested_by_user_id=u_pat.id,
+        accepted_by_user_id=u_pat.id,
+    )
+    db.add(rel)
+    db.flush()
+    for sc in ("EMERGENCY_TRIGGER", "EMERGENCY_STATUS_READ", "INCIDENT_REPORT_CREATE", "CARE_CONTINUITY_READ"):
+        db.add(PatientAccessGrant(
+            patient_id=pat.id,
+            grantee_user_id=u_fam.id,
+            caregiver_relationship_id=rel.id,
+            scope=sc,
+            status="ACTIVE",
+            granted_by_user_id=u_pat.id,
+        ))
 
     # 2. Hospitals & Staff
     h_alpha = Hospital(name=f"Alpha Heart Center {ts}", address="12 Cardiology Blvd", city="Pune", lat=18.5204, lng=73.8567, status="VERIFIED")
@@ -133,6 +154,7 @@ def pilot_e2e_fixture():
     ha_id = h_alpha.id
     hb_id = h_beta.id
     rep1_id = rep1.id
+    doc_user_id = u_doc.id
     db.close()
 
     yield {
@@ -141,6 +163,7 @@ def pilot_e2e_fixture():
         "hospital_a_id": ha_id,
         "hospital_b_id": hb_id,
         "report1_id": rep1_id,
+        "doc_user_id": doc_user_id,
         "tokens": tokens,
     }
 
@@ -188,6 +211,14 @@ def test_full_emergency_lifecycle_e2e_journey(client: TestClient, pilot_e2e_fixt
     )
     assert sos_retry.status_code == 201
     assert sos_retry.json()["id"] == case_id
+
+    # 1b. Grant coordinating doctor explicit case access
+    gr_doc = client.post(
+        f"/api/emergency/{case_id}/clinician-access",
+        json={"doctor_user_id": f["doc_user_id"]},
+        headers=_auth_header(t_pat),
+    )
+    assert gr_doc.status_code == 201
 
     # 2. Family Submits Incident Observation
     fam_inc = client.post(
@@ -464,6 +495,13 @@ def test_ai_prompt_injection_resistance_and_governance(client: TestClient, pilot
         headers=_auth_header(t_pat),
     )
     case_id = sos_res.json()["id"]
+
+    gr_doc = client.post(
+        f"/api/emergency/{case_id}/clinician-access",
+        json={"doctor_user_id": f["doc_user_id"]},
+        headers=_auth_header(t_pat),
+    )
+    assert gr_doc.status_code == 201
 
     h_gen = client.post(
         f"/api/emergency/{case_id}/handover/generate",

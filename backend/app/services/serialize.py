@@ -36,9 +36,10 @@ def age_of(dob: str | None) -> int | None:
 def patient_dict(p: Patient) -> dict:
     return {
         "id": p.id,
-        "full_name": p.user.full_name,
-        "email": p.user.email,
-        "phone": p.user.phone,
+        "user_id": p.user_id,
+        "full_name": p.display_name,
+        "email": p.user.email if p.user else None,
+        "phone": p.contact_phone,
         "dob": p.dob,
         "age": age_of(p.dob),
         "gender": p.gender,
@@ -49,7 +50,11 @@ def patient_dict(p: Patient) -> dict:
         "current_medications": p.current_medications,
         "consent_ai_summary": p.consent_ai_summary,
         "emergency_contacts": p.emergency_contacts or [],
-        "family_code": p.family_code,
+        "profile_type": getattr(p, "profile_type", "ADULT_SELF"),
+        "authority_type": getattr(p, "authority_type", "SELF_OWNED"),
+        "authority_verification_status": getattr(p, "authority_verification_status", "SELF_ASSERTED"),
+        "managed_by_user_id": getattr(p, "managed_by_user_id", None),
+        "is_dependent": p.user_id is None,
     }
 
 
@@ -261,6 +266,9 @@ def case_dict(c: EmergencyCase, role: str, detail: bool = False) -> dict:
         "initial_eta_minutes": c.initial_eta_minutes,
         "specialty": c.specialty,
         "origin_type": getattr(c, "origin_type", "PATIENT_SOS"),
+        "initiated_by_user_id": getattr(c, "initiated_by_user_id", None),
+        "household_id": getattr(c, "household_id", None),
+        "authorization_context": getattr(c, "authorization_context", None),
         "handover_status": getattr(c, "handover_status", "PENDING"),
         "location_source": getattr(c, "location_source", "DEVICE_GPS"),
         "location_accuracy_meters": getattr(c, "location_accuracy_meters", None),
@@ -268,7 +276,7 @@ def case_dict(c: EmergencyCase, role: str, detail: bool = False) -> dict:
         "reserved_resources": c.reserved_resources or [],
         "created_at": c.created_at.isoformat() if c.created_at else None,
         "updated_at": c.updated_at.isoformat() if c.updated_at else None,
-        "patient": {"id": p.id, "full_name": p.user.full_name},
+        "patient": {"id": p.id, "full_name": p.display_name},
         "hospital": h and {
             "id": h.id,
             "name": h.name,
@@ -286,7 +294,7 @@ def case_dict(c: EmergencyCase, role: str, detail: bool = False) -> dict:
             "age": age_of(p.dob),
             "gender": p.gender,
             "blood_group": p.blood_group,
-            "phone": p.user.phone,
+            "phone": p.contact_phone,
             "emergency_contacts": p.emergency_contacts or [],
         })
         out["checklist"] = c.checklist or []

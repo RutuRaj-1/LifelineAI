@@ -82,10 +82,20 @@ export interface CaseDetail {
 }
 export interface TimelineEntry { event: string; detail: string; actor: string; at: string; }
 export interface PatientProfile {
-  id: number; full_name: string; email: string; phone?: string; dob?: string; age?: number; gender?: string;
+  id: number; full_name: string; email?: string | null; phone?: string; dob?: string; age?: number; gender?: string;
   blood_group?: string; address?: string; known_conditions?: string; known_allergies?: string;
   current_medications?: string; consent_ai_summary: boolean;
-  emergency_contacts: { name: string; phone: string; relation?: string }[]; family_code: string;
+  emergency_contacts: { name: string; phone: string; relation?: string }[];
+  family_code?: string | null;
+  profile_type?: string;
+  authority_type?: string;
+  authority_verification_status?: string;
+  managed_by_user_id?: number | null;
+  is_dependent?: boolean;
+  granted_scopes?: string[];
+  can_manage_consent?: boolean;
+  is_self_owner?: boolean;
+  is_representative_manager?: boolean;
 }
 export interface ReportSummary { id: number; patient_id: number; title: string; report_type: string; report_date?: string; ocr_status: string; original_filename?: string; uploaded_at: string; }
 export interface DoctorSummary { id: number; name: string; specialty: string; qualification?: string; hospital_id: number; is_available: boolean; }
@@ -475,6 +485,8 @@ export const emergencyOrchApi = {
     symptoms?: string;
     lat: number;
     lng: number;
+    patient_id?: number;
+    household_id?: number;
     origin_type?: string;
     location_source?: string;
     location_accuracy_meters?: number;
@@ -699,5 +711,211 @@ export const postEmergencyApi = {
     api.get<MedicationReconciliationItem[]>("/patient/medication-reconciliation"),
   getPatientFollowUps: () =>
     api.get<FollowUpPlanItem[]>("/patient/follow-ups"),
+};
+
+// ==============================================================================
+// Development Series 2.0 — Prompt 03: Households, Identities & Caregiver Access
+// ==============================================================================
+
+export interface HouseholdAccountMembershipItem {
+  id: number;
+  household_id: number;
+  user_id: number;
+  user_name?: string | null;
+  user_email?: string | null;
+  membership_role: "OWNER" | "MEMBER" | string;
+  status: string;
+  joined_at: string;
+  left_at?: string | null;
+}
+
+export interface HouseholdMemberItem {
+  id: number;
+  household_id: number;
+  patient_id: number;
+  display_name?: string | null;
+  profile_type?: string | null;
+  user_id?: number | null;
+  managed_by_user_id?: number | null;
+  relationship_label: string;
+  is_primary_member: boolean;
+  status: string;
+  added_by_user_id?: number | null;
+  created_at: string;
+}
+
+export interface HouseholdDetail {
+  id: number;
+  name: string;
+  created_by_user_id?: number | null;
+  status: string;
+  my_membership_role?: "OWNER" | "MEMBER" | null;
+  member_count: number;
+  account_count: number;
+  created_at: string;
+  updated_at: string;
+  account_memberships?: HouseholdAccountMembershipItem[];
+  members?: HouseholdMemberItem[];
+}
+
+export interface HouseholdInvitationItem {
+  id: number;
+  household_id: number;
+  household_name?: string | null;
+  invited_email: string;
+  intended_membership_role: "OWNER" | "MEMBER" | string;
+  relationship_label: string;
+  status: "PENDING" | "ACCEPTED" | "DECLINED" | "REVOKED" | "EXPIRED" | string;
+  expires_at: string;
+  invited_by_user_id: number;
+  accepted_by_user_id?: number | null;
+  accepted_at?: string | null;
+  declined_at?: string | null;
+  revoked_at?: string | null;
+  created_at: string;
+  invitation_token?: string;
+}
+
+export interface CaregiverRelationshipItem {
+  id: number;
+  patient_id: number;
+  caregiver_user_id: number;
+  caregiver_name?: string | null;
+  caregiver_email?: string | null;
+  relationship_type: string;
+  status: "PENDING_APPROVAL" | "ACTIVE" | "REJECTED" | "REVOKED" | string;
+  requested_scopes: string[];
+  request_notes?: string | null;
+  requested_by_user_id: number;
+  approved_by_user_id?: number | null;
+  approved_at?: string | null;
+  rejected_by_user_id?: number | null;
+  rejected_at?: string | null;
+  rejection_reason?: string | null;
+  revoked_at?: string | null;
+  created_at: string;
+}
+
+export interface PatientAccessGrantItem {
+  id: number;
+  patient_id: number;
+  grantee_user_id: number;
+  grantee_name?: string | null;
+  grantee_email?: string | null;
+  caregiver_relationship_id?: number | null;
+  scope: string;
+  status: "ACTIVE" | "REVOKED" | "EXPIRED" | string;
+  granted_by_user_id: number;
+  granted_at: string;
+  valid_from: string;
+  valid_until?: string | null;
+  revoked_at?: string | null;
+  revocation_reason?: string | null;
+  notes?: string | null;
+}
+
+export interface ConsentRecordItem {
+  id: number;
+  patient_id: number;
+  actor_user_id?: number | null;
+  subject_user_id?: number | null;
+  consent_type: string;
+  action: string;
+  scope_snapshot?: string | null;
+  authority_basis?: string | null;
+  notes?: string | null;
+  created_at: string;
+}
+
+export const householdApi = {
+  getScopes: () => api.get<{ implemented_scopes: string[]; reserved_future_scopes: string[] }>("/access-scopes"),
+
+  listHouseholds: () => api.get<HouseholdDetail[]>("/households"),
+  createHousehold: (data: { name: string; include_self_profile?: boolean; relationship_label?: string }) =>
+    api.post<HouseholdDetail>("/households", data),
+  getHousehold: (id: number) => api.get<HouseholdDetail>(`/households/${id}`),
+  updateHousehold: (id: number, data: { name?: string; status?: string }) =>
+    api.patch<HouseholdDetail>(`/households/${id}`, data),
+  addSelfMember: (householdId: number, relationship_label = "SELF") =>
+    api.post<HouseholdMemberItem>(`/households/${householdId}/members/self`, { relationship_label }),
+  removeMember: (householdId: number, memberId: number) =>
+    api.delete<HouseholdMemberItem>(`/households/${householdId}/members/${memberId}`),
+
+  listInvitations: (householdId: number) =>
+    api.get<HouseholdInvitationItem[]>(`/households/${householdId}/invitations`),
+  listPendingInvitations: () => api.get<HouseholdInvitationItem[]>("/household-invitations/pending"),
+  createInvitation: (
+    householdId: number,
+    data: { invited_email: string; intended_membership_role?: "OWNER" | "MEMBER"; relationship_label?: string; expires_in_hours?: number }
+  ) => api.post<HouseholdInvitationItem>(`/households/${householdId}/invitations`, data),
+  acceptInvitation: (data: { token: string; attach_self_profile?: boolean; relationship_label?: string }) =>
+    api.post<{ invitation: HouseholdInvitationItem; membership: HouseholdAccountMembershipItem }>("/household-invitations/accept", data),
+  declineInvitation: (token: string) =>
+    api.post<HouseholdInvitationItem>("/household-invitations/decline", { token }),
+  revokeInvitation: (invitationId: number) =>
+    api.post<HouseholdInvitationItem>(`/household-invitations/${invitationId}/revoke`, {}),
+
+  listHealthProfiles: () => api.get<PatientProfile[]>("/health-profiles"),
+  createSelfProfile: (data: { full_name?: string; phone?: string; dob?: string; gender?: string; blood_group?: string; address?: string }) =>
+    api.post<PatientProfile>("/health-profiles/self", data),
+  createDependentProfile: (
+    householdId: number,
+    data: {
+      full_name: string;
+      relationship_label: string;
+      profile_type?: "DEPENDENT" | "REPRESENTATIVE_MANAGED";
+      authority_type?: "PARENT_GUARDIAN" | "REPRESENTATIVE_DECLARED";
+      acknowledge_authority: boolean;
+      dob?: string;
+      gender?: string;
+      blood_group?: string;
+      phone?: string;
+      address?: string;
+      known_conditions?: string;
+      known_allergies?: string;
+      current_medications?: string;
+    }
+  ) => api.post<{ patient: PatientProfile; household_member: HouseholdMemberItem }>(`/households/${householdId}/dependents`, data),
+  updateHealthProfile: (patientId: number, data: Partial<PatientProfile>) =>
+    api.patch<PatientProfile>(`/health-profiles/${patientId}`, data),
+
+  listCaregivers: (patientId: number) =>
+    api.get<CaregiverRelationshipItem[]>(`/health-profiles/${patientId}/caregivers`),
+  requestCaregiverAccess: (
+    patientId: number,
+    data: { relationship_type: string; requested_scopes: string[]; request_notes?: string }
+  ) => api.post<CaregiverRelationshipItem>(`/health-profiles/${patientId}/caregiver-requests`, data),
+  approveCaregiverRequest: (
+    requestId: number,
+    data: { granted_scopes?: string[]; valid_until?: string | null; notes?: string }
+  ) => api.post<{ relationship: CaregiverRelationshipItem; grants: PatientAccessGrantItem[] }>(`/caregiver-requests/${requestId}/approve`, data),
+  rejectCaregiverRequest: (requestId: number, reason?: string) =>
+    api.post<CaregiverRelationshipItem>(`/caregiver-requests/${requestId}/reject`, { reason }),
+
+  listAccessGrants: (patientId: number) =>
+    api.get<PatientAccessGrantItem[]>(`/health-profiles/${patientId}/access-grants`),
+  grantAccess: (
+    patientId: number,
+    data: { grantee_user_id: number; scopes: string[]; relationship_type?: string; valid_until?: string | null; notes?: string }
+  ) => api.post<PatientAccessGrantItem[]>(`/health-profiles/${patientId}/access-grants`, data),
+  modifyAccessGrant: (grantId: number, data: { valid_until?: string | null; clear_expiry?: boolean; notes?: string }) =>
+    api.patch<PatientAccessGrantItem>(`/access-grants/${grantId}`, data),
+  revokeAccessGrant: (grantId: number, reason?: string) =>
+    api.post<PatientAccessGrantItem>(`/access-grants/${grantId}/revoke`, { reason }),
+  listConsentHistory: (patientId: number) =>
+    api.get<ConsentRecordItem[]>(`/health-profiles/${patientId}/consent-history`),
+
+  // Scoped Health Vault & Continuity Helpers
+  getVault: (patientId: number) => api.get<HealthVaultOverview>(`/patient/health-vault?patient_id=${patientId}`),
+  getFacts: (patientId: number) => api.get<ClinicalFact[]>(`/patient/clinical-facts?patient_id=${patientId}`),
+  createFact: (patientId: number, data: { fact_type: string; fact_value: string; notes?: string }) =>
+    api.post<ClinicalFact>(`/patient/clinical-facts?patient_id=${patientId}`, data),
+  getReports: (patientId: number) => api.get<ReportSummary[]>(`/patient/medical-reports?patient_id=${patientId}`),
+  uploadReport: (patientId: number, form: FormData) => {
+    form.set("patient_id", String(patientId));
+    return api.postForm<ReportSummary>("/report/upload", form);
+  },
+  getEmergencyHistory: (patientId: number) => api.get<EmergencyHistoryItem[]>(`/patient/emergency-history?patient_id=${patientId}`),
+  getFollowUps: (patientId: number) => api.get<FollowUpPlanItem[]>(`/patient/follow-ups?patient_id=${patientId}`),
 };
 

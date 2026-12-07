@@ -785,11 +785,16 @@ def update_follow_up_plan(
     if not plan:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Follow-up plan not found.")
 
-    # Authorization: Patient can mark scheduled or view; Clinician / Hospital can complete/cancel
-    if user.role == "patient":
-        patient = db.query(Patient).filter(Patient.user_id == user.id).first()
-        if not patient or patient.id != plan.patient_id:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Not your follow-up record.")
+    # Authorization: Self-owner or authorized caregiver can update schedule; Clinician / Hospital can complete/cancel
+    if user.role in ("patient", "family"):
+        from . import access_service
+
+        access_service.require_patient_scope(
+            db,
+            user,
+            plan.patient_id,
+            "CARE_CONTINUITY_READ",
+        )
     elif user.role == "hospital" and user.hospital_id != plan.hospital_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Hospital mismatch.")
 

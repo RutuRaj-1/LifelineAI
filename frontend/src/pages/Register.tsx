@@ -8,7 +8,7 @@ export default function Register() {
   const { register } = useAuth();
   const nav = useNavigate();
   const [role, setRole] = useState<Extract<Role, "patient" | "family">>("patient");
-  const [form, setForm] = useState({ full_name: "", email: "", password: "", phone: "", dob: "", gender: "", blood_group: "", family_code: "" });
+  const [form, setForm] = useState({ full_name: "", email: "", password: "", phone: "", dob: "", gender: "", blood_group: "" });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -19,7 +19,19 @@ export default function Register() {
     setError(null);
     setBusy(true);
     try {
-      const me = await register({ ...form, role });
+      const payload: Record<string, unknown> = {
+        role,
+        full_name: form.full_name,
+        email: form.email,
+        password: form.password,
+        phone: form.phone,
+      };
+      if (role === "patient") {
+        payload.dob = form.dob || undefined;
+        payload.gender = form.gender || undefined;
+        payload.blood_group = form.blood_group || undefined;
+      }
+      const me = await register(payload);
       nav(ROLE_HOME[me.role]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not create account");
@@ -50,9 +62,8 @@ export default function Register() {
             <div><label className="label">Blood grp</label><input className="input" value={form.blood_group} onChange={(e) => set("blood_group", e.target.value)} /></div>
           </div>
         ) : (
-          <div><label className="label">Patient's family code</label>
-            <input className="input" required placeholder="e.g. 4F2A1B" value={form.family_code} onChange={(e) => set("family_code", e.target.value.toUpperCase())} />
-            <p className="mt-1 text-xs text-navy-900/50">Ask the patient for their family code, shown on their profile page.</p>
+          <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-3 text-xs text-teal-900/80">
+            Creates an independent family caregiver account. You can create a household, accept household invitations, create dependent profiles, or request scoped caregiver access after signing in.
           </div>
         )}
         <button className="btn-primary w-full" disabled={busy}>{busy ? "Creating…" : "Create account"}</button>

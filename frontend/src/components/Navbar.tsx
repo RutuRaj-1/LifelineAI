@@ -31,6 +31,17 @@ export default function Navbar() {
           >
             Dashboard
           </NavLink>
+          {me.role === "patient" && (
+            <NavLink
+              to="/family"
+              end
+              className={({ isActive }) =>
+                `font-medium transition hover:text-teal-200 ${isActive ? "text-teal-200" : "text-white/80"}`
+              }
+            >
+              Households
+            </NavLink>
+          )}
           <NavLink
             to="/"
             end

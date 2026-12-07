@@ -3,7 +3,7 @@
 > **Core Principle:** *Move Information Before the Patient, Not After.*  
 > **System Category:** Agentic AI-Powered Emergency Healthcare Readiness, Referral Coordination & Clinical Continuity Platform  
 > **Repository:** `https://github.com/RutuRaj-1/LifelineAI.git` (`main` branch, Zero-Docker native runtime)  
-> **API Version:** `0.6.0` | **Status:** Development Series 2.0 — Authoritative Operational Architecture (78/78 Backend Tests Passing, Strict TypeScript Build Passing)
+> **API Version:** `0.6.0` | **Status:** Development Series 2.0 — Household Architecture & Granular Access Control (84/84 Backend Tests Passing, Strict TypeScript Build Passing)
 
 ---
 
@@ -44,7 +44,7 @@ LifeLineAI/
 ├── alembic.ini                         # Alembic configuration pointing to alembic/
 ├── alembic/
 │   ├── env.py                          # Dynamic SQLAlchemy URL routing + batch SQLite/Postgres support
-│   └── versions/                       # Reversible schema chain (001 through 006)
+│   └── versions/                       # Reversible schema chain (001 through 007)
 ├── firebase.json                       # Firebase project manifest (Firestore, Storage, Hosting SPA rewrites)
 ├── firestore.rules                     # Collection-level Firestore governance & clinical RBAC rules
 ├── firestore.indexes.json              # Composite index (incident_reports by emergency_case_id, created_at)
@@ -73,9 +73,9 @@ LifeLineAI/
 │   │   ├── cache.py                    # Redis client with automatic in-memory fallback
 │   │   ├── events.py                   # Scoped WebSocket Hub (patient, family, hospital, doctor scoping)
 │   │   ├── ws.py                       # WebSocket endpoint /ws?token=<jwt>
-│   │   ├── routers/                    # 11 FastAPI router modules (12 mounted APIRouter instances)
-│   │   └── services/                   # 12 domain business-logic, orchestration, and serialization modules
-│   └── tests/                          # 16 automated test modules (70 passing test cases)
+│   │   ├── routers/                    # 12 FastAPI router modules (13 mounted APIRouter instances)
+│   │   └── services/                   # 14 domain business-logic, authorization, and serialization modules
+│   └── tests/                          # 18 automated test modules (84 passing test cases)
 │
 ├── database/
 │   └── schema.sql                      # Reference PostgreSQL DDL schema
@@ -155,9 +155,9 @@ LifeLineAI/
 
 ## 4. Database Domain Model & Schema Evolution
 
-All persistence is managed declaratively in [`backend/app/models.py`](backend/app/models.py) (25 models) and evolved via 6 reversible Alembic revisions in [`alembic/versions/`](alembic/versions/).
+All persistence is managed declaratively in [`backend/app/models.py`](backend/app/models.py) (34 models) and evolved via 7 reversible Alembic revisions in [`alembic/versions/`](alembic/versions/).
 
-### 4.1 Complete Domain Entity Catalog (25 Tables)
+### 4.1 Complete Domain Entity Catalog (34 Tables)
 
 | Domain | ORM Class | Table Name | Key Purpose & Constraints |
 |---|---|---|---|
@@ -186,6 +186,15 @@ All persistence is managed declaratively in [`backend/app/models.py`](backend/ap
 | **Post-Emergency** | `DischargeSummary` | `discharge_summaries` | Versioned non-diagnostic discharge brief with physician approval gate & mandatory disclaimer |
 | **Post-Emergency** | `MedicationReconciliation` | `medication_reconciliations` | `CONTINUE`/`START`/`STOP`/`CHANGE` actions, clinician verification, `promoted_fact_id` FK |
 | **Post-Emergency** | `FollowUpPlan` | `follow_up_plans` | Multi-specialty outpatient instructions (`PLANNED`→`SCHEDULED`→`COMPLETED`/`CANCELLED`) |
+| **Households & Access** | `Household` | `households` | Multi-member household workspace (`ACTIVE` / `ARCHIVED`), `created_by_user_id` |
+| **Households & Access** | `HouseholdAccountMembership` | `household_account_memberships` | Registered user roles in a household (`OWNER` / `MEMBER`); unique active account index |
+| **Households & Access** | `HouseholdMember` | `household_members` | Connects `Household` to individual canonical `Patient` profiles with `relationship_label` |
+| **Households & Access** | `HouseholdInvitation` | `household_invitations` | Expiring single-use SHA-256 `token_hash` invitations (`PENDING`/`ACCEPTED`/`DECLINED`/`REVOKED`/`EXPIRED`) |
+| **Households & Access** | `CaregiverRelationship` | `caregiver_relationships` | Consent/representative caregiving relationship (`PENDING`/`ACTIVE`/`REJECTED`/`REVOKED`) |
+| **Households & Access** | `PatientAccessGrant` | `patient_access_grants` | Action-scoped, expirable, revocable permissions (`PROFILE_READ`, `EMERGENCY_TRIGGER`, etc.) |
+| **Households & Access** | `ConsentRecord` | `consent_records` | Append-only consent/revocation/acknowledgment ledger (`REQUESTED`, `GRANTED`, `REVOKED`, etc.) |
+| **Households & Access** | `AccessAuditEvent` | `access_audit_events` | Non-PHI security audit trail (never logs raw tokens or medical payloads) |
+| **Households & Access** | `EmergencyCaseAccessGrant` | `emergency_case_access_grants` | Explicit, revocable, expiring unassigned-case access grant for pre-hospital clinicians |
 
 ### 4.2 Database Integrity Invariants & Migrations
 - **Alembic Chain (`alembic/versions/`):**
@@ -195,6 +204,7 @@ All persistence is managed declaratively in [`backend/app/models.py`](backend/ap
   4. `004_referral_engine_extensions` — `idempotency_key`, `requested_resource_type`, `priority`, `notes` on referrals
   5. `005_emergency_orchestration_and_handovers` — `clinical_handovers`, `handover_acknowledgements`, handover versioning, SOS idempotency, incident amendment tracking
   6. `006_post_emergency_continuity_and_outcomes` — `emergency_outcomes`, `discharge_summaries`, `medication_reconciliations`, `follow_up_plans`
+  7. `007_household_identity_and_caregiver_permissions` — Multi-member households, invitations, caregiver delegation, granular `patient_access_grants`, consent/audit ledgers, nullable `Patient.user_id`/`family_code` for dependent identities, `emergency_case_access_grants`, and legacy `linked_patient_id` transition notice records.
 - **SQLite Concurrency & Integrity (`backend/app/db.py`):** Enables `PRAGMA journal_mode=WAL` and `PRAGMA foreign_keys=ON` on every SQLite connection with a 30s lock timeout, plus global `MetaData(naming_convention=...)` for portable Alembic SQLite batch migrations and PostgreSQL deployments.
 
 ---
@@ -321,7 +331,7 @@ Every authenticated session routes strictly to its role-gated workspace:
 Verified directly on `main` prior to finalizing this specification:
 
 ### 7.1 Backend Test Suite (`pytest backend/tests -v`)
-**Result:** **78 passed (100% pass rate)** across 17 isolated test files (with synthetic fixtures strictly confined to `backend/tests/` and isolated `backend/test.db` + `backend/.test_uploads/`):
+**Result:** **84 passed (100% pass rate)** across 18 isolated test files (with synthetic fixtures strictly confined to `backend/tests/` and isolated `backend/test.db` + `backend/.test_uploads/`):
 
 | Test File | Tests | Verified Scope |
 |---|:---:|---|
@@ -331,18 +341,19 @@ Verified directly on `main` prior to finalizing this specification:
 | `test_db_lifecycle.py` | 5 | DB health check, `get_db()` cleanup/rollback on exception, `/health` endpoint, removed `/api/demo/*` & empty hospital registry check |
 | `test_domain_integrity.py` | 4 | Unique department codes, negative resource counts, positive reservations, duplicate idempotency keys |
 | `test_domain_models.py` | 3 | Department/capability relationships, patient facts + provenance, referral + reservation chain |
-| `test_emergency_orchestration.py` | 8 | Read-only referral GET invariant, concurrent accept conflict & rollback, SOS idempotency, handover & arrival |
-| `test_emergency_pipeline.py` | 2 | Non-mutating AI information pipeline + family redaction check |
+| `test_emergency_orchestration.py` | 8 | Read-only referral GET invariant, concurrent accept conflict & rollback, SOS idempotency, handover & arrival (updated to explicit caregiver & clinician case grants) |
+| `test_emergency_pipeline.py` | 2 | Non-mutating AI information pipeline + family redaction via explicit caregiver grant |
 | `test_hospital_registry.py` | 5 | Public registry discovery, profile submission, departments, capabilities verification, RBAC |
-| `test_migrations.py` | 1 | Full Alembic reversible chain `001 -> ... -> 006 -> 001 -> base -> head` on isolated DB |
+| `test_migrations.py` | 1 | Full Alembic reversible chain `001 -> ... -> 007 -> 001 -> base -> head` on isolated DB |
 | `test_operational_resources.py` | 5 | Usable capacity formula, freshness windows, staff attestations, reservation lifecycle, tenant isolation |
 | `test_patient_intelligence.py` | 5 | Health vault, clinical facts CRUD, provenance immutability, longitudinal timeline, IDOR isolation |
 | `test_pilot_e2e_and_security.py` | 4 | Master 14-step E2E emergency lifecycle journey, IDOR, malicious/oversized upload block, prompt injection defense |
 | `test_post_emergency.py` | 6 | Outcome recording/amendments, discharge OCR, summary approval gate, med reconciliation promotion, follow-ups |
 | `test_prompt02_architecture_and_safety.py` | 8 | SOS unassigned creation + AI failure isolation, agent mutation blocks, zero/unknown/stale capacity guards, atomic acceptance rollback, state machine, RBAC & Firebase rules |
+| `test_prompt03_households_and_permissions.py` | 6 | Legacy `family_code` rejection & `linked_patient_id` non-authorization, Scenarios A–F (households, dependents without fake User rows, scoped caregiver requests/non-escalation/expiry/revocation + immediate WS cutoff, clinician unassigned-case isolation, ownership transfer) |
 | `test_referral_engine.py` | 7 | Eligibility discovery, parallel broadcast idempotency, inbox isolation, clarification, decline, cancel release |
 | `test_referral_integrity.py` | 2 | Single accepted invariant across multiple referrals + audit history preservation |
-| **Total** | **78** | **All 78 tests passing (isolated SQLite & temp upload test harness)** |
+| **Total** | **84** | **All 84 tests passing (isolated SQLite & temp upload test harness)** |
 
 ### 7.2 Frontend Type-Check & Production Build (`npm run build`)
 - Executed `tsc -b && vite build` in `frontend/`: **52 modules transformed** with **0 errors**.
@@ -372,7 +383,7 @@ Verified directly on `main` prior to finalizing this specification:
    ```
 
 ### 8.2 Manual Account Provisioning & Clean-Start Workflow
-- **Self-Registration (`patient` / `family`):** Public `POST /api/auth/register` (`schemas.RegisterRequest`) strictly permits `"patient"` and `"family"` roles. After registering via `/register`, users create their own patient profile, upload medical reports, record structured clinical facts, and link family members via patient `family_code`.
+- **Self-Registration (`patient` / `family`):** Public `POST /api/auth/register` (`schemas.RegisterRequest`) strictly permits `"patient"` and `"family"` roles (and rejects deprecated `family_code` registration with HTTP 400). After registering via `/register`, users create households, invite accounts by consent, add dependent profiles or personal health identities, and grant or request action-scoped caregiver access.
 - **Hospital, Doctor & Admin Provisioning:** Public self-registration rejects `"hospital"`, `"doctor"`, and `"admin"` roles by design (`schemas.py`), and no dedicated public admin/institutional onboarding endpoint exists yet in this baseline. To populate hospitals and clinicians for manual workflows prior to upcoming Development Series 2.0 onboarding phases, insert/provision `users`, `hospitals`, and `doctors` records directly in the database with bcrypt-hashed passwords, then sign in normally via `/login`.
 - **Retirement of Synthetic Demo Artifacts:** All hardcoded `@lifeline.demo` seed accounts, `database/seed.py`, `/api/demo/*` scenario triggers, and synthetic Pune travel simulations have been permanently removed.
 
@@ -427,3 +438,24 @@ Verified directly on `main` prior to finalizing this specification:
   - **Frontend Compatibility (`SummaryCard.tsx`, `PatientHome.tsx`, `HospitalDashboard.tsx`, `DoctorDashboard.tsx`):** Updated labels for AI drafts ("AI Draft Emergency Brief (Unverified)"), explicit unaccepted SOS messaging, hospital usable-capacity freshness display, and handover missing-information warning rendering.
   - **Regression Coverage & Verification:** Updated `backend/tests/test_emergency_pipeline.py` to assert non-mutating AI execution and added 8 regression tests in `backend/tests/test_prompt02_architecture_and_safety.py`. Verified **78/78 backend tests passing**, `npm run build` (**52 modules**, **0 errors**), `python -m compileall -q backend/app ai` (**0 errors**), and untouched empty `backend/lifeline.db` (**0** business rows).
   - **Remaining Architectural Limitations:** Single-process in-memory WebSocket hub (`events.py`) does not fan out across multi-worker processes; external EMS coordinator role granularity and dedicated institutional provisioning (`hospital`/`doctor`/`admin` onboarding UI) depend on Prompt 05/07/08; SQLite concurrency tests reflect SQLite single-writer locking rather than live PostgreSQL execution.
+
+---
+
+## 11. Development Series 2.0 — Prompt 03/11: Household Architecture, Individual Health Identity, Caregiver Delegation & Granular Access Control
+
+- **Legacy 1:1 Model Retired:** Replaced single-patient `User.linked_patient_id` and shared `Patient.family_code` authorization with normalized multi-member households, canonical individual health identities (`Patient`), caregiver relationships, and action-scoped grants. `POST /api/auth/register` rejects legacy `family_code` (`HTTP 400`), `user.linked_patient_id` and `patient.family_code` confer **zero** access permissions even if populated on historical rows, and `patient_dict` omits `family_code`.
+- **Canonical Domain Extensions (`models.py`, Alembic `007_household_identity_and_caregiver_permissions`):**
+  - `Household`, `HouseholdAccountMembership` (`OWNER` | `MEMBER`), `HouseholdMember` (`SELF` | `SPOUSE` | `PARENT` | `CHILD` | `SIBLING` | `GRANDPARENT` | `GUARDIAN` | `CAREGIVER` | `OTHER`), and `HouseholdInvitation` (expiring single-use SHA-256 `token_hash`; `token_hash` is never serialized or logged).
+  - `Patient` extended with nullable `user_id` & `family_code`, `full_name`, `phone`, `profile_type` (`SELF_OWNED` | `DEPENDENT` | `REPRESENTATIVE_MANAGED`), `managed_by_user_id`, `authority_type` (`SELF` | `PARENT_GUARDIAN` | `REPRESENTATIVE_DECLARED`), and `authority_verification_status` so dependent/minor/elderly profiles do not require synthetic `User` accounts.
+  - `CaregiverRelationship`, `PatientAccessGrant`, append-only `ConsentRecord`, `AccessAuditEvent`, and `EmergencyCaseAccessGrant` (plus `initiated_by_user_id`, `household_id`, and `authorization_context` on `EmergencyCase`).
+- **Centralized Access Enforcement & Implemented Scopes (`access_service.py`, `security.py`):**
+  - **11 Enforced Implemented Scopes:** `PROFILE_READ`, `PROFILE_EDIT`, `MEDICAL_REPORT_READ`, `MEDICAL_REPORT_UPLOAD`, `CLINICAL_FACT_READ`, `CLINICAL_FACT_MANAGE`, `HEALTH_TIMELINE_READ`, `EMERGENCY_TRIGGER`, `EMERGENCY_STATUS_READ`, `INCIDENT_REPORT_CREATE`, `CARE_CONTINUITY_READ`.
+  - **4 Reserved Future Scopes (Rejected at API Boundary):** `MEDICATION_REMINDER_MANAGE`, `APPOINTMENT_MANAGE`, `CONSENT_DELEGATE_LIMITED`, `BILLING_READ`.
+  - Strictly enforces non-escalation (`HouseholdAccountMembership(OWNER)` or ordinary caregiving grants never allow approving requests or managing consent on another user's `SELF_OWNED` profile), lazy expiry on expired grants/invitations, immediate revocation, and caregiver provenance (`FAMILY_REPORTED`, `UNVERIFIED`) on delegated clinical fact writes.
+- **Privacy Fix for Unassigned Emergency Cases (`access_service.py`, `doctor.py`, `emergency.py`):**
+  - Removed blanket `user.role == "doctor" and case.hospital_id is None` visibility. Unassigned emergency cases are accessible to pre-hospital clinicians **only** via explicit, revocable, expiring `EmergencyCaseAccessGrant` (`POST /api/emergency/{case_id}/clinician-access` and `/revoke`), explicit assignment, or initiator status.
+- **Realtime WebSocket Live Enforcement (`events.py`, `ws.py`):**
+  - Removed cached static `linked_patient_id` metadata; `Hub._visible` evaluates active scopes (`EMERGENCY_STATUS_READ`, `can_access_case`) against the live database on each emission so grant revocation stops WebSocket updates immediately, and `auth.tsx` calls `disconnectWs()` on sign-out.
+- **Frontend Workspace Integration (`Register.tsx`, `FamilyPortal.tsx`, `PatientHome.tsx`, `App.tsx`, `Navbar.tsx`, `api.ts`):**
+  - Removed legacy `family_code` registration field and deprecated profile badge. Added minimal functional `/family` portal tabs (accessible to `family` and `patient` accounts) for household creation, invitations, individual/dependent profile creation with explicit authority acknowledgment, scoped Health Vault browsing, delegated SOS, and caregiver request/grant/revocation management.
+- **Verification & Legacy Test Updates:** Verified **84/84 backend tests passing** (including 6 new Scenario A–F and security tests in `test_prompt03_households_and_permissions.py`, plus updates to legacy fixtures in `test_emergency_pipeline.py`, `test_emergency_orchestration.py`, `test_pilot_e2e_and_security.py`, `test_post_emergency.py`, `test_referral_engine.py`, and `test_prompt02_architecture_and_safety.py` to use explicit caregiver & clinician case grants), clean `tsc -b && vite build`, `compileall`, reversible `001..007` Alembic tests, and an empty operational `backend/lifeline.db` (`0` business rows across all 34 tables).

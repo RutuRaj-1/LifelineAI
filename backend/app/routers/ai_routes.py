@@ -17,7 +17,7 @@ router = APIRouter(prefix="/ai", tags=["AI"])
 @router.post("/summary")
 def generate_summary(body: dict, user: User = Depends(current_user), db: Session = Depends(get_db)):
     patient_id = body.get("patient_id")
-    if not patient_id or not can_access_patient(db, user, patient_id) or user.role == "family":
+    if not patient_id or not can_access_patient(db, user, patient_id, scope="MEDICAL_REPORT_READ") or user.role == "family":
         raise HTTPException(403, "Not allowed to summarise this patient's records")
     rs = db.query(MedicalReport).filter(MedicalReport.patient_id == patient_id, MedicalReport.extracted_text.isnot(None)).all()
     docs = [{"id": r.id, "title": r.title, "date": r.report_date, "text": r.extracted_text} for r in rs if r.extracted_text.strip()]

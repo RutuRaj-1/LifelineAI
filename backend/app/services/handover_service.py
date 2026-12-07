@@ -200,7 +200,7 @@ def generate_clinical_handover(
         "emergency_identification": {
             "case_id": case.id,
             "patient_id": case.patient_id,
-            "patient_name": patient.user.full_name if patient and patient.user else "Emergency Patient",
+            "patient_name": patient.display_name if patient else "Emergency Patient",
             "age": age_of(patient.dob) if patient else None,
             "gender": patient.gender if patient else None,
             "blood_group": patient.blood_group if patient else None,

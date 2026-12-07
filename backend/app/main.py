@@ -15,6 +15,7 @@ from .routers import (
     emergency,
     hospital,
     hospital_registry,
+    households,
     notifications,
     patient,
     post_emergency,
@@ -78,6 +79,7 @@ for r in (
     referrals.router,
     post_emergency.router,
     post_emergency.follow_up_router,
+    households.router,
 ):
     app.include_router(r, prefix="/api")
 app.include_router(ws_router)  # /ws (unprefixed - kept at root for simple reverse-proxy rules)

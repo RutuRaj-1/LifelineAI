@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { api, Me, Role } from "./api";
+import { disconnectWs } from "./ws";
 
 interface AuthCtx {
   me: Me | null;
@@ -38,6 +39,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   function logout() {
+    disconnectWs();
     api.setToken(null);
     setMe(null);
   }

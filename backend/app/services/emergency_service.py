@@ -17,11 +17,14 @@ from ..models import (
     ActivityLog,
     Doctor,
     EmergencyCase,
+    EmergencyCaseAccessGrant,
     EmergencyIncidentReport,
     HandoverAcknowledgement,
     ClinicalHandover,
     Hospital,
     HospitalResource,
+    HouseholdAccountMembership,
+    HouseholdMember,
     Patient,
     ReferralRequest,
     ResourceReservation,
@@ -29,7 +32,7 @@ from ..models import (
 )
 from ..schemas import EmergencyIncidentReportIn, SOSInitiateIn
 from ..security import TERMINAL_CASE_STATUSES, can_access_case
-from . import resource_service, runner
+from . import access_service, resource_service, runner
 
 logger = logging.getLogger("lifeline.emergency_service")
 
@@ -90,19 +93,40 @@ def initiate_sos(
     """
     now = utc_now()
 
-    # 1. Determine Patient ID (preserving initiator account identity separately from patient_id)
+    # 1. Resolve canonical Patient ID & verify explicit EMERGENCY_TRIGGER authorization
     patient_id: int | None = None
-    if user.role == "patient":
-        patient = db.query(Patient).filter(Patient.user_id == user.id).first()
-        if not patient:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Patient profile not found for this user.")
-        patient_id = patient.id
-    elif user.role == "family":
-        if not user.linked_patient_id:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Family user is not linked to any patient profile.")
-        if data.patient_id and data.patient_id != user.linked_patient_id:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Family user can only initiate SOS for their linked patient.")
-        patient_id = user.linked_patient_id
+    authorization_context = "PATIENT_SELF"
+    if user.role in ("patient", "family"):
+        if data.patient_id:
+            target = db.get(Patient, data.patient_id)
+            if not target:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "Target patient profile not found.")
+            if target.user_id == user.id:
+                patient_id = target.id
+                authorization_context = "PATIENT_SELF"
+            else:
+                access_service.require_patient_scope(
+                    db,
+                    user,
+                    target.id,
+                    "EMERGENCY_TRIGGER",
+                    detail="Access denied: You do not hold EMERGENCY_TRIGGER permission for this health profile.",
+                )
+                patient_id = target.id
+                authorization_context = (
+                    "REPRESENTATIVE_MANAGED"
+                    if access_service.is_representative_manager(db, user, target.id)
+                    else "CAREGIVER_GRANT"
+                )
+        else:
+            patient = db.query(Patient).filter(Patient.user_id == user.id).first()
+            if not patient:
+                raise HTTPException(
+                    status.HTTP_403_FORBIDDEN,
+                    "No self health profile found; specify an authorized target patient_id with EMERGENCY_TRIGGER permission.",
+                )
+            patient_id = patient.id
+            authorization_context = "PATIENT_SELF"
     elif user.role in ("doctor", "admin"):
         if not data.patient_id:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Doctor/Coordinator must specify target patient_id.")
@@ -110,8 +134,33 @@ def initiate_sos(
         if not patient:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Target patient not found.")
         patient_id = patient.id
+        authorization_context = "CLINICIAN_INITIATED"
     else:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Role not authorized to initiate emergency.")
+
+    # Optional household context validation
+    resolved_household_id: int | None = data.household_id
+    if resolved_household_id is not None:
+        acc_m = (
+            db.query(HouseholdAccountMembership)
+            .filter(
+                HouseholdAccountMembership.household_id == resolved_household_id,
+                HouseholdAccountMembership.user_id == user.id,
+                HouseholdAccountMembership.status == "ACTIVE",
+            )
+            .first()
+        )
+        hm = (
+            db.query(HouseholdMember)
+            .filter(
+                HouseholdMember.household_id == resolved_household_id,
+                HouseholdMember.patient_id == patient_id,
+                HouseholdMember.membership_status == "ACTIVE",
+            )
+            .first()
+        )
+        if not acc_m or not hm:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid household context for user or target patient.")
 
     # 2. Idempotency Check (verified against resolved patient scope)
     if data.idempotency_key:
@@ -157,6 +206,9 @@ def initiate_sos(
         checklist=[],
         reserved_resources=[],
         origin_type=data.origin_type,
+        initiated_by_user_id=user.id,
+        household_id=resolved_household_id,
+        authorization_context=authorization_context,
         location_source=data.location_source or "DEVICE_GPS",
         location_accuracy_meters=data.location_accuracy_meters,
         idempotency_key=data.idempotency_key,
@@ -165,6 +217,31 @@ def initiate_sos(
     )
     db.add(case)
     db.flush()
+
+    if user.role == "doctor":
+        db.add(
+            EmergencyCaseAccessGrant(
+                emergency_case_id=case.id,
+                doctor_user_id=user.id,
+                granted_by_user_id=user.id,
+                purpose="CLINICIAN_INITIATED_SOS",
+                status="ACTIVE",
+                created_at=now,
+            )
+        )
+
+    access_service.log_access_audit(
+        db,
+        user.id,
+        "EMERGENCY_SOS_INITIATED",
+        patient_id=patient_id,
+        household_id=resolved_household_id,
+        permission_scope="EMERGENCY_TRIGGER",
+        outcome="ALLOWED",
+        entity_type="emergency_case",
+        entity_id=case.id,
+        detail=f"Authorization context: {authorization_context}",
+    )
 
     # 5. Log activity
     log = ActivityLog(
@@ -236,7 +313,7 @@ def submit_incident_report(
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
 
-    if user.role != "admin" and not can_access_case(db, user, case):
+    if user.role != "admin" and not can_access_case(db, user, case, patient_scope="INCIDENT_REPORT_CREATE"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to submit incident reports for this case.")
 
     if case.status in TERMINAL_CASE_STATUSES:

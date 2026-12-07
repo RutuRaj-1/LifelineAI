@@ -10,11 +10,12 @@ import HospitalDashboard from "./pages/HospitalDashboard";
 import DoctorDashboard from "./pages/DoctorDashboard";
 import FamilyPortal from "./pages/FamilyPortal";
 
-function Protected({ role, children }: { role: Role; children: JSX.Element }) {
+function Protected({ role, roles, children }: { role?: Role; roles?: Role[]; children: JSX.Element }) {
   const { me, loading } = useAuth();
   if (loading) return null;
   if (!me) return <Navigate to="/login" replace />;
-  if (me.role !== role) return <Navigate to={ROLE_HOME[me.role]} replace />;
+  const allowed = roles || (role ? [role] : []);
+  if (!allowed.includes(me.role)) return <Navigate to={ROLE_HOME[me.role]} replace />;
   return children;
 }
 
@@ -29,7 +30,7 @@ export default function App() {
         <Route path="/patient" element={<Protected role="patient"><PatientHome /></Protected>} />
         <Route path="/hospital" element={<Protected role="hospital"><HospitalDashboard /></Protected>} />
         <Route path="/doctor" element={<Protected role="doctor"><DoctorDashboard /></Protected>} />
-        <Route path="/family" element={<Protected role="family"><FamilyPortal /></Protected>} />
+        <Route path="/family" element={<Protected roles={["family", "patient"]}><FamilyPortal /></Protected>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </>

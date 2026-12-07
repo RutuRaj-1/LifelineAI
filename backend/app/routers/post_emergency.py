@@ -39,7 +39,7 @@ from ..schemas import (
     MedicationReconciliationVerifyIn,
 )
 from ..security import current_user, require_clinical_authority, require_roles
-from ..services import post_emergency_service, storage
+from ..services import access_service, post_emergency_service, storage
 
 router = APIRouter(prefix="/emergency", tags=["Post-Emergency Continuity"])
 ALLOWED_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".txt"}
@@ -196,16 +196,8 @@ def get_outcome(
     if not case:
         raise HTTPException(404, "Emergency case not found.")
 
-    # Isolation check
-    if user.role == "patient":
-        patient = db.query(Patient).filter(Patient.user_id == user.id).first()
-        if not patient or patient.id != case.patient_id:
-            raise HTTPException(403, "Access denied.")
-    elif user.role == "family":
-        if not user.linked_patient_id or user.linked_patient_id != case.patient_id:
-            raise HTTPException(403, "Access denied.")
-    elif user.role == "hospital" and user.hospital_id != case.hospital_id:
-        raise HTTPException(403, "Access denied: Hospital isolation.")
+    if not access_service.can_access_case(db, user, case, patient_scope="EMERGENCY_STATUS_READ"):
+        raise HTTPException(403, "Access denied.")
 
     outcome = post_emergency_service.get_emergency_outcome(db, case_id)
     if not outcome:
@@ -294,6 +286,8 @@ def list_discharge_documents(
     case = db.get(EmergencyCase, case_id)
     if not case:
         raise HTTPException(404, "Emergency case not found.")
+    if not access_service.can_access_case(db, user, case, patient_scope="CARE_CONTINUITY_READ"):
+        raise HTTPException(403, "Access denied.")
 
     summaries = (
         db.query(DischargeSummary)
@@ -340,15 +334,7 @@ def get_discharge_summary(
     if not case:
         raise HTTPException(404, "Emergency case not found.")
 
-    # Isolation check
-    if user.role == "patient":
-        patient = db.query(Patient).filter(Patient.user_id == user.id).first()
-        if not patient or patient.id != case.patient_id:
-            raise HTTPException(403, "Access denied.")
-    elif user.role == "family":
-        if not user.linked_patient_id or user.linked_patient_id != case.patient_id:
-            raise HTTPException(403, "Access denied.")
-    elif user.role == "hospital" and user.hospital_id != case.hospital_id:
+    if not access_service.can_access_case(db, user, case, patient_scope="CARE_CONTINUITY_READ"):
         raise HTTPException(403, "Access denied.")
 
     summary = post_emergency_service.get_latest_discharge_summary(db, case_id)
@@ -410,15 +396,7 @@ def list_medication_reconciliations(
     if not case:
         raise HTTPException(404, "Emergency case not found.")
 
-    # Isolation check
-    if user.role == "patient":
-        patient = db.query(Patient).filter(Patient.user_id == user.id).first()
-        if not patient or patient.id != case.patient_id:
-            raise HTTPException(403, "Access denied.")
-    elif user.role == "family":
-        if not user.linked_patient_id or user.linked_patient_id != case.patient_id:
-            raise HTTPException(403, "Access denied.")
-    elif user.role == "hospital" and user.hospital_id != case.hospital_id:
+    if not access_service.can_access_case(db, user, case, patient_scope="CARE_CONTINUITY_READ"):
         raise HTTPException(403, "Access denied.")
 
     items = post_emergency_service.list_medication_reconciliations(db, case_id)
@@ -465,14 +443,7 @@ def list_follow_ups(
     if not case:
         raise HTTPException(404, "Emergency case not found.")
 
-    if user.role == "patient":
-        patient = db.query(Patient).filter(Patient.user_id == user.id).first()
-        if not patient or patient.id != case.patient_id:
-            raise HTTPException(403, "Access denied.")
-    elif user.role == "family":
-        if not user.linked_patient_id or user.linked_patient_id != case.patient_id:
-            raise HTTPException(403, "Access denied.")
-    elif user.role == "hospital" and user.hospital_id != case.hospital_id:
+    if not access_service.can_access_case(db, user, case, patient_scope="CARE_CONTINUITY_READ"):
         raise HTTPException(403, "Access denied.")
 
     items = post_emergency_service.list_follow_up_plans(db, case_id)

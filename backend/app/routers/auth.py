@@ -12,29 +12,51 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
 def user_dict(db: Session, u: User) -> dict:
-    p = db.query(Patient).filter(Patient.user_id == u.id).first() if u.role == "patient" else None
+    p = db.query(Patient).filter(Patient.user_id == u.id).first()
     d = db.query(Doctor).filter(Doctor.user_id == u.id).first() if u.role == "doctor" else None
-    return {"id": u.id, "email": u.email, "full_name": u.full_name, "role": u.role,
-            "patient_id": p.id if p else u.linked_patient_id, "doctor_id": d.id if d else None,
-            "hospital_id": u.hospital_id or (d.hospital_id if d else None)}
+    return {
+        "id": u.id,
+        "email": u.email,
+        "full_name": u.full_name,
+        "role": u.role,
+        "patient_id": p.id if p else None,
+        "doctor_id": d.id if d else None,
+        "hospital_id": u.hospital_id or (d.hospital_id if d else None),
+    }
 
 
 @router.post("/register", status_code=201)
 def register(body: RegisterIn, db: Session = Depends(get_db)):
+    if body.family_code and body.family_code.strip():
+        raise HTTPException(
+            400,
+            "Legacy family_code linking is disabled. Register your account normally and join a household via an authorized invitation.",
+        )
     if db.query(User).filter(User.email == body.email.lower()).first():
         raise HTTPException(409, "E-mail already registered")
-    user = User(email=body.email.lower(), password_hash=hash_password(body.password), full_name=body.full_name,
-                role=body.role, phone=body.phone)
-    if body.role == "family":
-        patient = db.query(Patient).filter(Patient.family_code == (body.family_code or "").upper()).first()
-        if not patient:
-            raise HTTPException(404, "Family code not found. Ask the patient for the code on their profile.")
-        user.linked_patient_id = patient.id
+    user = User(
+        email=body.email.lower(),
+        password_hash=hash_password(body.password),
+        full_name=body.full_name,
+        role=body.role,
+        phone=body.phone,
+    )
     db.add(user)
     db.flush()
     if body.role == "patient":
-        db.add(Patient(user_id=user.id, dob=body.dob, gender=body.gender, blood_group=body.blood_group,
-                       family_code=secrets.token_hex(3).upper()))
+        db.add(
+            Patient(
+                user_id=user.id,
+                full_name=body.full_name,
+                phone=body.phone,
+                dob=body.dob,
+                gender=body.gender,
+                blood_group=body.blood_group,
+                profile_type="ADULT_SELF",
+                authority_type="SELF_OWNED",
+                authority_verification_status="SELF_ASSERTED",
+            )
+        )
     db.commit()
     return {"access_token": create_token(user), "user": user_dict(db, user)}
 

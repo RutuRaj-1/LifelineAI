@@ -99,7 +99,19 @@ def test_family_view_hides_clinical_detail(client):
     _seed_hospital(client, "fam")
     ptoken, puser = _register(client, "patient-fam@example.com")
     p = client.get("/api/patient/me", headers=_auth(ptoken)).json()
-    ftoken, _ = _register(client, "family-fam@example.com", role="family", family_code=p["family_code"])
+    ftoken, fuser = _register(client, "family-fam@example.com", role="family")
+
+    # Patient explicitly grants EMERGENCY_STATUS_READ caregiver scope via API
+    r_grant = client.post(
+        f"/api/health-profiles/{p['id']}/access-grants",
+        json={
+            "grantee_user_id": fuser["id"],
+            "scopes": ["EMERGENCY_STATUS_READ"],
+            "relationship_type": "SPOUSE",
+        },
+        headers=_auth(ptoken),
+    )
+    assert r_grant.status_code == 201, r_grant.text
 
     r = client.post("/api/emergency", headers=_auth(ptoken),
                     json={"lat": 18.521, "lng": 73.851, "emergency_type": "cardiac", "symptoms": "chest pain"})

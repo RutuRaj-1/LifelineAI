@@ -1,12 +1,13 @@
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Doctor, EmergencyCase, User
+from ..models import Doctor, EmergencyCase, EmergencyCaseAccessGrant, User
 from ..schemas import AssignIn
-from ..security import TERMINAL_CASE_STATUSES, doctor_of, require_roles
-from ..services import emergency_service
+from ..security import doctor_of, require_roles
+from ..services import access_service, emergency_service
 from ..services.serialize import case_dict, doctor_dict
 
 router = APIRouter(tags=["Doctor"])
@@ -30,19 +31,27 @@ def assign_doctor(body: AssignIn, user: User = Depends(require_roles("hospital")
 
 @router.get("/doctor/cases")
 def my_cases(user: User = Depends(require_roles("doctor")), db: Session = Depends(get_db)):
+    access_service.expire_stale_case_grants(db)
+    now = datetime.now(timezone.utc)
     d = doctor_of(db, user)
-    unassigned_active = (
-        EmergencyCase.hospital_id.is_(None) & EmergencyCase.status.notin_(TERMINAL_CASE_STATUSES)
-    )
-    if d:
-        q = db.query(EmergencyCase).filter(
-            or_(
-                EmergencyCase.doctor_id == d.id,
-                EmergencyCase.hospital_id == d.hospital_id,
-                unassigned_active,
-            )
+    granted_case_ids = [
+        cid
+        for (cid,) in db.query(EmergencyCaseAccessGrant.emergency_case_id)
+        .filter(
+            EmergencyCaseAccessGrant.doctor_user_id == user.id,
+            EmergencyCaseAccessGrant.status == "ACTIVE",
+            or_(EmergencyCaseAccessGrant.valid_until.is_(None), EmergencyCaseAccessGrant.valid_until > now),
         )
-    else:
-        q = db.query(EmergencyCase).filter(unassigned_active)
-    cases = q.order_by(EmergencyCase.created_at.desc()).all()
+        .all()
+    ]
+    conds = []
+    if d:
+        conds.append(EmergencyCase.doctor_id == d.id)
+        if d.hospital_id is not None:
+            conds.append(EmergencyCase.hospital_id == d.hospital_id)
+    if granted_case_ids:
+        conds.append(EmergencyCase.id.in_(granted_case_ids))
+    if not conds:
+        return []
+    cases = db.query(EmergencyCase).filter(or_(*conds)).order_by(EmergencyCase.created_at.desc()).all()
     return [case_dict(c, "doctor", detail=True) for c in cases]

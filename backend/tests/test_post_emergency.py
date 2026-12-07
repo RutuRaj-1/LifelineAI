@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
 from app.models import (
+    CaregiverRelationship,
     ClinicalHandover,
     ClinicalProvenance,
     DischargeSummary,
@@ -25,6 +26,7 @@ from app.models import (
     MedicalReport,
     MedicationReconciliation,
     Patient,
+    PatientAccessGrant,
     PatientClinicalFact,
     ReferralRequest,
     User,
@@ -98,7 +100,26 @@ def post_em_fixture(client):
     db.add(pat)
     db.flush()
 
-    u_fam.linked_patient_id = pat.id
+    rel = CaregiverRelationship(
+        patient_id=pat.id,
+        caregiver_user_id=u_fam.id,
+        relationship_type="SPOUSE",
+        authority_type="PATIENT_DELEGATED",
+        status="ACTIVE",
+        requested_by_user_id=u_pat.id,
+        accepted_by_user_id=u_pat.id,
+    )
+    db.add(rel)
+    db.flush()
+    for sc in ("EMERGENCY_STATUS_READ", "CARE_CONTINUITY_READ"):
+        db.add(PatientAccessGrant(
+            patient_id=pat.id,
+            grantee_user_id=u_fam.id,
+            caregiver_relationship_id=rel.id,
+            scope=sc,
+            status="ACTIVE",
+            granted_by_user_id=u_pat.id,
+        ))
 
     # Baseline Clinical Fact: existing Lisinopril medication
     med_fact = PatientClinicalFact(

@@ -746,8 +746,8 @@ function ProfilePanel() {
     <div className="card space-y-4 p-6">
       <div className="flex items-center justify-between">
         <h2 className="font-display text-lg font-semibold text-navy-900">Medical Profile & Consent</h2>
-        <span className="pill bg-navy-900/5 text-navy-900/60">
-          Family Code: <span className="ml-1 font-mono font-bold">{p.family_code}</span>
+        <span className="pill bg-navy-900/5 text-navy-900/70">
+          {p.profile_type || "SELF_OWNED"} · Caregiver Consent Managed
         </span>
       </div>
 

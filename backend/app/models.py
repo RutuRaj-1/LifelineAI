@@ -169,7 +169,9 @@ class SpecialistAvailability(Base):
 class Patient(Base):
     __tablename__ = "patients"
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), unique=True, nullable=True)
+    full_name: Mapped[str | None] = mapped_column(String(120))
+    phone: Mapped[str | None] = mapped_column(String(30))
     dob: Mapped[str | None] = mapped_column(String(10))
     gender: Mapped[str | None] = mapped_column(String(20))
     blood_group: Mapped[str | None] = mapped_column(String(5))
@@ -179,8 +181,27 @@ class Patient(Base):
     known_allergies: Mapped[str | None] = mapped_column(Text)
     current_medications: Mapped[str | None] = mapped_column(Text)
     consent_ai_summary: Mapped[bool] = mapped_column(Boolean, default=True)
-    family_code: Mapped[str] = mapped_column(String(10), unique=True)
-    user: Mapped[User] = relationship(foreign_keys=[user_id])
+    # Deprecated legacy column retained for migration audit only; no longer authorizes access.
+    family_code: Mapped[str | None] = mapped_column(String(10), unique=True, nullable=True)
+
+    # Prompt 03 Individual Health Identity & Dependent Authority Metadata
+    profile_type: Mapped[str] = mapped_column(String(30), default="ADULT_SELF")  # ADULT_SELF | DEPENDENT | REPRESENTATIVE_MANAGED
+    managed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    authority_type: Mapped[str] = mapped_column(String(40), default="SELF_OWNED")  # SELF_OWNED | PARENT_GUARDIAN | REPRESENTATIVE_DECLARED
+    authority_verification_status: Mapped[str] = mapped_column(String(30), default="SELF_ASSERTED")  # SELF_ASSERTED | UNVERIFIED_DECLARATION | DOCUMENTED_PROTOTYPE | VERIFIED
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    user: Mapped["User | None"] = relationship(foreign_keys=[user_id])
+    managed_by: Mapped["User | None"] = relationship(foreign_keys=[managed_by_user_id])
+
+    @property
+    def display_name(self) -> str:
+        return (self.user.full_name if self.user else None) or self.full_name or f"Patient #{self.id}"
+
+    @property
+    def contact_phone(self) -> str | None:
+        return (self.user.phone if self.user else None) or self.phone
 
     # Structured Clinical Facts
     clinical_facts: Mapped[list["PatientClinicalFact"]] = relationship(back_populates="patient", cascade="all, delete-orphan")
@@ -331,7 +352,13 @@ class EmergencyCase(Base):
     location_accuracy_meters: Mapped[float | None] = mapped_column(Float)
     current_handover_id: Mapped[int | None] = mapped_column(ForeignKey("clinical_handovers.id", ondelete="SET NULL"), index=True)
 
+    # Prompt 03 Additive Extensions: Initiator & Household Context
+    initiated_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    household_id: Mapped[int | None] = mapped_column(ForeignKey("households.id", ondelete="SET NULL"), index=True)
+    authorization_context: Mapped[str | None] = mapped_column(String(60))
+
     patient: Mapped[Patient] = relationship()
+    initiated_by: Mapped[User | None] = relationship(foreign_keys=[initiated_by_user_id])
     hospital: Mapped[Hospital | None] = relationship()
     doctor: Mapped[Doctor | None] = relationship()
 
@@ -675,3 +702,253 @@ class FollowUpPlan(Base):
     discharge_summary: Mapped["DischargeSummary | None"] = relationship()
     created_by: Mapped["User | None"] = relationship(foreign_keys=[created_by_user_id])
     verified_by: Mapped["User | None"] = relationship(foreign_keys=[verified_by_user_id])
+
+
+# ==============================================================================
+# Development Series 2.0 — Prompt 03: Household Architecture, Health Identity &
+# Granular Caregiver Access Control
+# ==============================================================================
+
+class Household(Base):
+    __tablename__ = "households"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    created_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE", index=True)  # ACTIVE | ARCHIVED
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    created_by: Mapped["User"] = relationship(foreign_keys=[created_by_user_id])
+    account_memberships: Mapped[list["HouseholdAccountMembership"]] = relationship(
+        back_populates="household", cascade="all, delete-orphan"
+    )
+    members: Mapped[list["HouseholdMember"]] = relationship(
+        back_populates="household", cascade="all, delete-orphan"
+    )
+    invitations: Mapped[list["HouseholdInvitation"]] = relationship(
+        back_populates="household", cascade="all, delete-orphan"
+    )
+
+
+class HouseholdAccountMembership(Base):
+    """Connects a registered User account to a Household workspace (OWNER | MEMBER).
+    Workspace membership NEVER implies permission to read members' confidential medical records."""
+    __tablename__ = "household_account_memberships"
+    __table_args__ = (
+        Index(
+            "uq_household_active_account",
+            "household_id",
+            "user_id",
+            unique=True,
+            sqlite_where=text("status = 'ACTIVE'"),
+            postgresql_where=text("status = 'ACTIVE'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    household_role: Mapped[str] = mapped_column(String(20), default="MEMBER")  # OWNER | MEMBER
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE", index=True)  # ACTIVE | LEFT | REMOVED
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    household: Mapped["Household"] = relationship(back_populates="account_memberships")
+    user: Mapped["User"] = relationship()
+
+
+class HouseholdMember(Base):
+    """Connects a Household with an individual canonical Patient health identity."""
+    __tablename__ = "household_members"
+    __table_args__ = (
+        Index(
+            "uq_household_active_patient_member",
+            "household_id",
+            "patient_id",
+            unique=True,
+            sqlite_where=text("membership_status = 'ACTIVE'"),
+            postgresql_where=text("membership_status = 'ACTIVE'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"), index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    relationship_label: Mapped[str] = mapped_column(String(40), default="OTHER")  # SELF | SPOUSE | PARENT | CHILD | SIBLING | GRANDPARENT | GUARDIAN | OTHER
+    membership_type: Mapped[str] = mapped_column(String(30), default="SELF_MANAGED")  # SELF_MANAGED | DEPENDENT_MANAGED
+    membership_status: Mapped[str] = mapped_column(String(20), default="ACTIVE", index=True)  # ACTIVE | REMOVED
+    invited_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    household: Mapped["Household"] = relationship(back_populates="members")
+    patient: Mapped["Patient"] = relationship()
+    invited_by: Mapped["User | None"] = relationship(foreign_keys=[invited_by_user_id])
+
+
+class HouseholdInvitation(Base):
+    """Consent-based household invitation using single-use expiring SHA-256 token hashes."""
+    __tablename__ = "household_invitations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    household_id: Mapped[int] = mapped_column(ForeignKey("households.id", ondelete="CASCADE"), index=True)
+    invited_email: Mapped[str] = mapped_column(String(255), index=True)
+    intended_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    invited_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    intended_membership_role: Mapped[str] = mapped_column(String(20), default="MEMBER")  # OWNER | MEMBER
+    relationship_label: Mapped[str] = mapped_column(String(40), default="OTHER")
+    status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)  # PENDING | ACCEPTED | EXPIRED | REVOKED | DECLINED
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    declined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    household: Mapped["Household"] = relationship(back_populates="invitations")
+    intended_user: Mapped["User | None"] = relationship(foreign_keys=[intended_user_id])
+    invited_by: Mapped["User"] = relationship(foreign_keys=[invited_by_user_id])
+
+
+class CaregiverRelationship(Base):
+    """Represents a caregiving or representative relationship with an individual Patient profile.
+    Does not grant medical access on its own without explicit PatientAccessGrant scopes."""
+    __tablename__ = "caregiver_relationships"
+    __table_args__ = (
+        Index(
+            "uq_patient_caregiver_active_rel",
+            "patient_id",
+            "caregiver_user_id",
+            unique=True,
+            sqlite_where=text("status = 'ACTIVE'"),
+            postgresql_where=text("status = 'ACTIVE'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    caregiver_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    relationship_type: Mapped[str] = mapped_column(String(40), default="CAREGIVER")  # SELF | PARENT | CHILD | SPOUSE | SIBLING | CAREGIVER | GUARDIAN | OTHER
+    status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)  # PENDING | ACTIVE | REJECTED | REVOKED
+    authority_type: Mapped[str] = mapped_column(String(40), default="PATIENT_DELEGATED")  # SELF_AUTHORIZED | PATIENT_DELEGATED | REPRESENTATIVE_MANAGED
+    requested_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    accepted_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    requested_scopes: Mapped[list] = mapped_column(JSON, default=list)
+    request_notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    patient: Mapped["Patient"] = relationship()
+    caregiver_user: Mapped["User"] = relationship(foreign_keys=[caregiver_user_id])
+    requested_by: Mapped["User"] = relationship(foreign_keys=[requested_by_user_id])
+    accepted_by: Mapped["User | None"] = relationship(foreign_keys=[accepted_by_user_id])
+
+
+class PatientAccessGrant(Base):
+    """Explicit, scoped, expirable, revocable authorization on an individual Patient health identity."""
+    __tablename__ = "patient_access_grants"
+    __table_args__ = (
+        Index(
+            "uq_patient_grantee_active_scope",
+            "patient_id",
+            "grantee_user_id",
+            "scope",
+            unique=True,
+            sqlite_where=text("status = 'ACTIVE'"),
+            postgresql_where=text("status = 'ACTIVE'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    grantee_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    caregiver_relationship_id: Mapped[int | None] = mapped_column(ForeignKey("caregiver_relationships.id", ondelete="SET NULL"), index=True)
+    granted_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    scope: Mapped[str] = mapped_column(String(50), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE", index=True)  # ACTIVE | REVOKED | EXPIRED
+    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    revocation_reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    patient: Mapped["Patient"] = relationship()
+    grantee_user: Mapped["User"] = relationship(foreign_keys=[grantee_user_id])
+    granted_by: Mapped["User"] = relationship(foreign_keys=[granted_by_user_id])
+    caregiver_relationship: Mapped["CaregiverRelationship | None"] = relationship()
+
+
+class ConsentRecord(Base):
+    """Immutable append-only consent & revocation event log for individual health identity delegation."""
+    __tablename__ = "consent_records"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    grantee_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    access_grant_id: Mapped[int | None] = mapped_column(ForeignKey("patient_access_grants.id", ondelete="SET NULL"), index=True)
+    consent_type: Mapped[str] = mapped_column(String(50), index=True)
+    consent_version: Mapped[str] = mapped_column(String(20), default="1.0")
+    action: Mapped[str] = mapped_column(String(30), index=True)  # REQUESTED | GRANTED | MODIFIED | REJECTED | REVOKED | EXPIRED | ACKNOWLEDGED
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    purpose: Mapped[str | None] = mapped_column(String(160))
+    notes: Mapped[str | None] = mapped_column(Text)
+
+    patient: Mapped["Patient"] = relationship()
+    actor_user: Mapped["User | None"] = relationship(foreign_keys=[actor_user_id])
+    grantee_user: Mapped["User | None"] = relationship(foreign_keys=[grantee_user_id])
+
+
+class AccessAuditEvent(Base):
+    """Security audit log for household membership, invitation, caregiver, and access enforcement events.
+    Never stores PHI payloads or plaintext invitation tokens."""
+    __tablename__ = "access_audit_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    patient_id: Mapped[int | None] = mapped_column(ForeignKey("patients.id", ondelete="SET NULL"), index=True)
+    household_id: Mapped[int | None] = mapped_column(ForeignKey("households.id", ondelete="SET NULL"), index=True)
+    action: Mapped[str] = mapped_column(String(60), index=True)
+    permission_scope: Mapped[str | None] = mapped_column(String(50))
+    outcome: Mapped[str] = mapped_column(String(20), default="ALLOWED")  # ALLOWED | DENIED | REVOKED | RECORDED
+    entity_type: Mapped[str | None] = mapped_column(String(50))
+    entity_id: Mapped[int | None] = mapped_column(Integer)
+    detail: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+
+class EmergencyCaseAccessGrant(Base):
+    """Explicit, revocable, expiring case-level coordination grant for pre-hospital clinicians
+    when an emergency case is not yet accepted by a receiving hospital."""
+    __tablename__ = "emergency_case_access_grants"
+    __table_args__ = (
+        Index(
+            "uq_case_doctor_active_grant",
+            "emergency_case_id",
+            "doctor_user_id",
+            unique=True,
+            sqlite_where=text("status = 'ACTIVE'"),
+            postgresql_where=text("status = 'ACTIVE'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_case_id: Mapped[int] = mapped_column(ForeignKey("emergency_cases.id", ondelete="CASCADE"), index=True)
+    doctor_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    granted_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    purpose: Mapped[str] = mapped_column(String(80), default="PRE_HOSPITAL_COORDINATION")
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE", index=True)  # ACTIVE | REVOKED | EXPIRED
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    emergency_case: Mapped["EmergencyCase"] = relationship()
+    doctor_user: Mapped["User"] = relationship(foreign_keys=[doctor_user_id])
+    granted_by: Mapped["User | None"] = relationship(foreign_keys=[granted_by_user_id])

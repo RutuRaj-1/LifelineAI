@@ -6,20 +6,43 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 ## Authentication
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| POST | `/auth/register` | — | `role`: `patient` or `family` (family requires the patient's `family_code`) |
+| POST | `/auth/register` | — | `role`: `patient` or `family` (legacy `family_code` registration rejected with 400) |
 | POST | `/auth/login` | — | Returns `{ access_token, user }` |
 | GET | `/auth/me` | any | Current user + role-specific ids |
 
 ## Patient & Reports
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| GET | `/patient/me` | patient | Own profile |
-| GET | `/patient/{id}` | consent-checked | Family/hospital/doctor only with an active case or link |
-| PUT | `/patient/{id}` | patient (self) | Update medical profile, contacts, AI-consent |
-| POST | `/report/upload` | patient | multipart: `file`, `title`, `report_type`, `report_date?`. Runs OCR immediately. |
-| GET | `/report/patient/{id}` | consent-checked, not family | List reports |
-| GET | `/report/{id}` | consent-checked | Metadata + extracted text |
-| GET | `/report/{id}/file` | consent-checked | Original file (redirects to a signed URL if stored on Firebase) |
+| GET | `/patient/me` | patient | Own self-owned profile |
+| GET | `/patient/health-vault` | patient, family | `?patient_id=` (scoped by `PROFILE_READ`; reports/facts filtered by granular grants) |
+| GET/POST/PATCH/DELETE | `/patient/clinical-facts` | patient, family | `?patient_id=` (`CLINICAL_FACT_READ` / `CLINICAL_FACT_MANAGE`; caregiver edits record `FAMILY_REPORTED` unverified provenance) |
+| GET | `/patient/{id}` | scoped / clinical | Requires `PROFILE_READ` grant or active emergency clinical access |
+| PUT | `/patient/{id}` | patient, family | Requires `PROFILE_EDIT` scope |
+| POST | `/report/upload` | patient, family | multipart: `file`, `title`, `report_type`, `report_date?`, `patient_id?` (requires `MEDICAL_REPORT_UPLOAD`) |
+| GET | `/report/patient/{id}` | scoped / clinical | Requires `MEDICAL_REPORT_READ` scope or clinical emergency access |
+| GET | `/report/{id}` | scoped / clinical | Metadata + extracted text (`MEDICAL_REPORT_READ`) |
+| GET | `/report/{id}/file` | scoped / clinical | Original file (`MEDICAL_REPORT_READ`, or signed URL on Firebase) |
+
+## Households, Health Identities & Caregiver Access
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| POST/GET | `/households` | patient, family, admin | Create or list caller's households |
+| GET/PATCH | `/households/{id}` | active member / owner | Household workspace & non-clinical member directory (`OWNER` required to edit) |
+| POST | `/households/{id}/ownership-transfer` | owner | Transfer household `OWNER` role to active member |
+| POST/DELETE | `/households/{id}/members/self`, `/{member_id}` | member / owner | Attach self profile or remove member |
+| POST/GET | `/households/{id}/invitations` | owner / member | Create expiring single-use SHA-256 token invite (`token_hash` never returned on list) |
+| GET | `/household-invitations/pending` | patient, family | List pending invitations addressed to caller email |
+| POST | `/household-invitations/accept` | patient, family | Accept single-use invite token (no automatic medical data access granted) |
+| POST | `/household-invitations/decline`, `/{id}/revoke` | invitee / owner | Decline or revoke pending invitation |
+| GET/POST | `/health-profiles`, `/health-profiles/self` | patient, family | List accessible health profiles + granted scopes; create personal self profile |
+| POST | `/households/{id}/dependents` | member | Create non-account dependent/representative profile (`acknowledge_authority=true` required) |
+| GET/PATCH | `/health-profiles/{patient_id}` | scoped (`PROFILE_READ`/`EDIT`) | Read/update individual profile metadata |
+| GET/POST | `/health-profiles/{patient_id}/caregivers`, `/caregiver-requests` | consent owner / member | View caregiver list or request scoped caregiver access |
+| POST | `/caregiver-requests/{id}/approve`, `/reject` | consent authority | Self-owner or representative manager approves/rejects (household ownership alone rejected 403) |
+| GET/POST | `/health-profiles/{patient_id}/access-grants` | consent authority | View or directly grant action-scoped permissions with optional expiry |
+| PATCH/POST | `/access-grants/{id}`, `/revoke` | consent authority | Modify expiry or revoke grant immediately (live WS + REST cutoff) |
+| GET | `/health-profiles/{patient_id}/consent-history`, `/audit-events` | consent authority | Inspect append-only consent ledger and non-PHI audit events |
+| GET | `/access-scopes` | any | List implemented & reserved future scope catalogs |
 
 ## Emergency
 | Method | Path | Auth | Notes |
@@ -40,7 +63,9 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 |---|---|---|---|
 | GET | `/doctors` | hospital, doctor | `?hospital_id=&specialty=` |
 | POST | `/doctor/assign` | hospital | Explicit physician assignment after hospital acceptance (preserves case status) |
-| GET | `/doctor/cases` | doctor | Cases at doctor's hospital/assigned OR unassigned active SOS cases for coordination |
+| GET | `/doctor/cases` | doctor | Cases at doctor's hospital/assigned OR explicit active `EmergencyCaseAccessGrant` |
+| POST/GET | `/emergency/{id}/clinician-access` | patient/caregiver/admin | Grant or inspect explicit pre-hospital clinician case access (`EmergencyCaseAccessGrant`) |
+| POST | `/emergency/{id}/clinician-access/{grant_id}/revoke` | grantor/owner/admin | Immediately revoke pre-hospital clinician case access |
 
 ## Hospital
 | Method | Path | Auth | Notes |

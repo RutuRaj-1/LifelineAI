@@ -5,6 +5,7 @@ import pytest
 from app.db import SessionLocal
 from app.models import (
     EmergencyCase,
+    EmergencyCaseAccessGrant,
     Hospital,
     HospitalCapability,
     HospitalDepartment,
@@ -172,6 +173,14 @@ def referral_fixture(client):
         lng=73.8567,
     )
     db.add(case)
+    db.flush()
+    db.add(EmergencyCaseAccessGrant(
+        emergency_case_id=case.id,
+        doctor_user_id=coordinator.id,
+        granted_by_user_id=user_patient.id,
+        purpose="CASE_COORDINATOR",
+        status="ACTIVE",
+    ))
     db.commit()
 
     token_alpha = create_token(staff_alpha)

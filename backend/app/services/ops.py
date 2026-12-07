@@ -44,12 +44,27 @@ def set_doctor(db: Session, case: EmergencyCase, doctor: Doctor, actor: str = "s
 
 
 def notify_case_users(db: Session, case: EmergencyCase, patient_msg: str, staff_msg: str, title: str) -> None:
-    """Dashboard notification for patient, linked family, hospital staff, assigned doctor (+ mock SMS/push)."""
+    """Dashboard notification for patient, authorized granted caregivers, hospital staff, assigned doctor."""
+    from ..models import PatientAccessGrant
     patient = db.get(Patient, case.patient_id)
-    pname = patient.user.full_name
-    targets: list[tuple[User, str]] = [(patient.user, patient_msg)]
-    targets += [(u, f"{pname}: {patient_msg}") for u in db.query(User).filter(
-        User.role == "family", User.linked_patient_id == case.patient_id)]
+    pname = patient.display_name
+    targets: list[tuple[User, str]] = []
+    if patient and patient.user:
+        targets.append((patient.user, patient_msg))
+    granted_caregiver_ids = (
+        db.query(PatientAccessGrant.grantee_user_id)
+        .filter(
+            PatientAccessGrant.patient_id == case.patient_id,
+            PatientAccessGrant.scope == "EMERGENCY_STATUS_READ",
+            PatientAccessGrant.status == "ACTIVE",
+        )
+        .distinct()
+        .all()
+    )
+    for (uid,) in granted_caregiver_ids:
+        u = db.get(User, uid)
+        if u and (not patient.user or u.id != patient.user.id):
+            targets.append((u, f"{pname}: {patient_msg}"))
     if case.hospital_id:
         targets += [(u, staff_msg) for u in db.query(User).filter(User.role == "hospital", User.hospital_id == case.hospital_id)]
     if case.doctor_id:
