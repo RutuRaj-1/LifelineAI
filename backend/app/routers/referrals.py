@@ -28,7 +28,10 @@ def _require_coordination_access(db: Session, user: User, case: EmergencyCase) -
     if user.role == "admin":
         return
     if user.role == "hospital":
-        if not user.hospital_id or case.hospital_id != user.hospital_id:
+        from ..services import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "REFERRAL_REVIEW")
+        if case.hospital_id != hosp.id:
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN,
                 "Access denied: Hospital staff can only coordinate outbound referrals for accepted cases at their hospital.",
@@ -174,9 +177,13 @@ def get_referral_detail(
     if not referral:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Referral request not found.")
 
-    # Hospital role isolation check
-    if user.role == "hospital" and user.hospital_id != referral.hospital_id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied to other hospital's referral.")
+    # Hospital role isolation check (live active membership + verified/active hospital)
+    if user.role == "hospital":
+        from ..services import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "REFERRAL_REVIEW")
+        if hosp.id != referral.hospital_id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied to other hospital's referral.")
     if user.role == "doctor" and not can_access_case(db, user, referral.emergency_case):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to view this referral.")
 

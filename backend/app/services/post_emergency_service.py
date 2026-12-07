@@ -94,17 +94,25 @@ def record_emergency_outcome(
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
 
-    # Authorization Check: Receiving hospital staff or treating doctor
+    # Authorization Check: Receiving hospital active staff or verified treating doctor
+    resolved_hospital_id = case.hospital_id
     if user.role == "hospital":
-        if not user.hospital_id or case.hospital_id != user.hospital_id:
+        from . import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "ENCOUNTER_OPERATIONAL_READ")
+        if case.hospital_id != hosp.id:
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN,
                 "Access denied: Only staff of the assigned receiving hospital can record outcomes.",
             )
+        resolved_hospital_id = hosp.id
     elif user.role == "doctor":
-        # Treating doctor check
-        if user.hospital_id and case.hospital_id and user.hospital_id != case.hospital_id:
+        from . import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "CLINICAL_OBSERVATION_WRITE")
+        if case.hospital_id and hosp.id != case.hospital_id:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Doctor not affiliated with receiving hospital.")
+        resolved_hospital_id = resolved_hospital_id or hosp.id
     elif user.role != "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Insufficient privileges to record emergency outcome.")
 
@@ -192,9 +200,20 @@ def amend_emergency_outcome(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
 
     # Authorization Check
-    if user.role == "hospital" and user.hospital_id != case.hospital_id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Unauthorized hospital.")
-    if user.role not in ("hospital", "doctor", "admin"):
+    resolved_hospital_id = case.hospital_id
+    if user.role == "hospital":
+        from . import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "ENCOUNTER_OPERATIONAL_READ")
+        if hosp.id != case.hospital_id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Unauthorized hospital.")
+        resolved_hospital_id = hosp.id
+    elif user.role == "doctor":
+        from . import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "CLINICAL_OBSERVATION_WRITE")
+        resolved_hospital_id = resolved_hospital_id or hosp.id
+    elif user.role != "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Cannot amend outcomes.")
 
     latest = (
@@ -280,9 +299,19 @@ def generate_discharge_summary_draft(
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
 
-    if user.role == "hospital" and user.hospital_id != case.hospital_id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Unauthorized hospital.")
-    if user.role not in ("hospital", "doctor", "admin"):
+    if user.role == "hospital":
+        from . import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "ENCOUNTER_OPERATIONAL_READ")
+        if hosp.id != case.hospital_id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Unauthorized hospital.")
+    elif user.role == "doctor":
+        from . import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "CLINICAL_OBSERVATION_WRITE")
+        if case.hospital_id and hosp.id != case.hospital_id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Unauthorized hospital.")
+    elif user.role != "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Insufficient privileges.")
 
     # Gather historical facts and incident data
@@ -544,7 +573,17 @@ def create_medication_reconciliation_entry(
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
 
-    if user.role not in ("hospital", "doctor", "admin"):
+    if user.role == "hospital":
+        from . import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "ENCOUNTER_OPERATIONAL_READ")
+        if hosp.id != case.hospital_id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Hospital mismatch.")
+    elif user.role == "doctor":
+        from . import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "CLINICAL_OBSERVATION_WRITE")
+    elif user.role != "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Insufficient privileges.")
 
     # Find latest approved or draft discharge summary if available
@@ -749,7 +788,17 @@ def create_follow_up_plan(
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
 
-    if user.role not in ("hospital", "doctor", "admin"):
+    if user.role == "hospital":
+        from . import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "ENCOUNTER_OPERATIONAL_READ")
+        if hosp.id != case.hospital_id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Hospital mismatch.")
+    elif user.role == "doctor":
+        from . import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "CLINICAL_OBSERVATION_WRITE")
+    elif user.role != "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Insufficient privileges.")
 
     summary = get_latest_discharge_summary(db, case.id)
@@ -805,8 +854,12 @@ def update_follow_up_plan(
             plan.patient_id,
             "CARE_CONTINUITY_READ",
         )
-    elif user.role == "hospital" and user.hospital_id != plan.hospital_id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Hospital mismatch.")
+    elif user.role == "hospital":
+        from . import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "ENCOUNTER_OPERATIONAL_READ")
+        if hosp.id != plan.hospital_id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Hospital mismatch.")
 
     now = utc_now()
     plan.status = data.status

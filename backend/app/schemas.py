@@ -55,7 +55,7 @@ class RegisterIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=72)
     full_name: str = Field(min_length=2, max_length=120)
-    role: Literal["patient", "family"] = "patient"
+    role: Literal["patient", "family", "applicant"] = "patient"
     phone: str | None = None
     dob: str | None = None
     gender: str | None = None
@@ -144,11 +144,19 @@ class HospitalOut(BaseModel):
 
 class HospitalProfileUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=160)
+    legal_name: str | None = Field(default=None, max_length=200)
+    registration_reference: str | None = Field(default=None, max_length=120)
     address: str | None = Field(default=None, max_length=255)
     city: str | None = Field(default=None, max_length=80)
+    state: str | None = Field(default=None, max_length=80)
+    postal_code: str | None = Field(default=None, max_length=24)
     phone: str | None = Field(default=None, max_length=30)
+    emergency_phone: str | None = Field(default=None, max_length=30)
     contact_email: EmailStr | None = None
+    website: str | None = Field(default=None, max_length=255)
     hospital_type: str | None = Field(default=None, max_length=50)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
 
 
 # Hospital Department Schemas
@@ -1237,3 +1245,156 @@ class AppointmentUpdateIn(BaseModel):
     notes: str | None = None
     status: AppointmentStatus | None = None
     reminder_minutes_before: int | None = Field(default=None, ge=0, le=10080)
+
+
+# ==============================================================================
+# Hospital Onboarding, Institutional Verification & Staff Access (Prompt 05)
+# ==============================================================================
+
+HospitalSubRole = Literal[
+    "HOSPITAL_ADMIN",
+    "RECEPTIONIST",
+    "RESOURCE_MANAGER",
+    "EMERGENCY_COORDINATOR",
+    "DOCTOR",
+]
+
+InstitutionalDocumentType = Literal[
+    "REGISTRATION_CERTIFICATE",
+    "CLINICAL_LICENSE",
+    "ACCREDITATION",
+    "DIRECTOR_AUTHORIZATION",
+    "FACILITY_PROOF",
+    "OTHER",
+]
+
+DoctorCredentialStatusType = Literal[
+    "PENDING_REVIEW",
+    "UNDER_REVIEW",
+    "VERIFIED",
+    "REJECTED",
+    "SUSPENDED",
+    "EXPIRED",
+]
+
+
+class HospitalApplicationCreateIn(BaseModel):
+    institution_name: str = Field(..., min_length=2, max_length=200)
+    legal_entity_name: str | None = Field(default=None, max_length=200)
+    hospital_type: HospitalType = "GENERAL"
+    registration_number: str = Field(..., min_length=2, max_length=120)
+    licensing_authority: str | None = Field(default=None, max_length=160)
+    official_email: EmailStr
+    official_phone: str = Field(..., min_length=5, max_length=40)
+    emergency_contact_phone: str | None = Field(default=None, max_length=40)
+    address_line: str = Field(..., min_length=3, max_length=255)
+    city: str = Field(..., min_length=2, max_length=80)
+    state: str = Field(..., min_length=2, max_length=80)
+    postal_code: str = Field(..., min_length=2, max_length=24)
+    country: str = Field(default="India", min_length=2, max_length=80)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+    website: str | None = Field(default=None, max_length=255)
+    applicant_full_name: str | None = Field(default=None, min_length=2, max_length=120)
+    applicant_designation: str = Field(..., min_length=2, max_length=120)
+    applicant_email: EmailStr | None = None
+    applicant_phone: str | None = Field(default=None, max_length=40)
+    applicant_password: str | None = Field(default=None, min_length=8, max_length=72)
+    initial_departments: list[str] | None = None
+    requested_capabilities: list[str] | None = None
+    application_notes: str | None = None
+
+
+class HospitalApplicationUpdateIn(BaseModel):
+    institution_name: str | None = Field(default=None, min_length=2, max_length=200)
+    legal_entity_name: str | None = Field(default=None, max_length=200)
+    hospital_type: HospitalType | None = None
+    registration_number: str | None = Field(default=None, min_length=2, max_length=120)
+    licensing_authority: str | None = Field(default=None, min_length=2, max_length=160)
+    official_email: EmailStr | None = None
+    official_phone: str | None = Field(default=None, min_length=5, max_length=40)
+    emergency_contact_phone: str | None = Field(default=None, max_length=40)
+    address_line: str | None = Field(default=None, min_length=3, max_length=255)
+    city: str | None = Field(default=None, min_length=2, max_length=80)
+    state: str | None = Field(default=None, min_length=2, max_length=80)
+    postal_code: str | None = Field(default=None, min_length=2, max_length=24)
+    country: str | None = Field(default=None, min_length=2, max_length=80)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+    website: str | None = Field(default=None, max_length=255)
+    applicant_designation: str | None = Field(default=None, min_length=2, max_length=120)
+    applicant_phone: str | None = Field(default=None, max_length=40)
+    initial_departments: list[str] | None = None
+    requested_capabilities: list[str] | None = None
+    application_notes: str | None = None
+
+
+class ApplicationClarificationResponseIn(BaseModel):
+    clarification_response: str = Field(..., min_length=3, max_length=2000)
+    application_notes: str | None = None
+
+
+class ApplicationWithdrawIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class AdminApplicationReviewIn(BaseModel):
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class AdminApplicationDecisionIn(BaseModel):
+    notes: str | None = Field(default=None, max_length=2000)
+    rejection_reason: str | None = Field(default=None, max_length=1000)
+    clarification_request_notes: str | None = Field(default=None, max_length=2000)
+
+
+class HospitalSuspensionIn(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=1000)
+
+
+class HospitalRestoreIn(BaseModel):
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class StaffInvitationCreateIn(BaseModel):
+    email: EmailStr
+    invited_full_name: str = Field(..., min_length=2, max_length=120)
+    staff_role: HospitalSubRole
+    department_id: int | None = None
+    specialty: str | None = Field(default=None, max_length=80)
+    qualification: str | None = Field(default=None, max_length=120)
+    expires_in_hours: int = Field(default=72, ge=1, le=720)
+
+
+class StaffInvitationAcceptIn(BaseModel):
+    token: str = Field(..., min_length=16, max_length=255)
+    full_name: str | None = Field(default=None, min_length=2, max_length=120)
+    password: str | None = Field(default=None, min_length=8, max_length=72)
+    phone: str | None = Field(default=None, max_length=40)
+    specialty: str | None = Field(default=None, max_length=80)
+    qualification: str | None = Field(default=None, max_length=120)
+
+
+class StaffMembershipRoleUpdateIn(BaseModel):
+    staff_role: HospitalSubRole
+    department_id: int | None = None
+
+
+class StaffMembershipStatusActionIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class DoctorCredentialSubmitIn(BaseModel):
+    medical_registration_number: str = Field(..., min_length=2, max_length=120)
+    issuing_council_or_authority: str = Field(..., min_length=2, max_length=160)
+    specialty: str = Field(..., min_length=2, max_length=80)
+    qualification: str = Field(..., min_length=2, max_length=120)
+    department_id: int | None = None
+    valid_from: str | None = Field(default=None, max_length=40)
+    valid_until: str | None = Field(default=None, max_length=40)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class DoctorCredentialReviewIn(BaseModel):
+    review_notes: str | None = Field(default=None, max_length=1000)
+

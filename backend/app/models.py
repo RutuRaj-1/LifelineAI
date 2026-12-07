@@ -62,12 +62,19 @@ class Hospital(Base):
     name: Mapped[str] = mapped_column(String(160))
     address: Mapped[str] = mapped_column(String(255))
     city: Mapped[str] = mapped_column(String(80))
-    lat: Mapped[float] = mapped_column(Float)
-    lng: Mapped[float] = mapped_column(Float)
+    lat: Mapped[float | None] = mapped_column(Float)
+    lng: Mapped[float | None] = mapped_column(Float)
     phone: Mapped[str | None] = mapped_column(String(30))
     capabilities: Mapped[list] = mapped_column(JSON, default=list)  # legacy JSON capabilities
     status: Mapped[str] = mapped_column(String(30), default="VERIFIED", index=True)  # DRAFT | SUBMITTED | UNDER_REVIEW | VERIFIED | REJECTED | SUSPENDED | INACTIVE
+    operational_status: Mapped[str] = mapped_column(String(30), default="ACTIVE")  # ACTIVE | SUSPENDED | INACTIVE
     hospital_type: Mapped[str] = mapped_column(String(50), default="GENERAL")  # GENERAL | TERTIARY_CARE | TRAUMA_CENTER | SPECIALTY
+    legal_name: Mapped[str | None] = mapped_column(String(200))
+    registration_reference: Mapped[str | None] = mapped_column(String(120))
+    state: Mapped[str | None] = mapped_column(String(80))
+    postal_code: Mapped[str | None] = mapped_column(String(20))
+    emergency_phone: Mapped[str | None] = mapped_column(String(30))
+    website: Mapped[str | None] = mapped_column(String(255))
     contact_email: Mapped[str | None] = mapped_column(String(120))
     verification_notes: Mapped[str | None] = mapped_column(Text)
     verified_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
@@ -135,10 +142,15 @@ class Doctor(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True)
     hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id"), index=True)
+    department_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_departments.id", ondelete="SET NULL"), index=True)
     specialty: Mapped[str] = mapped_column(String(80), index=True)
     qualification: Mapped[str | None] = mapped_column(String(120))
+    registration_reference: Mapped[str | None] = mapped_column(String(120))
+    registration_authority: Mapped[str | None] = mapped_column(String(160))
+    credential_status: Mapped[str] = mapped_column(String(30), default="PENDING_REVIEW", index=True)  # PENDING_REVIEW | UNDER_REVIEW | VERIFIED | REJECTED | SUSPENDED | EXPIRED
     is_available: Mapped[bool] = mapped_column(Boolean, default=True)
     user: Mapped[User] = relationship()
+    department: Mapped["HospitalDepartment | None"] = relationship()
 
 
 class SpecialistAvailability(Base):
@@ -1168,3 +1180,186 @@ class Appointment(Base):
     linked_report: Mapped["MedicalReport | None"] = relationship()
     hospital: Mapped["Hospital | None"] = relationship()
     created_by: Mapped["User"] = relationship(foreign_keys=[created_by_user_id])
+
+
+# ==============================================================================
+# Development Series 2.0 — Prompt 05: Institutional Onboarding, Verification,
+# Staff Access Control & Doctor Credential Review
+# ==============================================================================
+
+class HospitalOnboardingApplication(Base):
+    """Public/representative application to onboard and verify a healthcare institution."""
+    __tablename__ = "hospital_onboarding_applications"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    applicant_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    hospital_id: Mapped[int | None] = mapped_column(ForeignKey("hospitals.id", ondelete="SET NULL"), index=True)
+    legal_name: Mapped[str] = mapped_column(String(200))
+    public_name: Mapped[str] = mapped_column(String(160))
+    institution_type: Mapped[str] = mapped_column(String(50), default="GENERAL")  # GENERAL | TERTIARY_CARE | TRAUMA_CENTER | SPECIALTY
+    registration_reference: Mapped[str | None] = mapped_column(String(120), index=True)
+    address: Mapped[str] = mapped_column(String(255))
+    city: Mapped[str] = mapped_column(String(80))
+    state: Mapped[str | None] = mapped_column(String(80))
+    postal_code: Mapped[str | None] = mapped_column(String(20))
+    phone: Mapped[str] = mapped_column(String(30))
+    emergency_phone: Mapped[str | None] = mapped_column(String(30))
+    official_email: Mapped[str] = mapped_column(String(160), index=True)
+    website: Mapped[str | None] = mapped_column(String(255))
+    lat: Mapped[float | None] = mapped_column(Float)
+    lng: Mapped[float | None] = mapped_column(Float)
+    representative_name: Mapped[str] = mapped_column(String(120))
+    representative_designation: Mapped[str] = mapped_column(String(120))
+    representative_contact: Mapped[str] = mapped_column(String(60))
+    representative_relationship: Mapped[str] = mapped_column(String(80), default="AUTHORIZED_REPRESENTATIVE")
+    acknowledge_authority: Mapped[bool] = mapped_column(Boolean, default=False)
+    application_status: Mapped[str] = mapped_column(String(30), default="DRAFT", index=True)  # DRAFT | SUBMITTED | UNDER_REVIEW | CLARIFICATION_REQUIRED | APPROVED | REJECTED | WITHDRAWN
+    clarification_request_notes: Mapped[str | None] = mapped_column(Text)
+    clarification_response_notes: Mapped[str | None] = mapped_column(Text)
+    review_notes: Mapped[str | None] = mapped_column(Text)
+    rejection_reason: Mapped[str | None] = mapped_column(Text)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    applicant: Mapped["User"] = relationship(foreign_keys=[applicant_user_id])
+    hospital: Mapped["Hospital | None"] = relationship(foreign_keys=[hospital_id])
+    reviewed_by: Mapped["User | None"] = relationship(foreign_keys=[reviewed_by_user_id])
+    documents: Mapped[list["InstitutionalVerificationDocument"]] = relationship(
+        back_populates="application", cascade="all, delete-orphan"
+    )
+    events: Mapped[list["HospitalVerificationEvent"]] = relationship(
+        back_populates="application", cascade="all, delete-orphan"
+    )
+
+
+class InstitutionalVerificationDocument(Base):
+    """Verification documents uploaded strictly for institutional onboarding review.
+    Stored separately from patient medical reports."""
+    __tablename__ = "institutional_verification_documents"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    application_id: Mapped[int] = mapped_column(
+        ForeignKey("hospital_onboarding_applications.id", ondelete="CASCADE"), index=True
+    )
+    document_type: Mapped[str] = mapped_column(String(60))  # REGISTRATION_CERTIFICATE | AUTHORIZATION_LETTER | ACCREDITATION | OTHER
+    original_filename: Mapped[str] = mapped_column(String(255))
+    storage_reference: Mapped[str] = mapped_column(String(255))
+    uploaded_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    verification_status: Mapped[str] = mapped_column(String(30), default="UNVERIFIED")  # UNVERIFIED | VERIFIED | REJECTED
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_notes: Mapped[str | None] = mapped_column(Text)
+
+    application: Mapped["HospitalOnboardingApplication"] = relationship(back_populates="documents")
+    uploaded_by: Mapped["User"] = relationship(foreign_keys=[uploaded_by_user_id])
+
+
+class HospitalVerificationEvent(Base):
+    """Append-only verification lifecycle event history for hospitals and applications."""
+    __tablename__ = "hospital_verification_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    application_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hospital_onboarding_applications.id", ondelete="SET NULL"), index=True
+    )
+    hospital_id: Mapped[int | None] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    event_type: Mapped[str] = mapped_column(String(50), index=True)
+    previous_status: Mapped[str | None] = mapped_column(String(40))
+    new_status: Mapped[str] = mapped_column(String(40))
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+    application: Mapped["HospitalOnboardingApplication | None"] = relationship(back_populates="events")
+    hospital: Mapped["Hospital | None"] = relationship()
+    actor: Mapped["User | None"] = relationship(foreign_keys=[actor_user_id])
+
+
+class HospitalStaffMembership(Base):
+    """Authoritative live institution affiliation and sub-role for hospital staff and doctors."""
+    __tablename__ = "hospital_staff_memberships"
+    __table_args__ = (
+        Index(
+            "uq_hospital_active_staff_user",
+            "user_id",
+            unique=True,
+            sqlite_where=text("membership_status IN ('PENDING_ACTIVATION', 'ACTIVE', 'SUSPENDED')"),
+            postgresql_where=text("membership_status IN ('PENDING_ACTIVATION', 'ACTIVE', 'SUSPENDED')"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    staff_role: Mapped[str] = mapped_column(String(40), index=True)  # HOSPITAL_ADMIN | RECEPTIONIST | RESOURCE_MANAGER | EMERGENCY_COORDINATOR | DOCTOR
+    employee_reference: Mapped[str | None] = mapped_column(String(80))
+    department_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_departments.id", ondelete="SET NULL"), index=True)
+    membership_status: Mapped[str] = mapped_column(String(30), default="ACTIVE", index=True)  # INVITED | PENDING_ACTIVATION | ACTIVE | SUSPENDED | REVOKED
+    invited_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status_reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    hospital: Mapped["Hospital"] = relationship()
+    user: Mapped["User"] = relationship(foreign_keys=[user_id])
+    department: Mapped["HospitalDepartment | None"] = relationship()
+
+
+class HospitalStaffInvitation(Base):
+    """Expiring single-use hashed invitation to join an institution in a specific sub-role."""
+    __tablename__ = "hospital_staff_invitations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    intended_email: Mapped[str] = mapped_column(String(255), index=True)
+    intended_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    staff_role: Mapped[str] = mapped_column(String(40))  # HOSPITAL_ADMIN | RECEPTIONIST | RESOURCE_MANAGER | EMERGENCY_COORDINATOR | DOCTOR
+    department_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_departments.id", ondelete="SET NULL"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    invited_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)  # PENDING | ACCEPTED | EXPIRED | REVOKED
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    accepted_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    hospital: Mapped["Hospital"] = relationship()
+    department: Mapped["HospitalDepartment | None"] = relationship()
+    invited_by: Mapped["User"] = relationship(foreign_keys=[invited_by_user_id])
+
+
+class DoctorCredential(Base):
+    """Clinical credential submission & platform review state linked to canonical Doctor identity."""
+    __tablename__ = "doctor_credentials"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    doctor_id: Mapped[int] = mapped_column(ForeignKey("doctors.id", ondelete="CASCADE"), index=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    registration_reference: Mapped[str] = mapped_column(String(120))
+    registration_authority: Mapped[str] = mapped_column(String(160))
+    documented_qualification: Mapped[str] = mapped_column(String(160))
+    documented_specialty: Mapped[str] = mapped_column(String(100))
+    credential_status: Mapped[str] = mapped_column(String(30), default="PENDING_REVIEW", index=True)  # PENDING_REVIEW | UNDER_REVIEW | VERIFIED | REJECTED | SUSPENDED | EXPIRED
+    evidence_reference: Mapped[str | None] = mapped_column(String(255))
+    evidence_filename: Mapped[str | None] = mapped_column(String(255))
+    submitted_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_notes: Mapped[str | None] = mapped_column(Text)
+    rejection_reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    doctor: Mapped["Doctor"] = relationship()
+    hospital: Mapped["Hospital"] = relationship()
+    submitted_by: Mapped["User"] = relationship(foreign_keys=[submitted_by_user_id])
+    reviewed_by: Mapped["User | None"] = relationship(foreign_keys=[reviewed_by_user_id])

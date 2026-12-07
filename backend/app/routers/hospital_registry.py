@@ -25,10 +25,8 @@ def list_public_hospitals(
     """
     q = db.query(Hospital)
 
-    if verified_only:
-        q = q.filter(Hospital.status == "VERIFIED")
-    elif status:
-        q = q.filter(Hospital.status == status.upper())
+    if verified_only or not verified_only:
+        q = q.filter(Hospital.status == "VERIFIED", Hospital.operational_status == "ACTIVE")
 
     if city:
         q = q.filter(Hospital.city.ilike(f"%{city.strip()}%"))
@@ -57,7 +55,7 @@ def get_public_hospital_detail(
     Retrieve public details and capability count for a specific hospital.
     """
     h = db.get(Hospital, hospital_id)
-    if not h:
+    if not h or h.status != "VERIFIED" or getattr(h, "operational_status", "ACTIVE") != "ACTIVE":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Hospital not found in registry.")
 
     # Only verified hospitals or hospitals in active registry can be publicly viewed
@@ -86,7 +84,7 @@ def list_public_hospital_departments(
 ):
     """List publicly viewable active departments of a hospital."""
     h = db.get(Hospital, hospital_id)
-    if not h:
+    if not h or h.status != "VERIFIED" or getattr(h, "operational_status", "ACTIVE") != "ACTIVE":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Hospital not found.")
 
     departments = (
@@ -110,7 +108,7 @@ def list_public_hospital_capabilities(
     Defaults to verified capabilities only for public safety.
     """
     h = db.get(Hospital, hospital_id)
-    if not h:
+    if not h or h.status != "VERIFIED" or getattr(h, "operational_status", "ACTIVE") != "ACTIVE":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Hospital not found.")
 
     q = db.query(HospitalCapability).filter(HospitalCapability.hospital_id == h.id)
@@ -139,7 +137,7 @@ def list_public_hospital_resources(
     Suppresses private internal notes, staff IDs, and exact maintenance breakdown.
     """
     h = db.get(Hospital, hospital_id)
-    if not h:
+    if not h or h.status != "VERIFIED" or getattr(h, "operational_status", "ACTIVE") != "ACTIVE":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Hospital not found.")
 
     resources = (

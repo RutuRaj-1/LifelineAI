@@ -30,7 +30,14 @@ from ..schemas import (
     LocationIn,
     SOSInitiateIn,
 )
-from ..security import can_access_case, can_access_patient, current_user, require_clinical_authority, require_roles
+from ..security import (
+    can_access_case,
+    can_access_patient,
+    current_user,
+    require_clinical_authority,
+    require_hospital_permission,
+    require_roles,
+)
 from ..services import access_service, emergency_service, handover_service, ops
 from ..services.serialize import (
     case_dict,
@@ -355,7 +362,7 @@ def reject_handover(
 def record_arrival(
     case_id: int,
     body: EmergencyArrivalIn | None = None,
-    user: User = Depends(require_roles("hospital")),
+    user: User = Depends(require_hospital_permission("ARRIVAL_CONFIRM")),
     db: Session = Depends(get_db),
 ):
     """
@@ -371,7 +378,7 @@ def record_arrival(
 def acknowledge_handover_endpoint(
     case_id: int,
     body: HandoverAcknowledgeIn,
-    user: User = Depends(require_roles("hospital")),
+    user: User = Depends(require_hospital_permission("ARRIVAL_CONFIRM")),
     db: Session = Depends(get_db),
 ):
     """Receiving hospital explicitly acknowledges handover receipt."""

@@ -16,7 +16,10 @@ import {
   DischargeSummary,
   MedicationReconciliationItem,
   FollowUpPlanItem,
+  doctorCredentialApi,
+  DoctorCredentialItem,
 } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { useEmergencyEvents } from "../lib/ws";
 import { TYPE_LABEL, priorityLabel, timeAgo } from "../lib/format";
 import StatusStepper from "../components/StatusStepper";
@@ -33,11 +36,47 @@ import {
 type DetailTab = "intake" | "handover" | "referrals" | "summary" | "continuity";
 
 export default function DoctorDashboard() {
+  const { me, refreshMe } = useAuth();
   const [cases, setCases] = useState<CaseDetail[]>([]);
   const [selected, setSelected] = useState<CaseDetail | null>(null);
   const [activeTab, setActiveTab] = useState<DetailTab>("intake");
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Doctor Credential Verification State (Prompt 05)
+  const [credStatus, setCredStatus] = useState<string>(me?.doctor_credential_status || "PENDING_REVIEW");
+  const [credList, setCredList] = useState<DoctorCredentialItem[]>([]);
+  const [showCredPanel, setShowCredPanel] = useState(false);
+  const [credForm, setCredForm] = useState({
+    medical_registration_number: "",
+    issuing_council_or_authority: "",
+    specialty: "Emergency Medicine",
+    qualification: "MD",
+    notes: "",
+  });
+  const [credFile, setCredFile] = useState<File | null>(null);
+  const [submittingCred, setSubmittingCred] = useState(false);
+  const [credNotice, setCredNotice] = useState<string | null>(null);
+
+  const loadCredentials = useCallback(() => {
+    doctorCredentialApi.getMine()
+      .then((res) => {
+        setCredStatus(res.doctor.credential_status || "PENDING_REVIEW");
+        setCredList(res.credentials || []);
+        if (res.doctor.specialty) {
+          setCredForm((f) => ({
+            ...f,
+            specialty: res.doctor.specialty || f.specialty,
+            qualification: res.doctor.qualification || f.qualification,
+          }));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    loadCredentials();
+  }, [loadCredentials]);
 
   // Incident reports state
   const [incidents, setIncidents] = useState<IncidentReportItem[]>([]);
@@ -415,19 +454,118 @@ export default function DoctorDashboard() {
             Attending Physician & Emergency Coordination Console
           </h1>
           <p className="text-xs text-navy-900/60">
-            Pre-Emergency Intelligence · Evidence-Grounded Handover · Multi-Hospital Referral Coordination
+            Pre-Emergency Intelligence · Evidence-Grounded Handover · Clinical Credential: <strong>{credStatus}</strong>
           </p>
         </div>
-        {selected && (
+        <div className="flex items-center gap-2">
           <button
-            onClick={handleGenerateHandover}
-            disabled={generatingHandover}
-            className="btn-primary text-xs font-semibold px-3.5 py-2 shadow-sm"
+            type="button"
+            onClick={() => setShowCredPanel((v) => !v)}
+            className="btn-secondary text-xs"
           >
-            {generatingHandover ? "Synthesizing…" : "📋 Generate Clinical Handover"}
+            🪪 Clinical Credentials ({credStatus})
           </button>
-        )}
+          {selected && credStatus === "VERIFIED" && (
+            <button
+              onClick={handleGenerateHandover}
+              disabled={generatingHandover}
+              className="btn-primary text-xs font-semibold px-3.5 py-2 shadow-sm"
+            >
+              {generatingHandover ? "Synthesizing…" : "📋 Generate Clinical Handover"}
+            </button>
+          )}
+        </div>
       </div>
+
+      {me?.membership_status && me.membership_status !== "ACTIVE" && (
+        <div className="mb-4 rounded-lg border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900">
+          ⚠️ Your institutional staff membership is <strong>{me.membership_status}</strong>. Clinical case operations are disabled.
+        </div>
+      )}
+
+      {(credStatus !== "VERIFIED" || showCredPanel) && (
+        <div className="mb-6 card p-5 space-y-4 border-amber-300/70 bg-amber-50/30">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-semibold text-navy-900">
+                Physician Clinical Credential Verification Gate
+              </h2>
+              <p className="text-xs text-navy-900/70">
+                Current Status: <strong>{credStatus}</strong>.{" "}
+                {credStatus !== "VERIFIED"
+                  ? "Clinical sign-offs (handover approval, discharge verification, clinical fact approval) remain disabled until Platform Administration verifies your medical credentials."
+                  : "Verified clinical authority active."}
+              </p>
+            </div>
+          </div>
+          {credNotice && <p className="text-xs font-medium text-emerald-800">✓ {credNotice}</p>}
+          {credStatus !== "VERIFIED" && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSubmittingCred(true);
+                setCredNotice(null);
+                try {
+                  const fd = new FormData();
+                  fd.append("medical_registration_number", credForm.medical_registration_number);
+                  fd.append("issuing_council_or_authority", credForm.issuing_council_or_authority);
+                  fd.append("specialty", credForm.specialty);
+                  fd.append("qualification", credForm.qualification);
+                  if (credForm.notes) fd.append("notes", credForm.notes);
+                  if (credFile) fd.append("file", credFile);
+                  await doctorCredentialApi.submit(fd);
+                  setCredNotice("Credentials submitted for verification review.");
+                  setCredFile(null);
+                  loadCredentials();
+                  await refreshMe();
+                } catch (err) {
+                  setErrorMessage(err instanceof ApiError ? err.message : "Failed to submit credentials");
+                } finally {
+                  setSubmittingCred(false);
+                }
+              }}
+              className="grid gap-3 sm:grid-cols-2"
+            >
+              <div>
+                <label className="label">Medical Registration Number *</label>
+                <input className="input text-xs" required value={credForm.medical_registration_number} onChange={(e) => setCredForm((f) => ({ ...f, medical_registration_number: e.target.value }))} />
+              </div>
+              <div>
+                <label className="label">Issuing Council / Authority *</label>
+                <input className="input text-xs" required placeholder="e.g. National Medical Commission" value={credForm.issuing_council_or_authority} onChange={(e) => setCredForm((f) => ({ ...f, issuing_council_or_authority: e.target.value }))} />
+              </div>
+              <div>
+                <label className="label">Specialty *</label>
+                <input className="input text-xs" required value={credForm.specialty} onChange={(e) => setCredForm((f) => ({ ...f, specialty: e.target.value }))} />
+              </div>
+              <div>
+                <label className="label">Qualification *</label>
+                <input className="input text-xs" required value={credForm.qualification} onChange={(e) => setCredForm((f) => ({ ...f, qualification: e.target.value }))} />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="label">Supporting Registration Document (PDF/Image)</label>
+                <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt" className="input text-xs" onChange={(e) => setCredFile(e.target.files?.[0] || null)} />
+              </div>
+              <div className="sm:col-span-2">
+                <button type="submit" disabled={submittingCred} className="btn-primary text-xs">
+                  {submittingCred ? "Submitting…" : "Submit Credentials for Verification"}
+                </button>
+              </div>
+            </form>
+          )}
+          {credList.length > 0 && (
+            <div className="space-y-1 text-xs text-navy-900/75 border-t border-navy-900/10 pt-2">
+              <p className="font-semibold">Recent Submissions:</p>
+              {credList.map((c) => (
+                <p key={c.id}>
+                  Reg #{c.medical_registration_number} ({c.issuing_council_or_authority}) — <strong>{c.status}</strong>
+                  {c.review_notes ? ` · ${c.review_notes}` : ""}
+                </p>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {errorMessage && (
         <div className="mb-4">

@@ -8,6 +8,7 @@ from app.models import (
     HospitalCapability,
     HospitalDepartment,
     HospitalResource,
+    HospitalStaffMembership,
     User,
 )
 from app.security import create_token, hash_password
@@ -81,6 +82,11 @@ def registry_fixture(client):
         role="patient",
     )
     db.add_all([u1, u2, admin, patient])
+    db.flush()
+    db.add_all([
+        HospitalStaffMembership(hospital_id=h1.id, user_id=u1.id, staff_role="HOSPITAL_ADMIN", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=h2.id, user_id=u2.id, staff_role="HOSPITAL_ADMIN", membership_status="ACTIVE"),
+    ])
     db.commit()
 
     t_h1 = create_token(u1)

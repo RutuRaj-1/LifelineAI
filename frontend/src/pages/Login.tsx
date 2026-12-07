@@ -47,6 +47,20 @@ export default function Login() {
         <p className="text-center text-sm text-navy-900/60">
           New patient or family member? <Link to="/register" className="text-teal-600 hover:underline">Create an account</Link>
         </p>
+        <div className="border-t border-navy-900/10 pt-3 text-center text-xs text-navy-900/60 space-y-1">
+          <p>
+            Representing a hospital?{" "}
+            <Link to="/hospital/apply" className="text-teal-700 font-medium hover:underline">
+              Submit Institutional Onboarding
+            </Link>
+          </p>
+          <p>
+            Invited to join a hospital team?{" "}
+            <Link to="/hospital/accept-invite" className="text-teal-700 font-medium hover:underline">
+              Accept Staff Invitation
+            </Link>
+          </p>
+        </div>
       </form>
     </div>
   );

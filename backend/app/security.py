@@ -54,6 +54,18 @@ def current_user(cred: HTTPAuthorizationCredentials | None = Depends(bearer), db
     return user
 
 
+def optional_current_user(
+    cred: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+) -> User | None:
+    if not cred:
+        return None
+    user = db.get(User, decode_token(cred.credentials))
+    if not user:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User no longer exists")
+    return user
+
+
 def require_roles(*roles: str):
     def dep(user: User = Depends(current_user)) -> User:
         if user.role not in roles:
@@ -63,15 +75,24 @@ def require_roles(*roles: str):
 
 
 def require_clinical_authority(user: User = Depends(current_user), db: Session = Depends(get_db)) -> User:
-    """Enforces clinical authority: user must be a registered, licensed physician/doctor.
-    Administrative accounts (admin) cannot perform clinical approvals, medical verifications,
-    or clinical discharge summary sign-offs without clinical licensing."""
-    if user.role != "doctor":
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            "Clinical authority required: Only qualified treating physicians can perform clinical approvals and medication verifications.",
-        )
+    """Enforces physician-only clinical authority with active staff membership & VERIFIED doctor credentials."""
+    from .services import institution_access_service
+
+    institution_access_service.require_doctor_clinical_authority(db, user)
     return user
+
+
+def require_hospital_permission(permission: str, *, allow_suspended_hospital: bool = False):
+    """Dependency requiring active HospitalStaffMembership holding `permission`."""
+    from .services import institution_access_service
+
+    def dep(user: User = Depends(current_user), db: Session = Depends(get_db)) -> User:
+        institution_access_service.require_hospital_permission(
+            db, user, permission, allow_suspended_hospital=allow_suspended_hospital
+        )
+        return user
+
+    return dep
 
 
 def doctor_of(db: Session, user: User) -> Doctor | None:

@@ -20,10 +20,10 @@ async def ws_endpoint(ws: WebSocket, token: str = Query(...)):
         if not user:
             await ws.close(code=4401)
             return
-        hospital_id = user.hospital_id
-        if user.role == "doctor":
-            d = db.query(Doctor).filter(Doctor.user_id == user.id).first()
-            hospital_id = d.hospital_id if d else None
+        from .services import institution_access_service
+
+        membership = institution_access_service.get_active_staff_membership(db, user)
+        hospital_id = membership.hospital_id if membership else None
         scope = {"user_id": user.id, "role": user.role, "hospital_id": hospital_id}
     await hub.connect(ws, scope)
     try:

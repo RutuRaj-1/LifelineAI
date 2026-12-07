@@ -16,6 +16,7 @@ from app.models import (
     EmergencyCase,
     Hospital,
     HospitalDepartment,
+    HospitalStaffMembership,
     MedicalReport,
     HospitalResource,
     Patient,
@@ -83,10 +84,16 @@ def pilot_e2e_fixture():
     db.add_all([u_hosp_a, u_hosp_b, u_doc])
     db.flush()
 
-    doc = Doctor(user_id=u_doc.id, hospital_id=h_alpha.id, specialty="Cardiology", is_available=True)
+    doc = Doctor(user_id=u_doc.id, hospital_id=h_alpha.id, specialty="Cardiology", credential_status="VERIFIED", is_available=True)
     dept_a = HospitalDepartment(hospital_id=h_alpha.id, department_name="Cardiology CCU", department_code="CCU", operational_status="ACTIVE")
     dept_b = HospitalDepartment(hospital_id=h_beta.id, department_name="Emergency Medicine", department_code="EMED", operational_status="ACTIVE")
     db.add_all([doc, dept_a, dept_b])
+    db.flush()
+    db.add_all([
+        HospitalStaffMembership(hospital_id=h_alpha.id, user_id=u_hosp_a.id, staff_role="EMERGENCY_COORDINATOR", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=h_beta.id, user_id=u_hosp_b.id, staff_role="EMERGENCY_COORDINATOR", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=h_alpha.id, user_id=u_doc.id, staff_role="DOCTOR", membership_status="ACTIVE"),
+    ])
     db.flush()
 
     # Resources

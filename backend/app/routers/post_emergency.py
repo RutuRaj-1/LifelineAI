@@ -225,9 +225,19 @@ async def upload_discharge_document(
     if not case:
         raise HTTPException(404, "Emergency case not found.")
 
-    if user.role == "hospital" and user.hospital_id != case.hospital_id:
-        raise HTTPException(403, "Access denied: Hospital mismatch.")
-    if user.role not in ("hospital", "doctor", "admin"):
+    if user.role == "hospital":
+        from ..services import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "ENCOUNTER_OPERATIONAL_READ")
+        if hosp.id != case.hospital_id:
+            raise HTTPException(403, "Access denied: Hospital mismatch.")
+    elif user.role == "doctor":
+        from ..services import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "CLINICAL_OBSERVATION_WRITE")
+        if case.hospital_id and hosp.id != case.hospital_id:
+            raise HTTPException(403, "Access denied: Hospital mismatch.")
+    elif user.role != "admin":
         raise HTTPException(403, "Access denied: Cannot upload clinical discharge records.")
 
     ext = os.path.splitext(file.filename or "")[1].lower()

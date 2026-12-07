@@ -59,7 +59,7 @@ def get_eligible_hospitals(
     # Fetch all active/verified hospitals
     hospitals = (
         db.query(Hospital)
-        .filter(Hospital.status.in_(["VERIFIED", "ACTIVE"]))
+        .filter(Hospital.status.in_(["VERIFIED", "ACTIVE"]), Hospital.operational_status == "ACTIVE")
         .order_by(Hospital.name.asc())
         .all()
     )
@@ -260,10 +260,10 @@ def broadcast_referrals(
     target_hospital_ids = list(dict.fromkeys(hospital_ids))
 
     for hosp_id in target_hospital_ids:
-        # Check Hospital existence
+        # Check Hospital existence & active verified status
         hosp = db.get(Hospital, hosp_id)
-        if not hosp:
-            logger.warning(f"Skipping non-existent hospital id {hosp_id}")
+        if not hosp or hosp.status not in ("VERIFIED", "ACTIVE") or getattr(hosp, "operational_status", "ACTIVE") != "ACTIVE":
+            logger.warning(f"Skipping non-verified or suspended hospital id {hosp_id}")
             continue
 
         hosp_idemp_key = f"{idempotency_key}-{hosp_id}" if idempotency_key else None
@@ -383,18 +383,20 @@ def accept_referral(
     if not referral:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Referral request not found.")
 
-    # 1. Authorization: Receiving hospital staff isolation
-    if responding_user.role != "hospital" or responding_user.hospital_id != referral.hospital_id:
+    # 1. Authorization: Receiving hospital active staff with REFERRAL_RESPOND permission
+    from . import institution_access_service
+
+    _, hosp = institution_access_service.require_hospital_permission(db, responding_user, "REFERRAL_RESPOND")
+    if hosp.id != referral.hospital_id:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "Access denied: Only staff of the addressed receiving hospital can accept referrals.",
         )
 
-    hosp = db.get(Hospital, referral.hospital_id)
-    if not hosp or hosp.status not in ("VERIFIED", "ACTIVE"):
+    if hosp.status not in ("VERIFIED", "ACTIVE") or getattr(hosp, "operational_status", "ACTIVE") != "ACTIVE":
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            f"Cannot accept referral: hospital status is {hosp.status if hosp else 'UNKNOWN'}.",
+            f"Cannot accept referral: hospital status is {hosp.status}/{getattr(hosp, 'operational_status', 'ACTIVE')}.",
         )
 
     case = referral.emergency_case
@@ -554,7 +556,10 @@ def decline_referral(
     if not referral:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Referral request not found.")
 
-    if responding_user.hospital_id != referral.hospital_id:
+    from . import institution_access_service
+
+    _, hosp = institution_access_service.require_hospital_permission(db, responding_user, "REFERRAL_RESPOND")
+    if hosp.id != referral.hospital_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: Cannot decline another hospital's referral.")
 
     if referral.status in ("ACCEPTED", "DECLINED", "CANCELLED", "EXPIRED"):
@@ -606,7 +611,10 @@ def request_clarification(
     if not referral:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Referral request not found.")
 
-    if responding_user.hospital_id != referral.hospital_id:
+    from . import institution_access_service
+
+    _, hosp = institution_access_service.require_hospital_permission(db, responding_user, "REFERRAL_RESPOND")
+    if hosp.id != referral.hospital_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied.")
 
     if referral.status in ("ACCEPTED", "DECLINED", "CANCELLED", "EXPIRED"):

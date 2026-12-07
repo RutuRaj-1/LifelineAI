@@ -538,12 +538,31 @@ def assign_doctor(
         )
 
     if acting_user.role == "hospital":
-        if not acting_user.hospital_id or case.hospital_id != acting_user.hospital_id or doc.hospital_id != acting_user.hospital_id:
+        from . import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(
+            db, acting_user, "DOCTOR_ASSIGNMENT_COORDINATE"
+        )
+        if case.hospital_id != hosp.id or doc.hospital_id != hosp.id:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Case or doctor does not belong to your hospital.")
     elif acting_user.role != "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to assign doctors.")
     elif doc.hospital_id != case.hospital_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Doctor does not belong to the accepting hospital.")
+
+    from . import institution_access_service
+
+    if getattr(doc, "credential_status", "PENDING_REVIEW") != "VERIFIED":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Doctor cannot be assigned: clinical credential status is '{getattr(doc, 'credential_status', 'UNKNOWN')}' (must be VERIFIED).",
+        )
+    doc_mem = institution_access_service.get_active_staff_membership(db, doc.user) if doc.user else None
+    if not doc_mem or doc_mem.hospital_id != doc.hospital_id or doc_mem.staff_role != "DOCTOR":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Doctor does not hold an ACTIVE DOCTOR staff membership at the hospital.",
+        )
 
     if not doc.is_available and case.doctor_id != doc.id:
         raise HTTPException(status.HTTP_409_CONFLICT, "Doctor is not available.")
@@ -658,7 +677,10 @@ def record_patient_arrival(
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
 
-    if not hospital_user.hospital_id or case.hospital_id != hospital_user.hospital_id:
+    from . import institution_access_service
+
+    _, hosp = institution_access_service.require_hospital_permission(db, hospital_user, "ARRIVAL_CONFIRM")
+    if case.hospital_id != hosp.id:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "Access denied: Only staff of the accepted receiving hospital can confirm patient arrival.",
@@ -679,7 +701,7 @@ def record_patient_arrival(
         db.query(ReferralRequest)
         .filter(
             ReferralRequest.emergency_case_id == case.id,
-            ReferralRequest.hospital_id == hospital_user.hospital_id,
+            ReferralRequest.hospital_id == hosp.id,
             ReferralRequest.status == "ACCEPTED",
         )
         .first()
@@ -713,7 +735,7 @@ def record_patient_arrival(
     log = ActivityLog(
         case_id=case.id,
         event="PATIENT_ARRIVED",
-        detail=f"Patient physically arrived at {hospital_user.hospital_id}. Resource reservation consumed. {remarks or ''}".strip(),
+        detail=f"Patient physically arrived at {hosp.id}. Resource reservation consumed. {remarks or ''}".strip(),
         actor=hospital_user.full_name or hospital_user.email,
         created_at=now,
     )
@@ -751,7 +773,10 @@ def acknowledge_handover(
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
 
-    if not hospital_user.hospital_id or case.hospital_id != hospital_user.hospital_id:
+    from . import institution_access_service
+
+    _, hosp = institution_access_service.require_hospital_permission(db, hospital_user, "ARRIVAL_CONFIRM")
+    if case.hospital_id != hosp.id:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "Access denied: Only staff of the accepted receiving hospital can acknowledge handovers.",
@@ -770,7 +795,7 @@ def acknowledge_handover(
     now = utc_now()
     ack = HandoverAcknowledgement(
         emergency_case_id=case.id,
-        hospital_id=hospital_user.hospital_id,
+        hospital_id=hosp.id,
         handover_id=handover.id,
         acknowledged_by_user_id=hospital_user.id,
         acknowledged_at=now,

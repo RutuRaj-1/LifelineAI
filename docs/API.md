@@ -6,7 +6,7 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 ## Authentication
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| POST | `/auth/register` | — | `role`: `patient` or `family` (legacy `family_code` registration rejected with 400) |
+| POST | `/auth/register` | — | `role`: `patient`, `family`, or `applicant` (legacy `family_code` rejected 400; `admin`/`hospital`/`doctor` rejected 422) |
 | POST | `/auth/login` | — | Returns `{ access_token, user }` |
 | GET | `/auth/me` | any | Current user + role-specific ids |
 
@@ -91,7 +91,22 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 | GET | `/hospital/resources` | hospital, doctor | Usable capacity (`staffed - occupied - maintenance - holds`), freshness, status |
 | POST | `/hospital/reserve` | hospital | `{ case_id, resource_type }` -> delegates to `resource_service` (requires accepted referral) |
 | GET | `/hospital/queue` | hospital | Active accepted cases, priority-sorted |
-| GET | `/hospital/cases/history` | hospital | Last 50 completed cases |
+| POST | `/hospital/cases/{id}/arrival`, `/handover/acknowledge` | `ARRIVAL_CONFIRM` | Confirm physical patient arrival or acknowledge clinical handover |
+
+## Institutional Onboarding, Verification & Staff Access
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| POST | `/institution-onboarding/applications` | optional / `applicant` | Start onboarding `DRAFT` (unauthenticated creates restricted `applicant` account) |
+| GET/PATCH | `/institution-onboarding/applications/{id}` | applicant owner / `admin` | View or update `DRAFT`/`CLARIFICATION_REQUIRED`/`REJECTED` application |
+| POST | `/institution-onboarding/applications/{id}/documents` | applicant owner | Upload isolated verification evidence (`REGISTRATION_CERTIFICATE`, `CLINICAL_LICENSE`, etc.) |
+| GET | `/institution-onboarding/documents/{id}/download` | applicant owner / `admin` | Authenticated private verification document download |
+| POST | `/institution-onboarding/applications/{id}/submit`, `/clarification-response`, `/withdraw` | applicant owner | Submit for verification, answer admin clarification, or withdraw |
+| GET/POST | `/hospital/staff`, `/invitations` | `HOSPITAL_ADMIN` | Directory & single-use expiring SHA-256 staff invitations |
+| POST | `/hospital/staff/invitations/accept` | invited user / new account | Redeem invitation token to activate `HospitalStaffMembership` |
+| PATCH/POST | `/hospital/staff/{id}/role`, `/suspend`, `/restore`, `/revoke` | `HOSPITAL_ADMIN` | Update sub-role, suspend/restore, or permanently revoke (guards last admin) |
+| GET/POST | `/doctor/credentials` | `doctor` | Inspect or submit medical registration & license evidence (`PENDING_REVIEW`) |
+| GET/POST | `/admin/onboarding-applications/*`, `/hospitals/{id}/suspend`, `/restore` | `admin` | Start review, request clarification, approve, reject, suspend, or restore hospitals |
+| GET/POST | `/admin/doctor-credentials/*`, `/verification-events` | `admin` | Verify/reject/suspend physician credentials & inspect immutable audit log |
 
 ## AI
 | Method | Path | Auth | Notes |

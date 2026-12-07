@@ -18,6 +18,7 @@ from app.models import (
     Hospital,
     HospitalDepartment,
     HospitalResource,
+    HospitalStaffMembership,
     Patient,
     PatientAccessGrant,
     ReferralRequest,
@@ -85,11 +86,18 @@ def p2_env(client):
     db.add_all([u_hosp_a, u_hosp_b, u_doc_a, u_doc_b])
     db.flush()
 
-    doc_a = Doctor(user_id=u_doc_a.id, hospital_id=h_a.id, specialty="Cardiology", is_available=True)
-    doc_b = Doctor(user_id=u_doc_b.id, hospital_id=h_b.id, specialty="Emergency Medicine", is_available=True)
+    doc_a = Doctor(user_id=u_doc_a.id, hospital_id=h_a.id, specialty="Cardiology", credential_status="VERIFIED", is_available=True)
+    doc_b = Doctor(user_id=u_doc_b.id, hospital_id=h_b.id, specialty="Emergency Medicine", credential_status="VERIFIED", is_available=True)
     dept_a = HospitalDepartment(hospital_id=h_a.id, department_name="ED", department_code="ED", operational_status="ACTIVE")
     dept_b = HospitalDepartment(hospital_id=h_b.id, department_name="ED", department_code="ED", operational_status="ACTIVE")
     db.add_all([doc_a, doc_b, dept_a, dept_b])
+    db.flush()
+    db.add_all([
+        HospitalStaffMembership(hospital_id=h_a.id, user_id=u_hosp_a.id, staff_role="EMERGENCY_COORDINATOR", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=h_b.id, user_id=u_hosp_b.id, staff_role="EMERGENCY_COORDINATOR", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=h_a.id, user_id=u_doc_a.id, staff_role="DOCTOR", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=h_b.id, user_id=u_doc_b.id, staff_role="DOCTOR", membership_status="ACTIVE"),
+    ])
     db.flush()
 
     res_a = HospitalResource(

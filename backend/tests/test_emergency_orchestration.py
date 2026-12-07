@@ -25,6 +25,7 @@ from app.models import (
     HospitalCapability,
     HospitalDepartment,
     HospitalResource,
+    HospitalStaffMembership,
     Patient,
     PatientAccessGrant,
     PatientClinicalFact,
@@ -108,8 +109,14 @@ def orch_fixture(client):
         ))
 
     # 4. Doctor Profile
-    doctor = Doctor(user_id=u_doc.id, hospital_id=h_alpha.id, specialty="Emergency Medicine", is_available=True)
+    doctor = Doctor(user_id=u_doc.id, hospital_id=h_alpha.id, specialty="Emergency Medicine", credential_status="VERIFIED", is_available=True)
     db.add(doctor)
+    db.flush()
+    db.add_all([
+        HospitalStaffMembership(hospital_id=h_alpha.id, user_id=u_hosp_alpha.id, staff_role="EMERGENCY_COORDINATOR", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=h_beta.id, user_id=u_hosp_beta.id, staff_role="EMERGENCY_COORDINATOR", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=h_alpha.id, user_id=u_doc.id, staff_role="DOCTOR", membership_status="ACTIVE"),
+    ])
     db.flush()
 
     # 5. Patient Clinical Facts & Provenance

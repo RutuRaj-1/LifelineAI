@@ -349,16 +349,30 @@ def can_access_clinical_patient(db: Session, user: User, patient_id: int) -> boo
         return False
 
     if user.role == "hospital":
-        if not user.hospital_id:
+        from . import institution_access_service
+
+        mem = institution_access_service.get_active_staff_membership(db, user)
+        if not mem or not mem.hospital:
             return False
-        return any(c.hospital_id == user.hospital_id for c in active_cases)
+        h = mem.hospital
+        if h.status not in ("VERIFIED", "ACTIVE") or getattr(h, "operational_status", "ACTIVE") != "ACTIVE":
+            return False
+        return any(c.hospital_id == mem.hospital_id for c in active_cases)
 
     if user.role == "doctor":
+        from . import institution_access_service
+
+        mem = institution_access_service.get_active_staff_membership(db, user)
+        if not mem or not mem.hospital or mem.staff_role != "DOCTOR":
+            return False
+        h = mem.hospital
+        if h.status not in ("VERIFIED", "ACTIVE") or getattr(h, "operational_status", "ACTIVE") != "ACTIVE":
+            return False
         d = doctor_of(db, user)
         for c in active_cases:
             if d and c.doctor_id == d.id:
                 return True
-            if d and c.hospital_id is not None and c.hospital_id == d.hospital_id:
+            if d and c.hospital_id is not None and c.hospital_id == mem.hospital_id:
                 return True
             if has_active_case_grant(db, user, c.id):
                 return True
@@ -431,13 +445,29 @@ def can_access_case(
         return patient_scope in get_granted_scopes(db, user.id, case.patient_id)
 
     if user.role == "hospital":
-        return bool(user.hospital_id and case.hospital_id == user.hospital_id)
+        from . import institution_access_service
+
+        mem = institution_access_service.get_active_staff_membership(db, user)
+        if not mem or not mem.hospital:
+            return False
+        h = mem.hospital
+        if h.status not in ("VERIFIED", "ACTIVE") or getattr(h, "operational_status", "ACTIVE") != "ACTIVE":
+            return False
+        return bool(case.hospital_id is not None and case.hospital_id == mem.hospital_id)
 
     if user.role == "doctor":
+        from . import institution_access_service
+
+        mem = institution_access_service.get_active_staff_membership(db, user)
+        if not mem or not mem.hospital or mem.staff_role != "DOCTOR":
+            return False
+        h = mem.hospital
+        if h.status not in ("VERIFIED", "ACTIVE") or getattr(h, "operational_status", "ACTIVE") != "ACTIVE":
+            return False
         d = doctor_of(db, user)
         if d and case.doctor_id == d.id:
             return True
-        if d and case.hospital_id is not None and case.hospital_id == d.hospital_id:
+        if d and case.hospital_id is not None and case.hospital_id == mem.hospital_id:
             return True
         if has_active_case_grant(db, user, case.id):
             return True

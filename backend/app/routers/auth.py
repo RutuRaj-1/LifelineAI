@@ -12,8 +12,13 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
 def user_dict(db: Session, u: User) -> dict:
+    from ..services import institution_access_service
+
     p = db.query(Patient).filter(Patient.user_id == u.id).first()
     d = db.query(Doctor).filter(Doctor.user_id == u.id).first() if u.role == "doctor" else None
+    membership = institution_access_service.get_any_staff_membership(db, u)
+    active_membership = membership if (membership and membership.membership_status == "ACTIVE") else None
+    perms = sorted(institution_access_service.get_user_hospital_permissions(db, u))
     return {
         "id": u.id,
         "email": u.email,
@@ -21,7 +26,15 @@ def user_dict(db: Session, u: User) -> dict:
         "role": u.role,
         "patient_id": p.id if p else None,
         "doctor_id": d.id if d else None,
-        "hospital_id": u.hospital_id or (d.hospital_id if d else None),
+        "hospital_id": (
+            active_membership.hospital_id
+            if active_membership
+            else (membership.hospital_id if membership else (u.hospital_id or (d.hospital_id if d else None)))
+        ),
+        "staff_role": membership.staff_role if membership else None,
+        "membership_status": membership.membership_status if membership else None,
+        "institutional_permissions": perms,
+        "doctor_credential_status": getattr(d, "credential_status", None) if d else None,
     }
 
 

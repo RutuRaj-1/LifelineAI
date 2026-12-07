@@ -31,13 +31,25 @@ class Hub:
         if not user_id or not role:
             return False
 
-        # Non-PHI structural household/delegation events use explicit recipient lists
+        # Non-PHI structural household/delegation/institutional events use explicit recipient lists
         if "recipient_user_ids" in info:
             return user_id in (info.get("recipient_user_ids") or [])
 
         with SessionLocal() as db:
+            from .services import institution_access_service
+
             user = db.get(User, user_id)
             if not user:
+                return False
+
+            if "user_ids" in info or "roles" in info:
+                if user.id in (info.get("user_ids") or []):
+                    return True
+                if user.role in (info.get("roles") or []):
+                    return True
+                if "hospital_ids" in info:
+                    membership = institution_access_service.get_active_staff_membership(db, user)
+                    return bool(membership and membership.hospital_id in (info.get("hospital_ids") or []))
                 return False
 
             # Case/patient events evaluate live authorization (no cached stale access)
@@ -50,17 +62,21 @@ class Hub:
                     return False
                 return access_service.has_patient_scope(db, user, patient_id, req_scope)
 
-            if role == "hospital":
-                return bool(info.get("hospital_id") is not None and scope.get("hospital_id") == info["hospital_id"])
-
-            if role == "doctor":
-                if info.get("hospital_id") is not None and scope.get("hospital_id") == info["hospital_id"]:
+            if role in ("hospital", "doctor"):
+                membership = institution_access_service.get_active_staff_membership(db, user)
+                if not membership or not membership.hospital:
+                    return False
+                hosp = membership.hospital
+                if hosp.status != "VERIFIED" or getattr(hosp, "operational_status", "ACTIVE") != "ACTIVE":
+                    return False
+                if info.get("hospital_id") is not None and membership.hospital_id == info["hospital_id"]:
                     return True
-                case_id = info.get("case_id")
-                if case_id:
-                    case = db.get(EmergencyCase, case_id)
-                    if case:
-                        return access_service.can_access_case(db, user, case)
+                if role == "doctor":
+                    case_id = info.get("case_id")
+                    if case_id:
+                        case = db.get(EmergencyCase, case_id)
+                        if case:
+                            return access_service.can_access_case(db, user, case)
                 return False
 
         return False
@@ -69,7 +85,7 @@ class Hub:
         safe_info = {
             k: v
             for k, v in info.items()
-            if k not in ("recipient_user_ids", "allowed_user_ids", "required_scope")
+            if k not in ("recipient_user_ids", "allowed_user_ids", "required_scope", "roles", "user_ids", "hospital_ids")
         }
         msg = json.dumps({"type": event, "ts": datetime.now(timezone.utc).isoformat(), **safe_info, "data": data})
         dead = []

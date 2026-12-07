@@ -17,7 +17,12 @@ import {
   postEmergencyApi,
   EmergencyOutcome,
   DischargeSummary,
+  hospitalStaffApi,
+  StaffMembershipItem,
+  StaffInvitationItem,
+  VerificationEventItem,
 } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { useEmergencyEvents } from "../lib/ws";
 import { TYPE_LABEL, priorityLabel, timeAgo } from "../lib/format";
 import StatusStepper from "../components/StatusStepper";
@@ -36,9 +41,13 @@ interface Resource {
   freshness_status?: string;
 }
 
-type TabKey = "queue" | "referrals" | "resources" | "profile" | "departments" | "capabilities";
+type TabKey = "queue" | "referrals" | "resources" | "profile" | "departments" | "capabilities" | "staff";
 
 export default function HospitalDashboard() {
+  const { me } = useAuth();
+  const perms = me?.institutional_permissions || [];
+  const hasPerm = (p: string) => perms.includes(p);
+
   const [activeTab, setActiveTab] = useState<TabKey>("queue");
 
   // Queue state
@@ -500,8 +509,82 @@ export default function HospitalDashboard() {
     return true;
   });
 
+  // Institutional Staff Management State (Prompt 05)
+  const [staffMembers, setStaffMembers] = useState<StaffMembershipItem[]>([]);
+  const [staffInvites, setStaffInvites] = useState<StaffInvitationItem[]>([]);
+  const [staffAudit, setStaffAudit] = useState<VerificationEventItem[]>([]);
+  const [issuedTokenHint, setIssuedTokenHint] = useState<string | null>(null);
+  const [inviteForm, setInviteForm] = useState({
+    invited_full_name: "",
+    email: "",
+    staff_role: "EMERGENCY_COORDINATOR",
+    specialty: "",
+    qualification: "",
+  });
+  const [invitingStaff, setInvitingStaff] = useState(false);
+
+  const loadStaffDirectory = useCallback(() => {
+    if (!perms.includes("HOSPITAL_STAFF_MANAGE")) return;
+    Promise.all([
+      hospitalStaffApi.listStaff(),
+      hospitalStaffApi.listInvitations(),
+      hospitalStaffApi.auditLog(),
+    ])
+      .then(([members, invs, evs]) => {
+        setStaffMembers(members);
+        setStaffInvites(invs);
+        setStaffAudit(evs);
+      })
+      .catch(() => {});
+  }, [perms]);
+
+  useEffect(() => {
+    loadStaffDirectory();
+  }, [loadStaffDirectory]);
+
+  useEffect(() => {
+    if (!perms.length) return;
+    if (activeTab === "queue" && !perms.includes("ENCOUNTER_OPERATIONAL_READ")) {
+      if (perms.includes("REFERRAL_REVIEW")) setActiveTab("referrals");
+      else if (perms.includes("RESOURCE_READ")) setActiveTab("resources");
+      else if (perms.includes("HOSPITAL_STAFF_MANAGE")) setActiveTab("staff");
+    }
+  }, [perms, activeTab]);
+
+  async function handleInviteStaff(e: React.FormEvent) {
+    e.preventDefault();
+    setInvitingStaff(true);
+    setIssuedTokenHint(null);
+    try {
+      const res = await hospitalStaffApi.createInvitation({
+        invited_full_name: inviteForm.invited_full_name,
+        email: inviteForm.email,
+        staff_role: inviteForm.staff_role,
+        specialty: inviteForm.staff_role === "DOCTOR" ? inviteForm.specialty || undefined : undefined,
+        qualification: inviteForm.staff_role === "DOCTOR" ? inviteForm.qualification || undefined : undefined,
+      });
+      setIssuedTokenHint(`Single-use token for ${res.invitation.email} (${res.invitation.staff_role}): ${res.invitation_token}`);
+      setInviteForm({ invited_full_name: "", email: "", staff_role: "EMERGENCY_COORDINATOR", specialty: "", qualification: "" });
+      loadStaffDirectory();
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "Failed to issue staff invitation");
+    } finally {
+      setInvitingStaff(false);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-6xl px-5 py-8">
+      {(me?.membership_status && me.membership_status !== "ACTIVE") && (
+        <div className="mb-4 rounded-lg border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900">
+          ⚠️ Institutional staff membership status is <strong>{me.membership_status}</strong>. Operational permissions are disabled.
+        </div>
+      )}
+      {(profile?.operational_status === "SUSPENDED" || profile?.status === "SUSPENDED") && (
+        <div className="mb-4 rounded-lg border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900">
+          ⚠️ Institution operational privileges are currently <strong>SUSPENDED</strong> by Platform Administration.
+        </div>
+      )}
       {/* Top Banner / Navigation */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-navy-900/10 pb-4">
         <div>
@@ -510,71 +593,96 @@ export default function HospitalDashboard() {
           </h1>
           <p className="text-xs text-navy-900/60">
             {profile ? `${profile.city} · Type: ${profile.hospital_type} · Registry: ${profile.status}` : "Emergency Readiness & Hospital Intelligence"}
+            {me?.staff_role ? ` · Your Role: ${me.staff_role}` : ""}
           </p>
         </div>
 
         {/* Tab Controls */}
         <div className="flex flex-wrap gap-2">
-          <button
-            onClick={() => setActiveTab("queue")}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              activeTab === "queue"
-                ? "bg-teal-700 text-white shadow-sm"
-                : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
-            }`}
-          >
-            🚨 Emergency Queue ({queue.length})
-          </button>
-          <button
-            onClick={() => setActiveTab("referrals")}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              activeTab === "referrals"
-                ? "bg-teal-700 text-white shadow-sm"
-                : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
-            }`}
-          >
-            📨 Referrals Inbox ({incomingReferrals.filter(r => r.status === "SENT" || r.status === "REVIEWING" || r.status === "CLARIFICATION_REQUIRED").length})
-          </button>
-          <button
-            onClick={() => setActiveTab("resources")}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              activeTab === "resources"
-                ? "bg-teal-700 text-white shadow-sm"
-                : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
-            }`}
-          >
-            🩺 Operational Resources ({operationalResources.length || resources.length})
-          </button>
-          <button
-            onClick={() => setActiveTab("profile")}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              activeTab === "profile"
-                ? "bg-teal-700 text-white shadow-sm"
-                : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
-            }`}
-          >
-            🏥 Hospital Profile
-          </button>
-          <button
-            onClick={() => setActiveTab("departments")}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              activeTab === "departments"
-                ? "bg-teal-700 text-white shadow-sm"
-                : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
-            }`}
-          >
-            🏢 Departments ({departments.length})
-          </button>
-          <button
-            onClick={() => setActiveTab("capabilities")}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              activeTab === "capabilities"
-                ? "bg-teal-700 text-white shadow-sm"
-                : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
-            }`}
-          >
-            ⚡ Capabilities ({capabilities.length})
-          </button>
+          {hasPerm("ENCOUNTER_OPERATIONAL_READ") && (
+            <button
+              onClick={() => setActiveTab("queue")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === "queue"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
+              }`}
+            >
+              🚨 Emergency Queue ({queue.length})
+            </button>
+          )}
+          {hasPerm("REFERRAL_REVIEW") && (
+            <button
+              onClick={() => setActiveTab("referrals")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === "referrals"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
+              }`}
+            >
+              📨 Referrals Inbox ({incomingReferrals.filter(r => r.status === "SENT" || r.status === "REVIEWING" || r.status === "CLARIFICATION_REQUIRED").length})
+            </button>
+          )}
+          {hasPerm("RESOURCE_READ") && (
+            <button
+              onClick={() => setActiveTab("resources")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === "resources"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
+              }`}
+            >
+              🩺 Operational Resources ({operationalResources.length || resources.length})
+            </button>
+          )}
+          {hasPerm("HOSPITAL_PROFILE_MANAGE") && (
+            <button
+              onClick={() => setActiveTab("profile")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === "profile"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
+              }`}
+            >
+              🏥 Hospital Profile
+            </button>
+          )}
+          {(hasPerm("HOSPITAL_DEPARTMENT_MANAGE") || hasPerm("RESOURCE_READ")) && (
+            <button
+              onClick={() => setActiveTab("departments")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === "departments"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
+              }`}
+            >
+              🏢 Departments ({departments.length})
+            </button>
+          )}
+          {(hasPerm("HOSPITAL_CAPABILITY_MANAGE") || hasPerm("RESOURCE_READ")) && (
+            <button
+              onClick={() => setActiveTab("capabilities")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === "capabilities"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
+              }`}
+            >
+              ⚡ Capabilities ({capabilities.length})
+            </button>
+          )}
+          {hasPerm("HOSPITAL_STAFF_MANAGE") && (
+            <button
+              onClick={() => { setActiveTab("staff"); loadStaffDirectory(); }}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === "staff"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
+              }`}
+            >
+              👥 Staff & Access ({staffMembers.filter((m) => m.membership_status === "ACTIVE").length})
+            </button>
+          )}
         </div>
       </div>
 
@@ -2330,6 +2438,174 @@ export default function HospitalDashboard() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* --- TAB 7: STAFF & ACCESS MANAGEMENT (Prompt 05) --- */}
+      {activeTab === "staff" && hasPerm("HOSPITAL_STAFF_MANAGE") && (
+        <div className="space-y-6">
+          {issuedTokenHint && (
+            <div className="rounded-lg border border-teal-300 bg-teal-50 p-4 text-xs text-teal-950 font-mono break-all">
+              <p className="font-sans font-semibold mb-1">✓ Staff Invitation Issued (Share Privately Once):</p>
+              {issuedTokenHint}
+            </div>
+          )}
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <form onSubmit={handleInviteStaff} className="card p-5 space-y-3">
+              <h2 className="font-display text-base font-semibold text-navy-900">Invite Hospital Staff Member</h2>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="label">Full Name *</label>
+                  <input className="input text-xs" required value={inviteForm.invited_full_name} onChange={(e) => setInviteForm((f) => ({ ...f, invited_full_name: e.target.value }))} />
+                </div>
+                <div>
+                  <label className="label">Email *</label>
+                  <input className="input text-xs" type="email" required value={inviteForm.email} onChange={(e) => setInviteForm((f) => ({ ...f, email: e.target.value }))} />
+                </div>
+              </div>
+              <div>
+                <label className="label">Institutional Sub-Role *</label>
+                <select className="input text-xs" value={inviteForm.staff_role} onChange={(e) => setInviteForm((f) => ({ ...f, staff_role: e.target.value }))}>
+                  <option value="HOSPITAL_ADMIN">HOSPITAL_ADMIN (Org, Depts, Staff)</option>
+                  <option value="EMERGENCY_COORDINATOR">EMERGENCY_COORDINATOR (Referrals & Dispatch)</option>
+                  <option value="RESOURCE_MANAGER">RESOURCE_MANAGER (Attestation & Holds)</option>
+                  <option value="RECEPTIONIST">RECEPTIONIST (Queue & Arrivals)</option>
+                  <option value="DOCTOR">DOCTOR (Requires Credential Verification)</option>
+                </select>
+              </div>
+              {inviteForm.staff_role === "DOCTOR" && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="label">Specialty</label>
+                    <input className="input text-xs" placeholder="e.g. Emergency Medicine" value={inviteForm.specialty} onChange={(e) => setInviteForm((f) => ({ ...f, specialty: e.target.value }))} />
+                  </div>
+                  <div>
+                    <label className="label">Qualification</label>
+                    <input className="input text-xs" placeholder="e.g. MD" value={inviteForm.qualification} onChange={(e) => setInviteForm((f) => ({ ...f, qualification: e.target.value }))} />
+                  </div>
+                </div>
+              )}
+              <button type="submit" disabled={invitingStaff} className="btn-primary text-xs">
+                {invitingStaff ? "Issuing Token…" : "Issue Single-Use Staff Invitation"}
+              </button>
+            </form>
+
+            <div className="card p-5 space-y-3">
+              <h2 className="font-display text-base font-semibold text-navy-900">Pending & Past Invitations</h2>
+              {staffInvites.length === 0 && <p className="text-xs text-navy-900/50">No invitations issued yet.</p>}
+              <div className="space-y-2 max-h-72 overflow-y-auto">
+                {staffInvites.map((inv) => (
+                  <div key={inv.id} className="rounded border border-navy-900/10 p-2.5 text-xs flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-navy-900">{inv.invited_full_name} ({inv.email})</p>
+                      <p className="text-navy-900/60">{inv.staff_role} · Status: {inv.status}</p>
+                    </div>
+                    {inv.status === "PENDING" && (
+                      <button
+                        type="button"
+                        onClick={async () => { await hospitalStaffApi.revokeInvitation(inv.id); loadStaffDirectory(); }}
+                        className="rounded bg-rose-100 px-2 py-1 text-[11px] font-semibold text-rose-800"
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="card p-5 space-y-3">
+            <h2 className="font-display text-base font-semibold text-navy-900">Active & Historical Staff Directory</h2>
+            <div className="space-y-2">
+              {staffMembers.map((m) => (
+                <div key={m.id} className="rounded border border-navy-900/10 p-3 text-xs flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-navy-900">{m.full_name} ({m.email})</p>
+                    <p className="text-navy-900/60">
+                      Role: <span className="font-semibold">{m.staff_role}</span> · Status: <span className="font-semibold">{m.membership_status}</span>
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {m.membership_status === "ACTIVE" && (
+                      <>
+                        <select
+                          className="input text-[11px] py-1"
+                          value={m.staff_role}
+                          onChange={async (e) => {
+                            try {
+                              await hospitalStaffApi.updateRole(m.id, e.target.value);
+                              loadStaffDirectory();
+                            } catch (err: unknown) {
+                              alert(err instanceof Error ? err.message : "Failed to update role");
+                            }
+                          }}
+                        >
+                          <option value="HOSPITAL_ADMIN">HOSPITAL_ADMIN</option>
+                          <option value="EMERGENCY_COORDINATOR">EMERGENCY_COORDINATOR</option>
+                          <option value="RESOURCE_MANAGER">RESOURCE_MANAGER</option>
+                          <option value="RECEPTIONIST">RECEPTIONIST</option>
+                          <option value="DOCTOR">DOCTOR</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await hospitalStaffApi.suspendMember(m.id, "Suspended by Hospital Admin");
+                              loadStaffDirectory();
+                            } catch (err: unknown) {
+                              alert(err instanceof Error ? err.message : "Cannot suspend member");
+                            }
+                          }}
+                          className="rounded bg-amber-100 px-2.5 py-1 text-[11px] font-semibold text-amber-900"
+                        >
+                          Suspend
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await hospitalStaffApi.revokeMember(m.id, "Revoked by Hospital Admin");
+                              loadStaffDirectory();
+                            } catch (err: unknown) {
+                              alert(err instanceof Error ? err.message : "Cannot revoke member");
+                            }
+                          }}
+                          className="rounded bg-rose-100 px-2.5 py-1 text-[11px] font-semibold text-rose-900"
+                        >
+                          Revoke
+                        </button>
+                      </>
+                    )}
+                    {m.membership_status === "SUSPENDED" && (
+                      <button
+                        type="button"
+                        onClick={async () => { await hospitalStaffApi.restoreMember(m.id); loadStaffDirectory(); }}
+                        className="btn-primary text-[11px] py-1"
+                      >
+                        Restore
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {staffAudit.length > 0 && (
+            <div className="card p-5 space-y-2">
+              <h3 className="font-display text-sm font-semibold text-navy-900">Institutional Access & Verification Audit</h3>
+              <div className="space-y-1.5 max-h-56 overflow-y-auto text-xs">
+                {staffAudit.map((ev) => (
+                  <div key={ev.id} className="flex justify-between border-b border-navy-900/5 pb-1">
+                    <span><strong>{ev.event_type}</strong> {ev.notes ? `— ${ev.notes}` : ""}</span>
+                    <span className="font-mono text-navy-900/50">{ev.previous_status || "—"} → {ev.new_status || "—"}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

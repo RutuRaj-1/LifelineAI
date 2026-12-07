@@ -23,6 +23,7 @@ from app.models import (
     FollowUpPlan,
     Hospital,
     HospitalDepartment,
+    HospitalStaffMembership,
     MedicalReport,
     MedicationReconciliation,
     Patient,
@@ -84,8 +85,14 @@ def post_em_fixture(client):
     db.flush()
 
     # Doctor
-    doc = Doctor(user_id=u_doc.id, hospital_id=h_alpha.id, specialty="Cardiology", is_available=True)
+    doc = Doctor(user_id=u_doc.id, hospital_id=h_alpha.id, specialty="Cardiology", credential_status="VERIFIED", is_available=True)
     db.add(doc)
+    db.flush()
+    db.add_all([
+        HospitalStaffMembership(hospital_id=h_alpha.id, user_id=u_hosp_alpha.id, staff_role="EMERGENCY_COORDINATOR", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=h_beta.id, user_id=u_hosp_beta.id, staff_role="EMERGENCY_COORDINATOR", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=h_alpha.id, user_id=u_doc.id, staff_role="DOCTOR", membership_status="ACTIVE"),
+    ])
     db.flush()
 
     # Patient

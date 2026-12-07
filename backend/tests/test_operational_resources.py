@@ -7,6 +7,7 @@ from app.models import (
     EmergencyCase,
     Hospital,
     HospitalResource,
+    HospitalStaffMembership,
     Patient,
     ReferralRequest,
     ResourceStatusHistory,
@@ -89,6 +90,11 @@ def resource_fixture(client):
         role="patient",
     )
     db.add_all([u1, u2, user_patient])
+    db.flush()
+    db.add_all([
+        HospitalStaffMembership(hospital_id=h1.id, user_id=u1.id, staff_role="RESOURCE_MANAGER", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=h2.id, user_id=u2.id, staff_role="RESOURCE_MANAGER", membership_status="ACTIVE"),
+    ])
     db.flush()
 
     pat = Patient(

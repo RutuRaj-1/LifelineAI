@@ -38,7 +38,7 @@ export const api = {
   getToken: token,
 };
 
-export type Role = "patient" | "doctor" | "hospital" | "family";
+export type Role = "patient" | "doctor" | "hospital" | "family" | "applicant" | "admin";
 export type EmergencyType = "stroke" | "cardiac" | "trauma" | "diabetic" | "accident" | "other";
 export type CaseStatus =
   | "CREATED"
@@ -59,7 +59,19 @@ export type CaseStatus =
   | "PATIENT_ARRIVED"
   | string;
 
-export interface Me { id: number; email: string; full_name: string; role: Role; patient_id: number | null; doctor_id: number | null; hospital_id: number | null; }
+export interface Me {
+  id: number;
+  email: string;
+  full_name: string;
+  role: Role;
+  patient_id: number | null;
+  doctor_id: number | null;
+  hospital_id: number | null;
+  staff_role?: string | null;
+  membership_status?: string | null;
+  institutional_permissions?: string[];
+  doctor_credential_status?: string | null;
+}
 
 export interface BriefItem { text: string; evidence: { report_id: number; title: string; date?: string; snippet: string; score?: number }[]; }
 export interface AiSummary {
@@ -185,9 +197,10 @@ export interface HospitalProfile {
   address: string;
   city: string;
   phone?: string | null;
-  lat: number;
-  lng: number;
+  lat?: number | null;
+  lng?: number | null;
   status: "DRAFT" | "SUBMITTED" | "UNDER_REVIEW" | "VERIFIED" | "REJECTED" | "SUSPENDED" | "INACTIVE";
+  operational_status?: string;
   hospital_type: string;
   contact_email?: string | null;
   verification_notes?: string | null;
@@ -1187,5 +1200,258 @@ export const familyCareApi = {
   updateAppointment: (appointmentId: number, data: {
     appointment_title?: string; appointment_at?: string; status?: string; notes?: string; location?: string;
   }) => api.patch<AppointmentItem>(`/appointments/${appointmentId}`, data),
+};
+
+// ==============================================================================
+// Institutional Onboarding, Verification & Staff Management (Prompt 05)
+// ==============================================================================
+
+export interface InstitutionalVerificationDocumentItem {
+  id: number;
+  application_id: number;
+  document_type: string;
+  title: string;
+  original_filename: string;
+  mime_type?: string | null;
+  file_size_bytes: number;
+  verification_status: string;
+  review_notes?: string | null;
+  created_at?: string | null;
+}
+
+export interface VerificationEventItem {
+  id: number;
+  hospital_id?: number | null;
+  application_id?: number | null;
+  doctor_credential_id?: number | null;
+  event_type: string;
+  actor_user_id?: number | null;
+  actor_role?: string | null;
+  previous_status?: string | null;
+  new_status?: string | null;
+  notes?: string | null;
+  created_at?: string | null;
+}
+
+export interface HospitalOnboardingApplicationItem {
+  id: number;
+  application_reference: string;
+  status: string;
+  institution_name: string;
+  legal_entity_name?: string | null;
+  hospital_type: string;
+  registration_number: string;
+  licensing_authority: string;
+  official_email: string;
+  official_phone: string;
+  emergency_contact_phone?: string | null;
+  address_line: string;
+  city: string;
+  state: string;
+  postal_code: string;
+  country: string;
+  lat?: number | null;
+  lng?: number | null;
+  website?: string | null;
+  applicant_user_id: number;
+  applicant_full_name?: string | null;
+  applicant_designation: string;
+  applicant_email: string;
+  applicant_phone?: string | null;
+  initial_departments: string[];
+  requested_capabilities: string[];
+  application_notes?: string | null;
+  submitted_at?: string | null;
+  review_notes?: string | null;
+  clarification_request_notes?: string | null;
+  clarification_response?: string | null;
+  rejection_reason?: string | null;
+  approved_hospital_id?: number | null;
+  document_count: number;
+  documents?: InstitutionalVerificationDocumentItem[];
+  audit_events?: VerificationEventItem[];
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface StaffMembershipItem {
+  id: number;
+  hospital_id: number;
+  user_id: number;
+  full_name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  user_role?: string | null;
+  staff_role: string;
+  department_id?: number | null;
+  department_name?: string | null;
+  membership_status: string;
+  activated_at?: string | null;
+  suspended_at?: string | null;
+  suspension_reason?: string | null;
+  revoked_at?: string | null;
+  revocation_reason?: string | null;
+  created_at?: string | null;
+}
+
+export interface StaffInvitationItem {
+  id: number;
+  hospital_id: number;
+  hospital_name?: string | null;
+  email: string;
+  invited_full_name: string;
+  staff_role: string;
+  department_id?: number | null;
+  department_name?: string | null;
+  specialty?: string | null;
+  qualification?: string | null;
+  status: string;
+  expires_at: string;
+  accepted_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface DoctorCredentialItem {
+  id: number;
+  doctor_id: number;
+  doctor_name?: string | null;
+  doctor_email?: string | null;
+  hospital_id: number;
+  hospital_name?: string | null;
+  medical_registration_number: string;
+  issuing_council_or_authority: string;
+  specialty: string;
+  qualification: string;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  evidence_filename?: string | null;
+  has_evidence_file: boolean;
+  status: string;
+  submitted_at?: string | null;
+  review_notes?: string | null;
+}
+
+export const onboardingApi = {
+  createApplication: (data: Record<string, unknown>) =>
+    api.post<{ application: HospitalOnboardingApplicationItem; user: Me; access_token?: string }>(
+      "/institution-onboarding/applications",
+      data
+    ),
+  listMyApplications: () =>
+    api.get<HospitalOnboardingApplicationItem[]>("/institution-onboarding/applications"),
+  getApplication: (id: number) =>
+    api.get<HospitalOnboardingApplicationItem>(`/institution-onboarding/applications/${id}`),
+  updateApplication: (id: number, data: Record<string, unknown>) =>
+    api.patch<HospitalOnboardingApplicationItem>(`/institution-onboarding/applications/${id}`, data),
+  uploadDocument: (id: number, form: FormData) =>
+    api.postForm<InstitutionalVerificationDocumentItem>(`/institution-onboarding/applications/${id}/documents`, form),
+  submitApplication: (id: number) =>
+    api.post<HospitalOnboardingApplicationItem>(`/institution-onboarding/applications/${id}/submit`, {}),
+  respondClarification: (id: number, clarification_response: string, application_notes?: string) =>
+    api.post<HospitalOnboardingApplicationItem>(
+      `/institution-onboarding/applications/${id}/clarification-response`,
+      { clarification_response, application_notes }
+    ),
+  withdrawApplication: (id: number, reason?: string) =>
+    api.post<HospitalOnboardingApplicationItem>(`/institution-onboarding/applications/${id}/withdraw`, { reason }),
+};
+
+export const hospitalStaffApi = {
+  listStaff: (staffRole?: string, membershipStatus?: string) => {
+    const q = new URLSearchParams();
+    if (staffRole) q.set("staff_role", staffRole);
+    if (membershipStatus) q.set("membership_status", membershipStatus);
+    const qs = q.toString();
+    return api.get<StaffMembershipItem[]>(`/hospital/staff${qs ? `?${qs}` : ""}`);
+  },
+  listInvitations: (statusFilter?: string) => {
+    const q = statusFilter ? `?status_filter=${encodeURIComponent(statusFilter)}` : "";
+    return api.get<StaffInvitationItem[]>(`/hospital/staff/invitations${q}`);
+  },
+  createInvitation: (data: {
+    email: string; invited_full_name: string; staff_role: string;
+    department_id?: number; specialty?: string; qualification?: string; expires_in_hours?: number;
+  }) => api.post<{ invitation: StaffInvitationItem; invitation_token: string; accept_path: string }>(
+    "/hospital/staff/invitations",
+    data
+  ),
+  acceptInvitation: (data: {
+    token: string; full_name?: string; password?: string; phone?: string; specialty?: string; qualification?: string;
+  }) => api.post<{ membership: StaffMembershipItem; access_token: string; user: Me }>(
+    "/hospital/staff/invitations/accept",
+    data
+  ),
+  revokeInvitation: (invitationId: number) =>
+    api.post<StaffInvitationItem>(`/hospital/staff/invitations/${invitationId}/revoke`, {}),
+  updateRole: (membershipId: number, staff_role: string, department_id?: number) =>
+    api.patch<StaffMembershipItem>(`/hospital/staff/${membershipId}/role`, { staff_role, department_id }),
+  suspendMember: (membershipId: number, reason?: string) =>
+    api.post<StaffMembershipItem>(`/hospital/staff/${membershipId}/suspend`, { reason }),
+  restoreMember: (membershipId: number) =>
+    api.post<StaffMembershipItem>(`/hospital/staff/${membershipId}/restore`, {}),
+  revokeMember: (membershipId: number, reason?: string) =>
+    api.post<StaffMembershipItem>(`/hospital/staff/${membershipId}/revoke`, { reason }),
+  auditLog: () => api.get<VerificationEventItem[]>("/hospital/staff/audit-log"),
+};
+
+export const doctorCredentialApi = {
+  getMine: () => api.get<{
+    doctor: DoctorSummary & { credential_status?: string; registration_reference?: string; registration_authority?: string };
+    membership_status?: string | null;
+    hospital_name?: string | null;
+    credentials: DoctorCredentialItem[];
+  }>("/doctor/credentials"),
+  submit: (form: FormData) => api.postForm<DoctorCredentialItem>("/doctor/credentials", form),
+};
+
+export const adminApi = {
+  listHospitals: (statusFilter?: string) => {
+    const q = statusFilter ? `?status_filter=${encodeURIComponent(statusFilter)}` : "";
+    return api.get<HospitalProfile[]>(`/admin/hospitals${q}`);
+  },
+  listApplications: (statusFilter?: string) => {
+    const q = statusFilter ? `?status_filter=${encodeURIComponent(statusFilter)}` : "";
+    return api.get<HospitalOnboardingApplicationItem[]>(`/admin/onboarding-applications${q}`);
+  },
+  startReview: (appId: number, notes?: string) =>
+    api.post<HospitalOnboardingApplicationItem>(`/admin/onboarding-applications/${appId}/start-review`, { notes }),
+  requestClarification: (appId: number, clarification_request_notes: string) =>
+    api.post<HospitalOnboardingApplicationItem>(`/admin/onboarding-applications/${appId}/request-clarification`, {
+      clarification_request_notes,
+    }),
+  approveApplication: (appId: number, notes?: string) =>
+    api.post<{ application: HospitalOnboardingApplicationItem; hospital: HospitalProfile }>(
+      `/admin/onboarding-applications/${appId}/approve`,
+      { notes }
+    ),
+  rejectApplication: (appId: number, rejection_reason: string) =>
+    api.post<HospitalOnboardingApplicationItem>(`/admin/onboarding-applications/${appId}/reject`, {
+      rejection_reason,
+    }),
+  suspendHospital: (hospitalId: number, reason: string) =>
+    api.post<HospitalProfile>(`/admin/hospitals/${hospitalId}/suspend`, { reason }),
+  restoreHospital: (hospitalId: number, notes?: string) =>
+    api.post<HospitalProfile>(`/admin/hospitals/${hospitalId}/restore`, { notes }),
+  listPendingReviews: () =>
+    api.get<{
+      pending_hospitals: HospitalProfile[];
+      pending_capabilities: HospitalCapability[];
+    }>("/admin/hospital-reviews"),
+  verifyCapability: (capId: number, notes?: string) =>
+    api.post<HospitalCapability>(`/admin/hospital-capabilities/${capId}/verify`, { notes }),
+  rejectCapability: (capId: number, notes?: string) =>
+    api.post<HospitalCapability>(`/admin/hospital-capabilities/${capId}/reject`, { notes }),
+  listDoctorCredentials: (statusFilter?: string) => {
+    const q = statusFilter ? `?status_filter=${encodeURIComponent(statusFilter)}` : "";
+    return api.get<DoctorCredentialItem[]>(`/admin/doctor-credentials${q}`);
+  },
+  verifyCredential: (credId: number, review_notes?: string) =>
+    api.post<DoctorCredentialItem>(`/admin/doctor-credentials/${credId}/verify`, { review_notes }),
+  rejectCredential: (credId: number, review_notes: string) =>
+    api.post<DoctorCredentialItem>(`/admin/doctor-credentials/${credId}/reject`, { review_notes }),
+  suspendCredential: (credId: number, review_notes: string) =>
+    api.post<DoctorCredentialItem>(`/admin/doctor-credentials/${credId}/suspend`, { review_notes }),
+  listVerificationEvents: () =>
+    api.get<VerificationEventItem[]>("/admin/verification-events"),
 };
 

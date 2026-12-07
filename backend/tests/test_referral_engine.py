@@ -4,12 +4,14 @@ import uuid
 import pytest
 from app.db import SessionLocal
 from app.models import (
+    Doctor,
     EmergencyCase,
     EmergencyCaseAccessGrant,
     Hospital,
     HospitalCapability,
     HospitalDepartment,
     HospitalResource,
+    HospitalStaffMembership,
     Patient,
     ReferralRequest,
     ReferralResponse,
@@ -89,6 +91,13 @@ def referral_fixture(client):
         role="patient",
     )
     db.add_all([staff_alpha, staff_beta, coordinator, user_patient])
+    db.flush()
+    db.add(Doctor(user_id=coordinator.id, hospital_id=h_alpha.id, specialty="Emergency Medicine", credential_status="VERIFIED", is_available=True))
+    db.add_all([
+        HospitalStaffMembership(hospital_id=h_alpha.id, user_id=staff_alpha.id, staff_role="EMERGENCY_COORDINATOR", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=h_beta.id, user_id=staff_beta.id, staff_role="EMERGENCY_COORDINATOR", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=h_alpha.id, user_id=coordinator.id, staff_role="DOCTOR", membership_status="ACTIVE"),
+    ])
     db.flush()
 
     # Patient record

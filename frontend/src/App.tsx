@@ -9,6 +9,8 @@ import PatientHome from "./pages/PatientHome";
 import HospitalDashboard from "./pages/HospitalDashboard";
 import DoctorDashboard from "./pages/DoctorDashboard";
 import FamilyPortal from "./pages/FamilyPortal";
+import HospitalOnboarding from "./pages/HospitalOnboarding";
+import AdminConsole from "./pages/AdminConsole";
 
 function Protected({ role, roles, children }: { role?: Role; roles?: Role[]; children: JSX.Element }) {
   const { me, loading } = useAuth();
@@ -29,6 +31,9 @@ export default function App() {
         <Route path="/register" element={<Register />} />
         <Route path="/patient" element={<Protected role="patient"><PatientHome /></Protected>} />
         <Route path="/hospital" element={<Protected role="hospital"><HospitalDashboard /></Protected>} />
+        <Route path="/hospital/apply" element={<HospitalOnboarding mode="apply" />} />
+        <Route path="/hospital/accept-invite" element={<HospitalOnboarding mode="accept-invite" />} />
+        <Route path="/admin" element={<Protected role="admin"><AdminConsole /></Protected>} />
         <Route path="/doctor" element={<Protected role="doctor"><DoctorDashboard /></Protected>} />
         <Route path="/family" element={<Protected roles={["family", "patient"]}><FamilyPortal /></Protected>} />
         <Route path="/family/households/:householdId" element={<Protected roles={["family", "patient"]}><FamilyPortal /></Protected>} />

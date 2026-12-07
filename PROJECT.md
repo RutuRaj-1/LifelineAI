@@ -3,7 +3,7 @@
 > **Core Principle:** *Move Information Before the Patient, Not After.*  
 > **System Category:** Agentic AI-Powered Emergency Healthcare Readiness, Referral Coordination & Clinical Continuity Platform  
 > **Repository:** `https://github.com/RutuRaj-1/LifelineAI.git` (`main` branch, Zero-Docker native runtime)  
-> **API Version:** `0.6.0` | **Status:** Development Series 2.0 — Personalized Family Dashboard & Everyday Care Management (`89/89` Backend Tests Passing, Strict TypeScript Build Passing)
+> **API Version:** `0.6.0` | **Status:** Development Series 2.0 — Institutional Onboarding, Verification & Staff Access Control (`93/93` Backend Tests Passing, Strict TypeScript Build Passing)
 
 ---
 
@@ -44,7 +44,7 @@ LifeLineAI/
 ├── alembic.ini                         # Alembic configuration pointing to alembic/
 ├── alembic/
 │   ├── env.py                          # Dynamic SQLAlchemy URL routing + batch SQLite/Postgres support
-│   └── versions/                       # Reversible schema chain (001 through 008)
+│   └── versions/                       # Reversible schema chain (001 through 009)
 ├── firebase.json                       # Firebase project manifest (Firestore, Storage, Hosting SPA rewrites)
 ├── firestore.rules                     # Collection-level Firestore governance & clinical RBAC rules
 ├── firestore.indexes.json              # Composite index (incident_reports by emergency_case_id, created_at)
@@ -65,17 +65,18 @@ LifeLineAI/
 │   ├── requirements-optional.txt       # Optional firebase-admin & python-doctr[torch]
 │   ├── app/
 │   │   ├── main.py                     # FastAPI entrypoint, CORS, /health & /api/health, router mounting, /ws
+│   │   ├── cli.py                      # Native operator CLI (`create-admin`) for clean platform bootstrap
 │   │   ├── config.py                   # Pydantic Settings + production JWT >=32-byte startup validator
 │   │   ├── db.py                       # SQLAlchemy 2.0 engine (SQLite WAL / PostgreSQL), get_db(), check_db_health()
-│   │   ├── models.py                   # 25 declarative ORM models & partial unique/check constraints
+│   │   ├── models.py                   # 31 declarative ORM models & partial unique/check constraints
 │   │   ├── schemas.py                  # Pydantic v2 request/response contracts
-│   │   ├── security.py                 # bcrypt hashing, HS256 JWT, require_roles, require_clinical_authority, can_access_patient
+│   │   ├── security.py                 # bcrypt hashing, HS256 JWT, require_roles, require_clinical_authority, require_hospital_permission, can_access_patient
 │   │   ├── cache.py                    # Redis client with automatic in-memory fallback
-│   │   ├── events.py                   # Scoped WebSocket Hub (patient, family, hospital, doctor scoping)
+│   │   ├── events.py                   # Scoped WebSocket Hub (patient, family, hospital, doctor, onboarding scoping)
 │   │   ├── ws.py                       # WebSocket endpoint /ws?token=<jwt>
-│   │   ├── routers/                    # 13 FastAPI router modules (14 mounted APIRouter instances)
-│   │   └── services/                   # 20 domain business-logic, authorization, reminder, and serialization modules
-│   └── tests/                          # 19 automated test modules (89 passing test cases)
+│   │   ├── routers/                    # 15 FastAPI router modules (16 mounted APIRouter instances)
+│   │   └── services/                   # 23 domain business-logic, institutional access, onboarding, staff, and serialization modules
+│   └── tests/                          # 20 automated test modules (93 passing test cases)
 │
 ├── database/
 │   └── schema.sql                      # Reference PostgreSQL DDL schema
@@ -489,3 +490,23 @@ Verified directly on `main` prior to finalizing this specification:
   - Expanded `IMPLEMENTED_SCOPES` from 11 to **23 active scopes** (adding `PRESCRIPTION_READ/MANAGE`, `MEDICATION_REMINDER_READ/MANAGE/ACKNOWLEDGE`, `APPOINTMENT_READ/MANAGE`, `CARE_NOTE_READ/MANAGE`, `CARE_TASK_READ/MANAGE/COMPLETE`). Existing grants never auto-expand; live WS `Hub._visible` evaluates per-event `required_scope` and `allowed_user_ids`; historical SOS `initiated_by_user_id` confers zero post-revocation case visibility.
 - **Health Timeline Integration (`patient.py`):** Integrated `PRESCRIPTION`, `PERSONAL_CARE` (`CARE_NOTE`, `PERSONAL_CARE_EVENT`, `REMINDER_HISTORY`) categories alongside `CLINICAL`, `DOCUMENTS`, and `EMERGENCY` events with strict per-scope filtering and `category` query support.
 - **Verification & Limitations:** Verified **89/89 backend tests passing** (including 5 new multi-scenario/clock-advance tests in `test_prompt04_family_care_workspace.py` and updated `test_migrations.py`), `python -m compileall -q backend/app ai`, `tsc -b && vite build` (**58 modules**, **0 errors**), FastAPI `/health` startup `200 OK`, and clean empty `backend/lifeline.db` (**41 tables**, **0 business rows**). Remaining limitations: in-process reminder worker and Starlette WS hub operate single-process only; remote FCM/Twilio SMS remain disabled (`channel="dashboard"`); `eslint` is unavailable in the frontend environment; Prompt 05 institutional hospital/staff onboarding remains upcoming.
+
+---
+
+## 13. Development Series 2.0 — Prompt 05/11: Hospital Onboarding, Institutional Verification & Staff Access Control
+
+- **Clean Bootstrap & Restricted Applicant Account (`cli.py`, `auth.py`, `schemas.py`):**
+  - Added operator CLI `python -m backend.app.cli create-admin` to securely bootstrap authorized Platform Administrator (`admin`) accounts on a clean database with zero auto-seeding or hardcoded credentials.
+  - Restricted public self-registration (`POST /api/auth/register`) to `patient`, `family`, and `applicant` roles (strictly rejecting `admin`, `hospital`, `doctor` with `HTTP 422`). `applicant` accounts have zero `Patient` records and zero clinical/hospital/admin privileges.
+- **Database Entities & Migration `009` (`models.py`, `alembic/versions/009_institutional_onboarding_and_staff_access.py`):**
+  - Added `hospital_onboarding_applications`, `institutional_verification_documents`, `hospital_verification_events`, `hospital_staff_memberships` (with conditional unique index `uq_hospital_active_staff_user` preventing multiple active memberships per user), `hospital_staff_invitations` (expiring single-use SHA-256 `token_hash`), and `doctor_credentials`; extended `Hospital` (nullable `lat`/`lng`, `operational_status`, `legal_name`, `registration_reference`, `state`, `postal_code`, `emergency_phone`, `website`) and `Doctor` (`department_id`, `registration_reference`, `registration_authority`, `credential_status`).
+- **Institutional Onboarding & Admin Review Workflow (`institution_onboarding_service.py`, `institution_onboarding.py`, `admin.py`, `storage.py`):**
+  - Supports `DRAFT -> SUBMITTED -> UNDER_REVIEW -> CLARIFICATION_REQUIRED -> APPROVED | REJECTED | WITHDRAWN`.
+  - Supporting verification evidence is stored in isolated private storage (`institutions/{application_id}/...`, separated from `patients/`) and downloadable strictly by the owning applicant or platform `admin` (`HTTP 403` otherwise).
+  - Admin approval is idempotent, blocks applicant self-approval (`HTTP 403`), atomically provisions a `VERIFIED` / `ACTIVE` `Hospital` with zero synthetic departments/capabilities/resources or fabricated coordinates, promotes the applicant into an active `HOSPITAL_ADMIN` membership, and supports institutional suspension & restoration (`SUSPENDED` hospitals are excluded from public discovery and blocked from operations & WebSocket streams).
+- **Institutional Sub-Role RBAC, Staff Invitations & Doctor Credential Gate (`institution_access_service.py`, `hospital_staff_service.py`, `hospital_staff.py`, `doctor.py`, `security.py`, `events.py`, `ws.py`):**
+  - Centralized `require_hospital_permission(db, user, permission)` enforces live `HospitalStaffMembership(ACTIVE)` across `HOSPITAL_ADMIN`, `RECEPTIONIST`, `RESOURCE_MANAGER`, `EMERGENCY_COORDINATOR`, and `DOCTOR`, plus last-active `HOSPITAL_ADMIN` protection (`HTTP 409` on suspend/demote/revoke) and immediate REST + WebSocket cutoff on suspension, revocation, or institutional suspension.
+  - Added `/api/doctor/credentials` + admin review endpoints; `require_clinical_authority` and doctor assignment strictly enforce `Doctor.credential_status == "VERIFIED"` alongside active `DOCTOR` membership and active non-suspended verified hospital status.
+- **Frontend Workspaces (`HospitalOnboarding.tsx`, `AdminConsole.tsx`, `HospitalDashboard.tsx`, `DoctorDashboard.tsx`, `Login.tsx`, `Navbar.tsx`, `App.tsx`, `api.ts`, `auth.tsx`):**
+  - Added `/hospital/apply` (onboarding + evidence upload + clarification/status tracking), `/hospital/accept-invite` (token redemption), `/admin` (internal review/credential/suspension console), sub-role-gated tabs + Staff Directory/Invitations tab on `/hospital`, and Doctor Credential Submission & Verification Gate on `/doctor`.
+- **Verification:** Verified **93/93 backend tests passing** (including 4 new comprehensive multi-scenario tests in `test_prompt05_institutional_onboarding_and_staff.py` + `001..009` Alembic chain), `python -m compileall -q backend/app ai`, `tsc -b && vite build` (**60 modules**, **0 errors**), and clean empty `backend/lifeline.db` (**47 tables**, **0 business rows**). Remaining limitations: single-process WS hub & reminder worker; PostgreSQL-specific dialects verified by schema compatibility rather than live Postgres execution in this offline environment; `eslint` unavailable locally.

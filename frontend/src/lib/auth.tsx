@@ -7,6 +7,7 @@ interface AuthCtx {
   loading: boolean;
   login: (email: string, password: string) => Promise<Me>;
   register: (body: Record<string, unknown>) => Promise<Me>;
+  refreshMe: () => Promise<Me | null>;
   logout: () => void;
 }
 
@@ -38,13 +39,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res.user;
   }
 
+  async function refreshMe(): Promise<Me | null> {
+    if (!api.getToken()) return null;
+    try {
+      const updated = await api.get<Me>("/auth/me");
+      setMe(updated);
+      return updated;
+    } catch {
+      return null;
+    }
+  }
+
   function logout() {
     disconnectWs();
     api.setToken(null);
     setMe(null);
   }
 
-  return <Ctx.Provider value={{ me, loading, login, register, logout }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ me, loading, login, register, refreshMe, logout }}>{children}</Ctx.Provider>;
 }
 
 export function useAuth() {
@@ -54,5 +66,10 @@ export function useAuth() {
 }
 
 export const ROLE_HOME: Record<Role, string> = {
-  patient: "/patient", doctor: "/doctor", hospital: "/hospital", family: "/family",
+  patient: "/patient",
+  doctor: "/doctor",
+  hospital: "/hospital",
+  family: "/family",
+  applicant: "/hospital/apply",
+  admin: "/admin",
 };

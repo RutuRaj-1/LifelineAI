@@ -16,6 +16,7 @@ from app.models import (
     EmergencyCase,
     EmergencyCaseAccessGrant,
     Hospital,
+    HospitalStaffMembership,
     Household,
     HouseholdAccountMembership,
     HouseholdInvitation,
@@ -244,7 +245,8 @@ def test_scenario_b_dependent_profile_without_user_account_and_handover(client):
         h = Hospital(name=f"Peds Hosp {u}", address="1 Kids Way", city="Pune", lat=18.5, lng=73.8, status="VERIFIED")
         db.add(h)
         db.flush()
-        db.add(Doctor(user_id=u_doc.id, hospital_id=h.id, specialty="Pediatrics", is_available=True))
+        db.add(Doctor(user_id=u_doc.id, hospital_id=h.id, specialty="Pediatrics", credential_status="VERIFIED", is_available=True))
+        db.add(HospitalStaffMembership(hospital_id=h.id, user_id=u_doc.id, staff_role="DOCTOR", membership_status="ACTIVE"))
         db.commit()
         t_doc = create_token(u_doc)
         doc_uid = u_doc.id
@@ -411,7 +413,8 @@ def test_scenario_f_clinician_unassigned_case_isolation_and_revocation(client):
         u_doc = User(email=f"p03_cdoc_{u}@test.com", password_hash=hash_password("Pass123!"), full_name="Dr. Isol", role="doctor", hospital_id=h.id)
         db.add(u_doc)
         db.flush()
-        db.add(Doctor(user_id=u_doc.id, hospital_id=h.id, specialty="Emergency Medicine", is_available=True))
+        db.add(Doctor(user_id=u_doc.id, hospital_id=h.id, specialty="Emergency Medicine", credential_status="VERIFIED", is_available=True))
+        db.add(HospitalStaffMembership(hospital_id=h.id, user_id=u_doc.id, staff_role="DOCTOR", membership_status="ACTIVE"))
         db.commit()
         doc_uid = u_doc.id
         t_doc = create_token(u_doc)

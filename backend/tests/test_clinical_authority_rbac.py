@@ -18,6 +18,7 @@ from app.models import (
     Doctor,
     EmergencyCase,
     Hospital,
+    HospitalStaffMembership,
     MedicationReconciliation,
     Patient,
     User,
@@ -86,8 +87,13 @@ def clinical_rbac_fixture():
     pat = Patient(user_id=u_pat.id, dob="1985-05-15", gender="female", blood_group="O+", family_code=f"FC{ts}", consent_ai_summary=True)
     db.add(pat)
 
-    doc = Doctor(user_id=u_doc.id, hospital_id=hosp.id, specialty="Cardiology", qualification="MD, FACC", is_available=True)
+    doc = Doctor(user_id=u_doc.id, hospital_id=hosp.id, specialty="Cardiology", qualification="MD, FACC", credential_status="VERIFIED", is_available=True)
     db.add(doc)
+    db.flush()
+    db.add_all([
+        HospitalStaffMembership(hospital_id=hosp.id, user_id=u_hosp.id, staff_role="EMERGENCY_COORDINATOR", membership_status="ACTIVE"),
+        HospitalStaffMembership(hospital_id=hosp.id, user_id=u_doc.id, staff_role="DOCTOR", membership_status="ACTIVE"),
+    ])
     db.flush()
 
     # Active Emergency Case

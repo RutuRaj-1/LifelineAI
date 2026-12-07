@@ -3,13 +3,22 @@ from datetime import date, datetime, timezone
 from sqlalchemy.orm import Session
 
 from ..models import (
+    ClinicalHandover,
     ClinicalProvenance,
     Doctor,
+    DoctorCredential,
     EmergencyCase,
+    EmergencyIncidentReport,
+    HandoverAcknowledgement,
     Hospital,
     HospitalCapability,
     HospitalDepartment,
+    HospitalOnboardingApplication,
     HospitalResource,
+    HospitalStaffInvitation,
+    HospitalStaffMembership,
+    HospitalVerificationEvent,
+    InstitutionalVerificationDocument,
     MedicalReport,
     Patient,
     PatientClinicalFact,
@@ -17,9 +26,6 @@ from ..models import (
     ReferralResponse,
     ResourceReservation,
     ResourceStatusHistory,
-    ClinicalHandover,
-    EmergencyIncidentReport,
-    HandoverAcknowledgement,
 )
 from . import resource_service
 
@@ -113,12 +119,19 @@ def hospital_dict(h: Hospital, detail: bool = False) -> dict:
     d = {
         "id": h.id,
         "name": h.name,
+        "legal_name": getattr(h, "legal_name", None),
+        "registration_reference": getattr(h, "registration_reference", None),
         "address": h.address,
         "city": h.city,
+        "state": getattr(h, "state", None),
+        "postal_code": getattr(h, "postal_code", None),
         "phone": h.phone,
+        "emergency_phone": getattr(h, "emergency_phone", None),
+        "website": getattr(h, "website", None),
         "lat": h.lat,
         "lng": h.lng,
         "status": getattr(h, "status", "VERIFIED"),
+        "operational_status": getattr(h, "operational_status", "ACTIVE"),
         "hospital_type": getattr(h, "hospital_type", "GENERAL"),
         "contact_email": getattr(h, "contact_email", None),
         "department_count": len(h.departments) if hasattr(h, "departments") and h.departments else 0,
@@ -242,10 +255,15 @@ def reservation_dict(res: ResourceReservation) -> dict:
 def doctor_dict(d: Doctor) -> dict:
     return {
         "id": d.id,
+        "user_id": d.user_id,
         "name": d.user.full_name,
         "specialty": d.specialty,
         "qualification": d.qualification,
         "hospital_id": d.hospital_id,
+        "department_id": getattr(d, "department_id", None),
+        "registration_reference": getattr(d, "registration_reference", None),
+        "registration_authority": getattr(d, "registration_authority", None),
+        "credential_status": getattr(d, "credential_status", "PENDING_REVIEW"),
         "is_available": d.is_available,
     }
 
@@ -440,4 +458,158 @@ def handover_acknowledgement_dict(ack: HandoverAcknowledgement) -> dict:
         "acknowledged_at": ack.acknowledged_at.isoformat() if ack.acknowledged_at else None,
         "status": ack.status,
         "operational_remarks": ack.operational_remarks,
+    }
+
+
+def verification_document_dict(doc: InstitutionalVerificationDocument) -> dict:
+    return {
+        "id": doc.id,
+        "application_id": doc.application_id,
+        "document_type": doc.document_type,
+        "title": doc.original_filename,
+        "original_filename": doc.original_filename,
+        "uploaded_by_user_id": doc.uploaded_by_user_id,
+        "uploaded_at": doc.uploaded_at.isoformat() if doc.uploaded_at else None,
+        "verification_status": doc.verification_status,
+        "review_notes": doc.review_notes,
+        "reviewed_by_user_id": doc.reviewed_by_user_id,
+        "reviewed_at": doc.reviewed_at.isoformat() if doc.reviewed_at else None,
+        "created_at": doc.uploaded_at.isoformat() if doc.uploaded_at else None,
+    }
+
+
+def verification_event_dict(ev: HospitalVerificationEvent) -> dict:
+    return {
+        "id": ev.id,
+        "hospital_id": ev.hospital_id,
+        "application_id": ev.application_id,
+        "event_type": ev.event_type,
+        "actor_user_id": ev.actor_user_id,
+        "actor_role": ev.actor.role if ev.actor else None,
+        "previous_status": ev.previous_status,
+        "new_status": ev.new_status,
+        "notes": ev.notes,
+        "created_at": ev.created_at.isoformat() if ev.created_at else None,
+    }
+
+
+def application_dict(app: HospitalOnboardingApplication, detail: bool = False) -> dict:
+    out = {
+        "id": app.id,
+        "application_reference": f"HAPP-{app.id:05d}",
+        "status": app.application_status,
+        "application_status": app.application_status,
+        "institution_name": app.public_name,
+        "public_name": app.public_name,
+        "legal_entity_name": app.legal_name,
+        "legal_name": app.legal_name,
+        "hospital_type": app.institution_type,
+        "institution_type": app.institution_type,
+        "registration_number": app.registration_reference,
+        "registration_reference": app.registration_reference,
+        "official_email": app.official_email,
+        "official_phone": app.phone,
+        "emergency_contact_phone": app.emergency_phone,
+        "address_line": app.address,
+        "city": app.city,
+        "state": app.state,
+        "postal_code": app.postal_code,
+        "lat": app.lat,
+        "lng": app.lng,
+        "website": app.website,
+        "applicant_user_id": app.applicant_user_id,
+        "applicant_full_name": app.representative_name,
+        "applicant_designation": app.representative_designation,
+        "applicant_email": app.applicant.email if app.applicant else app.official_email,
+        "applicant_phone": app.representative_contact,
+        "submitted_at": app.submitted_at.isoformat() if app.submitted_at else None,
+        "reviewed_by_user_id": app.reviewed_by_user_id,
+        "reviewed_at": app.reviewed_at.isoformat() if app.reviewed_at else None,
+        "review_notes": app.review_notes,
+        "clarification_request_notes": app.clarification_request_notes,
+        "clarification_response": app.clarification_response_notes,
+        "rejection_reason": app.rejection_reason,
+        "approved_hospital_id": app.hospital_id,
+        "hospital_id": app.hospital_id,
+        "document_count": len(app.documents) if hasattr(app, "documents") and app.documents else 0,
+        "created_at": app.created_at.isoformat() if app.created_at else None,
+        "updated_at": app.updated_at.isoformat() if app.updated_at else None,
+    }
+    if detail:
+        out["documents"] = [verification_document_dict(d) for d in (app.documents or [])]
+        out["audit_events"] = [verification_event_dict(ev) for ev in (app.events or [])]
+    return out
+
+
+def staff_membership_dict(m: HospitalStaffMembership) -> dict:
+    return {
+        "id": m.id,
+        "hospital_id": m.hospital_id,
+        "user_id": m.user_id,
+        "full_name": m.user.full_name if m.user else None,
+        "email": m.user.email if m.user else None,
+        "phone": m.user.phone if m.user else None,
+        "user_role": m.user.role if m.user else None,
+        "staff_role": m.staff_role,
+        "department_id": m.department_id,
+        "department_name": m.department.department_name if m.department else None,
+        "membership_status": m.membership_status,
+        "invited_by_user_id": m.invited_by_user_id,
+        "activated_at": m.activated_at.isoformat() if m.activated_at else None,
+        "suspended_at": m.suspended_at.isoformat() if m.suspended_at else None,
+        "suspension_reason": m.status_reason if m.membership_status == "SUSPENDED" else None,
+        "revoked_at": m.revoked_at.isoformat() if m.revoked_at else None,
+        "revocation_reason": m.status_reason if m.membership_status == "REVOKED" else None,
+        "status_reason": m.status_reason,
+        "created_at": m.created_at.isoformat() if m.created_at else None,
+        "updated_at": m.updated_at.isoformat() if m.updated_at else None,
+    }
+
+
+def staff_invitation_dict(inv: HospitalStaffInvitation) -> dict:
+    return {
+        "id": inv.id,
+        "hospital_id": inv.hospital_id,
+        "hospital_name": inv.hospital.name if inv.hospital else None,
+        "email": inv.intended_email,
+        "intended_email": inv.intended_email,
+        "invited_full_name": inv.intended_email,
+        "staff_role": inv.staff_role,
+        "department_id": inv.department_id,
+        "department_name": inv.department.department_name if inv.department else None,
+        "status": inv.status,
+        "expires_at": inv.expires_at.isoformat() if inv.expires_at else None,
+        "invited_by_user_id": inv.invited_by_user_id,
+        "accepted_by_user_id": inv.accepted_by_user_id,
+        "accepted_at": inv.accepted_at.isoformat() if inv.accepted_at else None,
+        "revoked_at": inv.revoked_at.isoformat() if inv.revoked_at else None,
+        "created_at": inv.created_at.isoformat() if inv.created_at else None,
+    }
+
+
+def doctor_credential_dict(cred: DoctorCredential) -> dict:
+    doc = cred.doctor
+    return {
+        "id": cred.id,
+        "doctor_id": cred.doctor_id,
+        "doctor_name": doc.user.full_name if doc and doc.user else None,
+        "doctor_email": doc.user.email if doc and doc.user else None,
+        "hospital_id": cred.hospital_id,
+        "hospital_name": cred.hospital.name if cred.hospital else None,
+        "department_id": doc.department_id if doc else None,
+        "medical_registration_number": cred.registration_reference,
+        "issuing_council_or_authority": cred.registration_authority,
+        "specialty": cred.documented_specialty,
+        "qualification": cred.documented_qualification,
+        "evidence_filename": cred.evidence_filename,
+        "has_evidence_file": bool(cred.evidence_reference),
+        "status": cred.credential_status,
+        "credential_status": cred.credential_status,
+        "submitted_at": cred.created_at.isoformat() if cred.created_at else None,
+        "reviewed_by_user_id": cred.reviewed_by_user_id,
+        "reviewed_at": cred.reviewed_at.isoformat() if cred.reviewed_at else None,
+        "review_notes": cred.review_notes,
+        "rejection_reason": cred.rejection_reason,
+        "created_at": cred.created_at.isoformat() if cred.created_at else None,
+        "updated_at": cred.updated_at.isoformat() if cred.updated_at else None,
     }

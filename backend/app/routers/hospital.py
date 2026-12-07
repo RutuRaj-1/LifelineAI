@@ -31,8 +31,8 @@ from ..schemas import (
     ResourceAttestationIn,
     ResourceConfigUpdate,
 )
-from ..security import require_roles
-from ..services import emergency_service, ops, referral_service, resource_service
+from ..security import current_user, require_hospital_permission, require_roles
+from ..services import emergency_service, institution_access_service, ops, referral_service, resource_service
 from ..services.serialize import (
     capability_dict,
     case_dict,
@@ -51,12 +51,21 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _get_user_hospital(db: Session, user: User) -> Hospital:
-    if not user.hospital_id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Authenticated user is not associated with any hospital.")
-    h = db.get(Hospital, user.hospital_id)
-    if not h:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Hospital not found.")
+def _get_user_hospital(
+    db: Session,
+    user: User,
+    permission: str = "RESOURCE_READ",
+    *,
+    allow_unverified_hospital: bool = False,
+    allow_suspended_hospital: bool = False,
+) -> Hospital:
+    _, h = institution_access_service.require_hospital_permission(
+        db,
+        user,
+        permission,
+        allow_suspended_hospital=allow_suspended_hospital,
+        allow_unverified_hospital=allow_unverified_hospital,
+    )
     return h
 
 
@@ -64,11 +73,16 @@ def _get_user_hospital(db: Session, user: User) -> Hospital:
 
 @router.get("/profile")
 def get_hospital_profile(
-    user: User = Depends(require_roles("hospital")),
+    user: User = Depends(require_roles("hospital", "doctor")),
     db: Session = Depends(get_db),
 ):
-    """Retrieve the authenticated hospital user's own hospital profile."""
-    h = _get_user_hospital(db, user)
+    """Retrieve the authenticated hospital staff member's affiliated hospital profile."""
+    mem = institution_access_service.get_active_staff_membership(db, user)
+    if not mem:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Active hospital staff membership required.")
+    h = db.get(Hospital, mem.hospital_id)
+    if not h or h.status == "REJECTED":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Hospital access unavailable.")
     return hospital_dict(h, detail=True)
 
 
@@ -78,13 +92,25 @@ def update_hospital_profile(
     user: User = Depends(require_roles("hospital")),
     db: Session = Depends(get_db),
 ):
-    """Update profile information for the authenticated hospital."""
-    h = _get_user_hospital(db, user)
+    """Update profile information for the authenticated hospital (HOSPITAL_ADMIN only)."""
+    h = _get_user_hospital(db, user, "HOSPITAL_PROFILE_MANAGE", allow_unverified_hospital=True)
     data = body.model_dump(exclude_unset=True)
+    material_fields = {"name", "legal_name", "registration_reference", "address", "city"}
+    material_changed = [f for f in material_fields if f in data and data[f] is not None and getattr(h, f) != data[f]]
     for field, val in data.items():
         if val is not None:
             setattr(h, field, val)
     h.updated_at = utc_now()
+    if material_changed and h.status == "VERIFIED":
+        institution_access_service.log_institution_audit(
+            db,
+            event_type="HOSPITAL_MATERIAL_PROFILE_UPDATED",
+            actor_user=user,
+            hospital_id=h.id,
+            previous_status=h.status,
+            new_status=h.status,
+            notes=f"Updated material profile fields: {', '.join(sorted(material_changed))}",
+        )
     db.commit()
     db.refresh(h)
     return hospital_dict(h, detail=True)
@@ -96,7 +122,7 @@ def submit_hospital_profile(
     db: Session = Depends(get_db),
 ):
     """Submit hospital profile for administrative verification review."""
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "HOSPITAL_PROFILE_MANAGE", allow_unverified_hospital=True)
     if h.status not in ("DRAFT", "REJECTED", "VERIFIED"):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -118,7 +144,7 @@ def create_department(
     db: Session = Depends(get_db),
 ):
     """Create a new department within the authenticated hospital."""
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "HOSPITAL_DEPARTMENT_MANAGE", allow_unverified_hospital=True)
     dept_code = body.department_code.strip().upper()
 
     # Enforce uniqueness within hospital: UNIQUE(hospital_id, department_code)
@@ -154,7 +180,7 @@ def list_departments(
     db: Session = Depends(get_db),
 ):
     """List all departments for the authenticated hospital."""
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "RESOURCE_READ", allow_unverified_hospital=True)
     q = db.query(HospitalDepartment).filter(HospitalDepartment.hospital_id == h.id)
     if operational_status:
         q = q.filter(HospitalDepartment.operational_status == operational_status.upper())
@@ -169,7 +195,7 @@ def get_department(
     db: Session = Depends(get_db),
 ):
     """Retrieve an individual department with ownership validation."""
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "RESOURCE_READ", allow_unverified_hospital=True)
     dept = db.get(HospitalDepartment, department_id)
     if not dept or dept.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Department not found at your hospital.")
@@ -184,7 +210,7 @@ def update_department(
     db: Session = Depends(get_db),
 ):
     """Update department information."""
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "HOSPITAL_DEPARTMENT_MANAGE", allow_unverified_hospital=True)
     dept = db.get(HospitalDepartment, department_id)
     if not dept or dept.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Department not found at your hospital.")
@@ -206,7 +232,7 @@ def deactivate_department(
     db: Session = Depends(get_db),
 ):
     """Soft-deactivate a department to preserve historical resource allocations and audit trails."""
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "HOSPITAL_DEPARTMENT_MANAGE", allow_unverified_hospital=True)
     dept = db.get(HospitalDepartment, department_id)
     if not dept or dept.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Department not found at your hospital.")
@@ -226,7 +252,7 @@ def create_capability(
     db: Session = Depends(get_db),
 ):
     """Register a new clinical capability claim for the authenticated hospital."""
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "HOSPITAL_CAPABILITY_MANAGE", allow_unverified_hospital=True)
     cap_code = body.capability_code.strip().upper()
 
     # Enforce uniqueness within hospital: UNIQUE(hospital_id, capability_code)
@@ -274,7 +300,7 @@ def list_capabilities(
     db: Session = Depends(get_db),
 ):
     """List registered clinical capabilities for the authenticated hospital."""
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "RESOURCE_READ", allow_unverified_hospital=True)
     q = db.query(HospitalCapability).filter(HospitalCapability.hospital_id == h.id)
     if verification_status:
         q = q.filter(HospitalCapability.verification_status == verification_status.upper())
@@ -291,7 +317,7 @@ def get_capability(
     db: Session = Depends(get_db),
 ):
     """Retrieve an individual capability with hospital ownership verification."""
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "RESOURCE_READ", allow_unverified_hospital=True)
     cap = db.get(HospitalCapability, capability_id)
     if not cap or cap.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Capability not found at your hospital.")
@@ -306,7 +332,7 @@ def update_capability(
     db: Session = Depends(get_db),
 ):
     """Update capability details. Verification status cannot be altered directly via patch."""
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "HOSPITAL_CAPABILITY_MANAGE", allow_unverified_hospital=True)
     cap = db.get(HospitalCapability, capability_id)
     if not cap or cap.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Capability not found at your hospital.")
@@ -333,7 +359,7 @@ def submit_capability_review(
     db: Session = Depends(get_db),
 ):
     """Submit a capability claim for formal administrative verification."""
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "HOSPITAL_CAPABILITY_MANAGE", allow_unverified_hospital=True)
     cap = db.get(HospitalCapability, capability_id)
     if not cap or cap.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Capability not found at your hospital.")
@@ -361,7 +387,7 @@ def get_resources(
     Computes derived usable capacity, active holds, physical/staffed counts,
     and freshness classification dynamically.
     """
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "RESOURCE_READ")
     q = db.query(HospitalResource).filter(HospitalResource.hospital_id == h.id)
     if department_id:
         q = q.filter(HospitalResource.department_id == department_id)
@@ -389,7 +415,7 @@ def get_resource_detail(
     db: Session = Depends(get_db),
 ):
     """Retrieve operational capacity and attestation details for a specific resource."""
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "RESOURCE_READ")
     r = db.get(HospitalResource, resource_id)
     if not r or r.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Resource not found at your hospital.")
@@ -411,7 +437,7 @@ def attest_resource_capacity(
     Validates capacity metrics, records append-only history, updates freshness,
     and recalculates usable capacity transactionally.
     """
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "RESOURCE_ATTEST")
     r = db.get(HospitalResource, resource_id)
     if not r or r.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Resource not found at your hospital.")
@@ -443,7 +469,7 @@ def update_resource_configuration(
     Update resource structural configuration (e.g. department link, physical total, freshness window).
     Operational capacity metrics must be updated via the /attest endpoint.
     """
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "RESOURCE_CONFIGURE")
     r = db.get(HospitalResource, resource_id)
     if not r or r.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Resource not found at your hospital.")
@@ -482,7 +508,7 @@ def get_resource_history(
     db: Session = Depends(get_db),
 ):
     """Retrieve paginated append-only operational status history for a resource."""
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "RESOURCE_READ")
     r = db.get(HospitalResource, resource_id)
     if not r or r.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Resource not found at your hospital.")
@@ -511,7 +537,7 @@ def get_resource_history(
 def reserve(body: ReserveIn, user: User = Depends(require_roles("hospital")), db: Session = Depends(get_db)):
     """Reserves an operational resource through resource_service for an already-accepted case."""
     import uuid
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "RESERVATION_MANAGE")
     c = db.get(EmergencyCase, body.case_id)
     if not c or c.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Case not found at your hospital")
@@ -561,10 +587,11 @@ def reserve(body: ReserveIn, user: User = Depends(require_roles("hospital")), db
 
 
 @router.get("/queue")
-def emergency_queue(user: User = Depends(require_roles("hospital")), db: Session = Depends(get_db)):
+def emergency_queue(user: User = Depends(require_roles("hospital", "doctor")), db: Session = Depends(get_db)):
+    h = _get_user_hospital(db, user, "ENCOUNTER_OPERATIONAL_READ")
     cases = (
         db.query(EmergencyCase)
-        .filter(EmergencyCase.hospital_id == user.hospital_id, EmergencyCase.status != "COMPLETED")
+        .filter(EmergencyCase.hospital_id == h.id, EmergencyCase.status != "COMPLETED")
         .order_by(EmergencyCase.priority, EmergencyCase.created_at)
         .all()
     )
@@ -572,10 +599,11 @@ def emergency_queue(user: User = Depends(require_roles("hospital")), db: Session
 
 
 @router.get("/cases/history")
-def case_history(user: User = Depends(require_roles("hospital")), db: Session = Depends(get_db)):
+def case_history(user: User = Depends(require_roles("hospital", "doctor")), db: Session = Depends(get_db)):
+    h = _get_user_hospital(db, user, "ENCOUNTER_OPERATIONAL_READ")
     cases = (
         db.query(EmergencyCase)
-        .filter(EmergencyCase.hospital_id == user.hospital_id, EmergencyCase.status == "COMPLETED")
+        .filter(EmergencyCase.hospital_id == h.id, EmergencyCase.status == "COMPLETED")
         .order_by(EmergencyCase.completed_at.desc())
         .limit(50)
         .all()
@@ -599,7 +627,7 @@ def list_incoming_referrals(
     Retrieves incoming emergency referral requests directed to this hospital.
     Strictly isolated: Hospital A can never access Hospital B's referrals.
     """
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "REFERRAL_REVIEW")
 
     # Automatically check for expired referrals
     referral_service.expire_stale_referrals(db)
@@ -649,7 +677,7 @@ def get_incoming_referral_detail(
     Strictly read-only: does NOT mutate referral state.
     Data minimized: provides vital emergency context, allergies, verified facts, and requested resource.
     """
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "REFERRAL_REVIEW")
     referral = db.get(ReferralRequest, referral_id)
     if not referral or referral.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Referral request not found at your hospital.")
@@ -667,7 +695,7 @@ def mark_referral_under_review(
     Explicit, authenticated action to mark an incoming referral as under clinical/administrative review (SENT -> REVIEWING).
     Idempotent: if already REVIEWING, returns referral without error.
     """
-    h = _get_user_hospital(db, user)
+    h = _get_user_hospital(db, user, "REFERRAL_REVIEW")
     referral = db.get(ReferralRequest, referral_id)
     if not referral or referral.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Referral request not found at your hospital.")
@@ -686,7 +714,7 @@ def mark_referral_under_review(
 def accept_incoming_referral(
     referral_id: int,
     body: ReferralAcceptIn,
-    user: User = Depends(require_roles("hospital")),
+    user: User = Depends(require_hospital_permission("REFERRAL_RESPOND")),
     db: Session = Depends(get_db),
 ):
     """
@@ -709,7 +737,7 @@ def accept_incoming_referral(
 def decline_incoming_referral(
     referral_id: int,
     body: ReferralDeclineIn,
-    user: User = Depends(require_roles("hospital")),
+    user: User = Depends(require_hospital_permission("REFERRAL_RESPOND")),
     db: Session = Depends(get_db),
 ):
     """
@@ -730,7 +758,7 @@ def decline_incoming_referral(
 def request_referral_clarification(
     referral_id: int,
     body: ReferralClarificationIn,
-    user: User = Depends(require_roles("hospital")),
+    user: User = Depends(require_hospital_permission("REFERRAL_RESPOND")),
     db: Session = Depends(get_db),
 ):
     """
@@ -748,7 +776,7 @@ def request_referral_clarification(
 @router.post("/cases/{case_id}/arrival")
 def record_case_arrival(
     case_id: int,
-    user: User = Depends(require_roles("hospital")),
+    user: User = Depends(require_hospital_permission("ARRIVAL_CONFIRM")),
     db: Session = Depends(get_db),
 ):
     """Hospital confirms patient arrival and consumes reservation hold."""
@@ -761,7 +789,7 @@ def acknowledge_case_handover(
     case_id: int,
     handover_id: int = Query(...),
     remarks: str | None = None,
-    user: User = Depends(require_roles("hospital")),
+    user: User = Depends(require_hospital_permission("ARRIVAL_CONFIRM")),
     db: Session = Depends(get_db),
 ):
     """Hospital acknowledges clinical handover receipt."""

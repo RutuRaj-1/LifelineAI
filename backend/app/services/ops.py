@@ -66,7 +66,19 @@ def notify_case_users(db: Session, case: EmergencyCase, patient_msg: str, staff_
         if u and (not patient.user or u.id != patient.user.id):
             targets.append((u, f"{pname}: {patient_msg}"))
     if case.hospital_id:
-        targets += [(u, staff_msg) for u in db.query(User).filter(User.role == "hospital", User.hospital_id == case.hospital_id)]
+        from ..models import HospitalStaffMembership
+
+        staff_users = (
+            db.query(User)
+            .join(HospitalStaffMembership, HospitalStaffMembership.user_id == User.id)
+            .filter(
+                HospitalStaffMembership.hospital_id == case.hospital_id,
+                HospitalStaffMembership.membership_status == "ACTIVE",
+                HospitalStaffMembership.staff_role != "DOCTOR",
+            )
+            .all()
+        )
+        targets += [(u, staff_msg) for u in staff_users]
     if case.doctor_id:
         targets.append((db.get(Doctor, case.doctor_id).user, staff_msg))
     for user, msg in targets:

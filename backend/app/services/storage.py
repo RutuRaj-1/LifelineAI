@@ -24,6 +24,28 @@ def save_report_file(patient_id: int, filename: str, data: bytes) -> tuple[Path,
     return path, ref
 
 
+def save_institutional_document(application_id: int, filename: str, data: bytes) -> tuple[Path, str]:
+    """Stores institutional verification documents strictly isolated from patient medical reports."""
+    s = get_settings()
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", filename)[-80:] or "document"
+    rel = f"institutions/{application_id}/{uuid.uuid4().hex[:10]}_{safe}"
+    path = Path(s.upload_dir) / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path, f"local://{rel}"
+
+
+def save_doctor_credential_evidence(doctor_id: int, filename: str, data: bytes) -> tuple[Path, str]:
+    """Stores clinician credential evidence strictly isolated from patient records."""
+    s = get_settings()
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", filename)[-80:] or "credential"
+    rel = f"doctor_credentials/{doctor_id}/{uuid.uuid4().hex[:10]}_{safe}"
+    path = Path(s.upload_dir) / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path, f"local://{rel}"
+
+
 def local_path(ref: str) -> Path | None:
     return Path(get_settings().upload_dir) / ref.removeprefix("local://") if ref.startswith("local://") else None
 

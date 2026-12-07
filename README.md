@@ -4,7 +4,7 @@
 
 [![Event Verification](https://img.shields.io/badge/Off%20Campus%20Code-2J3A5Z-blue?style=for-the-badge&logo=github)](https://github.com/RutuRaj-1/LifelineAI)
 [![Build Status](https://img.shields.io/badge/Build-Passing-emerald?style=for-the-badge&logo=githubactions)](https://github.com/RutuRaj-1/LifelineAI)
-[![Tests Passing](https://img.shields.io/badge/Tests-78%2F78%20Passed%20(100%25)-success?style=for-the-badge&logo=pytest)](https://github.com/RutuRaj-1/LifelineAI)
+[![Tests Passing](https://img.shields.io/badge/Tests-93%2F93%20Passed%20(100%25)-success?style=for-the-badge&logo=pytest)](https://github.com/RutuRaj-1/LifelineAI)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%7C%20TypeScript%20%7C%20Vite-61DAFB?style=for-the-badge&logo=react)](https://github.com/RutuRaj-1/LifelineAI)
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%7C%20Python%203.14-009688?style=for-the-badge&logo=fastapi)](https://github.com/RutuRaj-1/LifelineAI)
 [![Architecture](https://img.shields.io/badge/AI%20Governance-Non--Diagnostic%20RAG-indigo?style=for-the-badge&logo=openai)](https://github.com/RutuRaj-1/LifelineAI)
@@ -202,8 +202,10 @@ npm run dev
 
 LifeLine AI starts with a **clean, unpopulated database** (zero pre-seeded hospitals, doctors, patients, reports, or emergency cases) and zero hardcoded demo logins.
 
-- **Public Self-Registration (`/register` / `POST /api/auth/register`):** Allows new **Patient** and **Family** accounts to register independently, create households, add dependent profiles with explicit caregiving authority, grant/request **23 granular permission scopes**, and manage per-member **prescriptions, timezone-aware medication reminders, care notes, shared care tasks, and appointments** inside `/family`.
-- **Clinical & Institutional Roles (`hospital`, `doctor`, `admin`):** Self-registration for institutional and clinical roles is restricted for authorization safety; in this raw-platform baseline, `hospital`, `doctor`, and `admin` accounts must be provisioned directly via authorized database/admin setup before logging in to configure hospital departments, doctor shifts, and referral queues.
+- **Public Self-Registration (`/register` / `POST /api/auth/register`):** Allows new **Patient**, **Family**, and restricted **Applicant** accounts to register independently, create households, add dependent profiles with explicit caregiving authority, grant/request **23 granular permission scopes**, and manage per-member **prescriptions, timezone-aware medication reminders, care notes, shared care tasks, and appointments** inside `/family`.
+- **Platform Administrator Bootstrap (`create-admin` CLI):** Provision the first authorized Platform Administrator on an empty migrated database using `python -m backend.app.cli create-admin --email <email> --full-name "<name>" --password "<password>"`. No hardcoded admin credentials or seed scripts exist.
+- **Hospital Onboarding & Institutional Verification (`/hospital/apply`):** Healthcare institutions apply online, upload supporting registration/license documentation into isolated private storage, respond to admin clarifications on `/admin`, and upon approval automatically activate a verified `Hospital` and `HOSPITAL_ADMIN` membership with zero fabricated departments or bed counts.
+- **Institutional Staff & Doctor Credential Governance (`/hospital` & `/doctor`):** Hospital Administrators invite staff with single-use SHA-256 tokens (`/hospital/accept-invite`) across explicit sub-roles (`HOSPITAL_ADMIN`, `RECEPTIONIST`, `RESOURCE_MANAGER`, `EMERGENCY_COORDINATOR`, `DOCTOR`). Physicians submit medical registration evidence on `/doctor` (`PENDING_REVIEW -> VERIFIED`) before gaining assignment eligibility or clinical sign-off authority.
 
 ---
 
@@ -217,11 +219,11 @@ pytest backend/tests -v
 ```
 
 ```
-89 passed across 19 isolated test modules (backend/test.db & backend/.test_uploads/)
+93 passed across 20 isolated test modules (backend/test.db & backend/.test_uploads/)
 ```
 
 - **Frontend Compilation:** `npm run build` runs with strict TypeScript checking (`tsc -b && vite build`) with **0 errors**.
-- **Migration Reversibility:** Verified reversible upgrade and downgrade across full Alembic chain (`001 -> 008 -> 001 -> base -> head`).
+- **Migration Reversibility:** Verified reversible upgrade and downgrade across full Alembic chain (`001 -> 009 -> 001 -> base -> head`).
 
 ---
 
@@ -243,17 +245,18 @@ LifeLineAI/
 ├── PROJECT.md                       # Comprehensive platform architecture & phase documentation
 ├── README.md                        # Master project documentation & event submission
 ├── alembic.ini                      # Database migration configuration
-├── alembic/                         # Reversible schema revisions (001 through 008)
+├── alembic/                         # Reversible schema revisions (001 through 009)
 │   └── versions/
 ├── backend/
 │   ├── app/
 │   │   ├── main.py                  # FastAPI application entrypoint & health endpoints
+│   │   ├── cli.py                   # Operator CLI (`create-admin`) for clean platform bootstrap
 │   │   ├── models.py                # Complete SQLAlchemy relational domain models
 │   │   ├── schemas.py               # Pydantic v2 data validation schemas
-│   │   ├── security.py              # JWT authentication & clinical RBAC dependencies
-│   │   ├── routers/                 # Modular API controllers (Patient, Households, Family Care, Doctor, Hospital, etc.)
-│   │   └── services/                # Business logic, household/access governance, reminder worker, referral & handover services
-│   ├── tests/                       # 19 test suites covering 89 unit & integration tests
+│   │   ├── security.py              # JWT authentication, sub-role RBAC & clinical credential dependencies
+│   │   ├── routers/                 # Modular API controllers (Patient, Onboarding, Staff, Admin, Doctor, Hospital, etc.)
+│   │   └── services/                # Business logic, institutional access, household governance, reminder & handover services
+│   ├── tests/                       # 20 test suites covering 93 unit & integration tests
 │   └── requirements.txt             # Python dependencies
 ├── frontend/
 │   ├── src/

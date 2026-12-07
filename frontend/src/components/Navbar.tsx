@@ -14,7 +14,7 @@ export default function Navbar() {
           <div>
             <span className="font-display text-lg font-bold tracking-tight">LifeLine AI</span>
             <span className="ml-2 hidden pill bg-white/10 text-white/80 uppercase text-[10px] tracking-wider sm:inline-flex">
-              {me.role}
+              {me.staff_role ? `${me.role} · ${me.staff_role}` : me.role}
             </span>
           </div>
           <div className="ml-2">

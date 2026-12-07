@@ -49,6 +49,12 @@ EXPECTED_DOMAIN_TABLES = EXPECTED_BASE_TABLES.union({
     "care_notes",
     "care_tasks",
     "appointments",
+    "hospital_onboarding_applications",
+    "institutional_verification_documents",
+    "hospital_verification_events",
+    "hospital_staff_memberships",
+    "hospital_staff_invitations",
+    "doctor_credentials",
 })
 
 
