@@ -4,7 +4,7 @@
 
 [![Event Verification](https://img.shields.io/badge/Off%20Campus%20Code-2J3A5Z-blue?style=for-the-badge&logo=github)](https://github.com/RutuRaj-1/LifelineAI)
 [![Build Status](https://img.shields.io/badge/Build-Passing-emerald?style=for-the-badge&logo=githubactions)](https://github.com/RutuRaj-1/LifelineAI)
-[![Tests Passing](https://img.shields.io/badge/Tests-70%2F70%20Passed%20(100%25)-success?style=for-the-badge&logo=pytest)](https://github.com/RutuRaj-1/LifelineAI)
+[![Tests Passing](https://img.shields.io/badge/Tests-78%2F78%20Passed%20(100%25)-success?style=for-the-badge&logo=pytest)](https://github.com/RutuRaj-1/LifelineAI)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%7C%20TypeScript%20%7C%20Vite-61DAFB?style=for-the-badge&logo=react)](https://github.com/RutuRaj-1/LifelineAI)
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%7C%20Python%203.14-009688?style=for-the-badge&logo=fastapi)](https://github.com/RutuRaj-1/LifelineAI)
 [![Architecture](https://img.shields.io/badge/AI%20Governance-Non--Diagnostic%20RAG-indigo?style=for-the-badge&logo=openai)](https://github.com/RutuRaj-1/LifelineAI)
@@ -217,7 +217,7 @@ pytest backend/tests -v
 ```
 
 ```
-70 passed across 16 isolated test modules (backend/test.db & backend/.test_uploads/)
+78 passed across 17 isolated test modules (backend/test.db & backend/.test_uploads/)
 ```
 
 - **Frontend Compilation:** `npm run build` runs with strict TypeScript checking (`tsc -b && vite build`) with **0 errors**.
@@ -253,7 +253,7 @@ LifeLineAI/
 │   │   ├── security.py              # JWT authentication & clinical RBAC dependencies
 │   │   ├── routers/                 # Modular API controllers (Patient, Doctor, Hospital, etc.)
 │   │   └── services/                # Business logic, referral engine, and handover services
-│   ├── tests/                       # 16 test suites covering 70 unit & integration tests
+│   ├── tests/                       # 17 test suites covering 78 unit & integration tests
 │   └── requirements.txt             # Python dependencies
 ├── frontend/
 │   ├── src/

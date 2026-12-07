@@ -64,25 +64,35 @@ def test_full_emergency_pipeline(client):
                         json={"lat": 18.521, "lng": 73.851, "emergency_type": "stroke"})
     assert r_dup.status_code == 409
 
-    # Poll until the async agent pipeline completes (generous timeout for CI)
-    deadline = time.time() + 45
+    # Poll until the async information-only AI pipeline completes (generous timeout for CI)
+    deadline = time.time() + 15
     case = None
     while time.time() < deadline:
         case = client.get(f"/api/emergency/{case_id}", headers=_auth(token)).json()
-        if case["status"] in ("ROOM_RESERVED", "DOCTOR_ASSIGNED"):
+        if case["ai_summary"] is not None:
             break
-        time.sleep(0.3)
+        time.sleep(0.2)
 
     assert case is not None
-    assert case["hospital"]["name"] == hospital_name
-    assert case["doctor"]["specialty"] == "Neurology"
-    assert "ER_BED" in case["reserved_resources"]
+    # Governed Prompt 02 invariants: AI assists with information ONLY — never assigns hospital/doctor or reserves beds
+    assert case["status"] == "CREATED"
+    assert case["hospital"] is None
+    assert case["doctor"] is None
+    assert case["reserved_resources"] == []
+    assert case["eta_minutes"] is None
     assert case["ai_summary"] is not None
     brief = case["ai_summary"]
     assert any("penicillin" in i["text"].lower() for i in brief["allergies"])
     assert all(i["evidence"] for section in
               ("major_diseases", "current_medicines", "allergies", "critical_risks") for i in brief[section])
     assert "diagnosis" not in brief["disclaimer"].lower() or "not a diagnosis" in brief["disclaimer"].lower()
+
+    # Confirm seeded hospital resources remain completely untouched
+    from app.db import SessionLocal
+    from app.models import HospitalResource
+    with SessionLocal() as db:
+        er = db.query(HospitalResource).filter_by(hospital_id=hospital_id, resource_type="ER_BED").first()
+        assert er.available == 5
 
 
 def test_family_view_hides_clinical_detail(client):

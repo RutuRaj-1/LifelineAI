@@ -1028,7 +1028,7 @@ function ActiveEmergency({ c, onChange }: { c: CaseDetail; onChange: () => void 
             </div>
           ) : (
             <p className="mt-2 text-sm text-navy-900/50">
-              Referral broadcast in progress. Coordinating with nearby facilities for immediate bed & capability reservation…
+              Emergency alert active. Awaiting clinical coordination, referral dispatch, and explicit receiving-hospital acceptance…
             </p>
           )}
         </div>

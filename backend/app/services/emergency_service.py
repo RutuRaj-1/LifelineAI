@@ -15,6 +15,7 @@ from fastapi import HTTPException, status
 from ..events import hub
 from ..models import (
     ActivityLog,
+    Doctor,
     EmergencyCase,
     EmergencyIncidentReport,
     HandoverAcknowledgement,
@@ -27,9 +28,31 @@ from ..models import (
     User,
 )
 from ..schemas import EmergencyIncidentReportIn, SOSInitiateIn
+from ..security import TERMINAL_CASE_STATUSES, can_access_case
 from . import resource_service, runner
 
 logger = logging.getLogger("lifeline.emergency_service")
+
+ALLOWED_CASE_TRANSITIONS: dict[str, set[str]] = {
+    "CREATED": {"INTAKE_IN_PROGRESS", "COORDINATION_ACTIVE", "REFERRAL_IN_PROGRESS", "COMPLETED", "CANCELLED"},
+    "INITIATED": {"INTAKE_IN_PROGRESS", "COORDINATION_ACTIVE", "REFERRAL_IN_PROGRESS", "COMPLETED", "CANCELLED"},
+    "PATIENT_IDENTIFIED": {"INTAKE_IN_PROGRESS", "COORDINATION_ACTIVE", "REFERRAL_IN_PROGRESS", "COMPLETED", "CANCELLED"},
+    "SUMMARY_GENERATED": {"INTAKE_IN_PROGRESS", "COORDINATION_ACTIVE", "REFERRAL_IN_PROGRESS", "COMPLETED", "CANCELLED"},
+    "INTAKE_IN_PROGRESS": {"COORDINATION_ACTIVE", "REFERRAL_IN_PROGRESS", "COMPLETED", "CANCELLED"},
+    "COORDINATION_ACTIVE": {"REFERRAL_IN_PROGRESS", "COMPLETED", "CANCELLED"},
+    "REFERRAL_IN_PROGRESS": {"COORDINATION_ACTIVE", "COMPLETED", "CANCELLED"},
+    "ACCEPTED": {"IN_TRANSIT", "COMPLETED", "CANCELLED"},
+    "HOSPITAL_ACCEPTED": {"IN_TRANSIT", "COMPLETED", "CANCELLED"},
+    "ROOM_RESERVED": {"IN_TRANSIT", "COMPLETED", "CANCELLED"},
+    "DOCTOR_ASSIGNED": {"IN_TRANSIT", "COMPLETED", "CANCELLED"},
+    "IN_TRANSIT": {"REFERRAL_IN_PROGRESS", "COMPLETED", "CANCELLED"},
+    "ARRIVED": {"HANDOVER_COMPLETED", "COMPLETED"},
+    "PATIENT_ARRIVED": {"HANDOVER_COMPLETED", "COMPLETED"},
+    "HANDOVER_COMPLETED": {"COMPLETED", "CLOSED"},
+    "COMPLETED": set(),
+    "CLOSED": set(),
+    "CANCELLED": set(),
+}
 
 
 def utc_now() -> datetime:
@@ -67,17 +90,7 @@ def initiate_sos(
     """
     now = utc_now()
 
-    # 1. Idempotency Check
-    if data.idempotency_key:
-        existing = (
-            db.query(EmergencyCase)
-            .filter(EmergencyCase.idempotency_key == data.idempotency_key)
-            .first()
-        )
-        if existing:
-            return existing, False
-
-    # 2. Determine Patient ID
+    # 1. Determine Patient ID (preserving initiator account identity separately from patient_id)
     patient_id: int | None = None
     if user.role == "patient":
         patient = db.query(Patient).filter(Patient.user_id == user.id).first()
@@ -100,12 +113,24 @@ def initiate_sos(
     else:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Role not authorized to initiate emergency.")
 
+    # 2. Idempotency Check (verified against resolved patient scope)
+    if data.idempotency_key:
+        existing = (
+            db.query(EmergencyCase)
+            .filter(EmergencyCase.idempotency_key == data.idempotency_key)
+            .first()
+        )
+        if existing:
+            if existing.patient_id != patient_id:
+                raise HTTPException(status.HTTP_409_CONFLICT, "Idempotency key belongs to another patient.")
+            return existing, False
+
     # 3. Prevent duplicate simultaneous active emergencies for same patient
     active_case = (
         db.query(EmergencyCase)
         .filter(
             EmergencyCase.patient_id == patient_id,
-            EmergencyCase.status.notin_(["COMPLETED", "CLOSED", "CANCELLED"]),
+            EmergencyCase.status.notin_(TERMINAL_CASE_STATUSES),
         )
         .first()
     )
@@ -115,9 +140,13 @@ def initiate_sos(
             f"An active emergency (Case #{active_case.id}) is already in progress for this patient.",
         )
 
-    # 4. Create EmergencyCase
+    # 4. Create EmergencyCase with zero autonomous hospital/doctor/resource assignment
     case = EmergencyCase(
         patient_id=patient_id,
+        hospital_id=None,
+        doctor_id=None,
+        eta_minutes=None,
+        initial_eta_minutes=None,
         emergency_type=data.emergency_type,
         symptoms=data.symptoms,
         lat=data.lat,
@@ -125,6 +154,8 @@ def initiate_sos(
         current_lat=data.lat,
         current_lng=data.lng,
         status="CREATED",
+        checklist=[],
+        reserved_resources=[],
         origin_type=data.origin_type,
         location_source=data.location_source or "DEVICE_GPS",
         location_accuracy_meters=data.location_accuracy_meters,
@@ -180,7 +211,7 @@ def initiate_sos(
 
     db.refresh(case)
 
-    # Trigger background pipeline runner
+    # Trigger non-blocking information-only AI retrieval & summary brief
     runner.start_case(case.id)
 
     broadcast_emergency_event("EMERGENCY_INITIATED", case)
@@ -205,7 +236,10 @@ def submit_incident_report(
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
 
-    if case.status in ("COMPLETED", "CLOSED", "CANCELLED"):
+    if user.role != "admin" and not can_access_case(db, user, case):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to submit incident reports for this case.")
+
+    if case.status in TERMINAL_CASE_STATUSES:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             f"Cannot submit incident reports for emergency in terminal state: {case.status}.",
@@ -302,10 +336,16 @@ def update_emergency_location(
     location_source: str = "DEVICE_GPS",
     accuracy_meters: float | None = None,
 ) -> EmergencyCase:
-    """Updates live emergency location coordinates."""
+    """Updates live emergency location coordinates with case-level authorization."""
     case = db.get(EmergencyCase, case_id)
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
+
+    if user.role != "admin" and not can_access_case(db, user, case):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to update location for this emergency case.")
+
+    if case.status in TERMINAL_CASE_STATUSES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Cannot update location in terminal status: {case.status}.")
 
     now = utc_now()
     case.current_lat = lat
@@ -336,27 +376,56 @@ def transition_status(
     new_status: str,
     reason: str | None = None,
 ) -> EmergencyCase:
-    """Enforces valid status transitions on the EmergencyCase."""
+    """Enforces authorized, valid state transitions on EmergencyCase.
+    Hospital acceptance MUST occur via referral_service.accept_referral and physical arrival via record_patient_arrival.
+    """
     case = db.get(EmergencyCase, case_id)
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
 
+    if user.role != "admin" and not can_access_case(db, user, case):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to update status for this emergency case.")
+
+    target = (new_status or "").strip().upper()
+    if target == case.status:
+        return case
+
+    if target in ("ACCEPTED", "HOSPITAL_ACCEPTED"):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Hospital acceptance cannot be set directly via status update; use referral acceptance.",
+        )
+    if target in ("ARRIVED", "PATIENT_ARRIVED"):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Patient arrival must be confirmed by the receiving hospital via the /arrival endpoint.",
+        )
+    if target in ("PATIENT_IDENTIFIED", "SUMMARY_GENERATED", "DOCTOR_ASSIGNED", "ROOM_RESERVED"):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Legacy operational status '{target}' cannot be used for direct state transitions.",
+        )
+
+    allowed = ALLOWED_CASE_TRANSITIONS.get(case.status, set())
+    if target not in allowed:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Invalid emergency state transition: {case.status} -> {target}.",
+        )
+
     now = utc_now()
     old_status = case.status
-    case.status = new_status
+    case.status = target
     case.updated_at = now
 
-    if new_status in ("COMPLETED", "CLOSED"):
+    if target in ("COMPLETED", "CLOSED"):
         case.completed_at = now
         case.case_closed_at = now
-    elif new_status == "ARRIVED":
-        case.arrived_at = now
-        case.handover_status = "ARRIVED"
 
     log = ActivityLog(
         case_id=case.id,
         event="EMERGENCY_STATUS_UPDATED",
-        detail=f"Status transitioned from {old_status} to {new_status}. {reason or ''}".strip(),
+        detail=f"Status transitioned from {old_status} to {target}. {reason or ''}".strip(),
         actor=user.full_name or user.email,
         created_at=now,
     )
@@ -365,6 +434,129 @@ def transition_status(
     db.refresh(case)
 
     broadcast_emergency_event("EMERGENCY_STATUS_UPDATED", case, extra={"previous_status": old_status})
+    return case
+
+
+def assign_doctor(
+    db: Session,
+    case_id: int,
+    doctor_id: int,
+    acting_user: User,
+) -> EmergencyCase:
+    """Explicit authorized doctor assignment within receiving hospital scope.
+    Does not mutate emergency lifecycle status or bypass hospital acceptance.
+    """
+    case = db.get(EmergencyCase, case_id)
+    doc = db.get(Doctor, doctor_id)
+    if not case or not doc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Case or doctor not found.")
+
+    if case.status in TERMINAL_CASE_STATUSES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Cannot assign doctor in terminal state: {case.status}.")
+
+    if not case.hospital_id:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Receiving hospital must explicitly accept the case before assigning a treating doctor.",
+        )
+
+    if acting_user.role == "hospital":
+        if not acting_user.hospital_id or case.hospital_id != acting_user.hospital_id or doc.hospital_id != acting_user.hospital_id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Case or doctor does not belong to your hospital.")
+    elif acting_user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to assign doctors.")
+    elif doc.hospital_id != case.hospital_id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Doctor does not belong to the accepting hospital.")
+
+    if not doc.is_available and case.doctor_id != doc.id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Doctor is not available.")
+
+    if case.doctor_id and case.doctor_id != doc.id:
+        prev = db.get(Doctor, case.doctor_id)
+        if prev:
+            prev.is_available = True
+
+    now = utc_now()
+    case.doctor_id = doc.id
+    doc.is_available = False
+    case.updated_at = now
+
+    doc_name = doc.user.full_name if doc.user else f"Doctor #{doc.id}"
+    db.add(
+        ActivityLog(
+            case_id=case.id,
+            event="DOCTOR_ASSIGNED",
+            detail=f"Dr. {doc_name} ({doc.specialty}) explicitly assigned by {acting_user.role}.",
+            actor=acting_user.full_name or acting_user.email,
+            created_at=now,
+        )
+    )
+    db.commit()
+    db.refresh(case)
+
+    broadcast_emergency_event("DoctorAssigned", case, extra={"doctor": doc_name})
+    return case
+
+
+def complete_case(db: Session, case_id: int, user: User) -> EmergencyCase:
+    """Explicit emergency closure via emergency_service:
+    - Enforces hospital / treating clinician authorization.
+    - Releases only unconsumed HELD/CONFIRMED reservations via resource_service.
+    - Frees assigned doctor availability.
+    """
+    case = db.get(EmergencyCase, case_id)
+    if not case:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
+
+    if user.role != "admin" and not can_access_case(db, user, case):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to complete this emergency case.")
+
+    if case.status in TERMINAL_CASE_STATUSES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Case is already in terminal state: {case.status}.")
+
+    now = utc_now()
+    case.status = "COMPLETED"
+    case.completed_at = now
+    case.case_closed_at = now
+    case.updated_at = now
+
+    if case.doctor:
+        case.doctor.is_available = True
+
+    # Release only unconsumed active reservation holds via resource_service
+    unconsumed = (
+        db.query(ResourceReservation)
+        .join(ReferralRequest, ResourceReservation.referral_request_id == ReferralRequest.id)
+        .filter(
+            ReferralRequest.emergency_case_id == case.id,
+            ResourceReservation.reservation_status.in_(["HELD", "CONFIRMED"]),
+        )
+        .all()
+    )
+    released_resources: list[HospitalResource] = []
+    for resv in unconsumed:
+        resource_service.release_reservation(db, resv.id, reason="Emergency case completed", commit=False)
+        if resv.hospital_resource:
+            released_resources.append(resv.hospital_resource)
+
+    db.add(
+        ActivityLog(
+            case_id=case.id,
+            event="COMPLETED",
+            detail="Case closed.",
+            actor=user.full_name or user.email,
+            created_at=now,
+        )
+    )
+    db.commit()
+    db.refresh(case)
+
+    broadcast_emergency_event("EMERGENCY_COMPLETED", case)
+    for hosp_res in released_resources:
+        db.refresh(hosp_res)
+        resource_service.broadcast_resource_update(
+            hosp_res, hosp_res.available, resource_service.calculate_freshness(hosp_res)
+        )
     return case
 
 
@@ -395,8 +587,14 @@ def record_patient_arrival(
             "Access denied: Only staff of the accepted receiving hospital can confirm patient arrival.",
         )
 
+    if case.status in TERMINAL_CASE_STATUSES:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Cannot confirm arrival for emergency case in terminal state: {case.status}.",
+        )
+
     # Idempotent return if already arrived
-    if case.status == "ARRIVED" and case.arrived_at is not None:
+    if case.status in ("ARRIVED", "PATIENT_ARRIVED") and case.arrived_at is not None:
         return case
 
     # Find the accepted referral request for this hospital
@@ -415,7 +613,7 @@ def record_patient_arrival(
             "Cannot confirm arrival: No active accepted referral request found for this hospital.",
         )
 
-    # Locate and consume reservation hold
+    # Locate and consume reservation hold inside ONE atomic commit
     reservation = (
         db.query(ResourceReservation)
         .filter(
@@ -424,11 +622,13 @@ def record_patient_arrival(
         )
         .first()
     )
+    consumed_resource = reservation.hospital_resource if reservation else None
     if reservation:
-        resource_service.consume_reservation(db, reservation.id, user_id=hospital_user.id)
+        resource_service.consume_reservation(db, reservation.id, user_id=hospital_user.id, commit=False)
 
     now = utc_now()
     case.status = "ARRIVED"
+    case.eta_minutes = 0
     case.arrived_at = now
     case.handover_status = "ARRIVED"
     case.updated_at = now
@@ -445,6 +645,13 @@ def record_patient_arrival(
     db.refresh(case)
 
     broadcast_emergency_event("PATIENT_ARRIVED", case)
+    if consumed_resource:
+        db.refresh(consumed_resource)
+        resource_service.broadcast_resource_update(
+            consumed_resource,
+            consumed_resource.available,
+            resource_service.calculate_freshness(consumed_resource),
+        )
     return case
 
 

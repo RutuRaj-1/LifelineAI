@@ -27,15 +27,15 @@ function Items({ items }: { items: BriefItem[] }) {
 export default function SummaryCard({ s }: { s: AiSummary | null | undefined }) {
   if (!s) return (
     <div className="card p-5">
-      <h3 className="font-display text-base font-semibold text-navy-900">AI emergency brief</h3>
-      <p className="mt-3 text-sm text-navy-900/60">Generating from uploaded records…</p>
+      <h3 className="font-display text-base font-semibold text-navy-900">AI Draft Emergency Brief (Unverified)</h3>
+      <p className="mt-3 text-sm text-navy-900/60">Draft brief unavailable or still processing uploaded records.</p>
     </div>
   );
   return (
     <div className="card p-5">
-      <div className="flex items-center justify-between">
-        <h3 className="font-display text-base font-semibold text-navy-900">AI emergency brief</h3>
-        <span className="pill bg-navy-900/5 text-navy-900/50">{s.generated_by}</span>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="font-display text-base font-semibold text-navy-900">AI Draft Emergency Brief (Unverified)</h3>
+        <span className="pill bg-amber-100 text-amber-800 text-[10px] font-semibold">Draft · {s.generated_by}</span>
       </div>
       {s.insufficient_records && (
         <p className="mt-2 rounded-md bg-amber-500/10 px-3 py-2 text-xs text-amber-700">

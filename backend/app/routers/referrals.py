@@ -17,11 +17,25 @@ from ..schemas import (
     ReferralCancelIn,
     ReferralClarificationAnswerIn,
 )
-from ..security import require_roles
+from ..security import can_access_case, require_roles
 from ..services import referral_service
 from ..services.serialize import referral_request_dict
 
 router = APIRouter(tags=["Referrals"])
+
+
+def _require_coordination_access(db: Session, user: User, case: EmergencyCase) -> None:
+    if user.role == "admin":
+        return
+    if user.role == "hospital":
+        if not user.hospital_id or case.hospital_id != user.hospital_id:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Access denied: Hospital staff can only coordinate outbound referrals for accepted cases at their hospital.",
+            )
+        return
+    if not can_access_case(db, user, case):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to coordinate referrals for this emergency case.")
 
 
 def utc_now() -> datetime:
@@ -47,6 +61,7 @@ def check_referral_eligibility(
     case = db.get(EmergencyCase, emergency_id)
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
+    _require_coordination_access(db, user, case)
 
     eligible_list = referral_service.get_eligible_hospitals(
         db=db,
@@ -81,6 +96,11 @@ def broadcast_case_referrals(
     Fans out individual, independent referral requests to specified receiving hospitals.
     Enforces idempotency and isolation.
     """
+    case = db.get(EmergencyCase, emergency_id)
+    if not case:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
+    _require_coordination_access(db, user, case)
+
     created_requests = referral_service.broadcast_referrals(
         db=db,
         emergency_case_id=emergency_id,
@@ -118,6 +138,8 @@ def list_case_referrals(
     case = db.get(EmergencyCase, emergency_id)
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
+    if user.role != "admin" and not can_access_case(db, user, case):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to view referrals for this emergency case.")
 
     # Automatically check expired
     referral_service.expire_stale_referrals(db, case.id)
@@ -155,6 +177,8 @@ def get_referral_detail(
     # Hospital role isolation check
     if user.role == "hospital" and user.hospital_id != referral.hospital_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied to other hospital's referral.")
+    if user.role == "doctor" and not can_access_case(db, user, referral.emergency_case):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to view this referral.")
 
     return referral_request_dict(referral, role=user.role, detail=True)
 
@@ -167,6 +191,12 @@ def respond_to_clarification(
     db: Session = Depends(get_db),
 ):
     """Doctor or Coordinator responds to a hospital's clarification request."""
+    referral = db.get(ReferralRequest, referral_id)
+    if not referral:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Referral request not found.")
+    if not (user.role == "doctor" and referral.requested_by_user_id == user.id):
+        _require_coordination_access(db, user, referral.emergency_case)
+
     updated = referral_service.provide_clarification(
         db=db,
         referral_id=referral_id,
@@ -184,6 +214,12 @@ def cancel_case_referral(
     db: Session = Depends(get_db),
 ):
     """Authorized clinician/coordinator cancels an active referral request and safely releases any held reservation."""
+    referral = db.get(ReferralRequest, referral_id)
+    if not referral:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Referral request not found.")
+    if not (user.role == "doctor" and referral.requested_by_user_id == user.id):
+        _require_coordination_access(db, user, referral.emergency_case)
+
     reason = body.reason if body else None
     cancelled = referral_service.cancel_referral(
         db=db,

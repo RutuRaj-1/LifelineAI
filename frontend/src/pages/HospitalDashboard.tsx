@@ -32,6 +32,8 @@ interface Resource {
   resource_type: string;
   total: number;
   available: number;
+  usable_capacity?: number;
+  freshness_status?: string;
 }
 
 type TabKey = "queue" | "referrals" | "resources" | "profile" | "departments" | "capabilities";
@@ -281,8 +283,13 @@ export default function HospitalDashboard() {
 
   async function assign(doctorId: number) {
     if (!selected) return;
-    await api.post("/doctor/assign", { case_id: selected.id, doctor_id: doctorId });
-    refreshQueue();
+    setQueueError(null);
+    try {
+      await api.post("/doctor/assign", { case_id: selected.id, doctor_id: doctorId });
+      refreshQueue();
+    } catch (err: unknown) {
+      setQueueError(err instanceof Error ? err.message : "Failed to assign doctor");
+    }
   }
 
   async function handleSaveProfile(e: React.FormEvent) {
@@ -597,10 +604,13 @@ export default function HospitalDashboard() {
             {resources.map((r) => (
               <div key={r.resource_type} className="card p-3 text-center">
                 <p className="text-lg font-semibold text-navy-900">
-                  {r.available}
+                  {r.usable_capacity ?? r.available}
                   <span className="text-xs text-navy-900/40">/{r.total}</span>
                 </p>
                 <p className="text-xs text-navy-900/50">{r.resource_type.replace("_", " ")}</p>
+                {r.freshness_status && r.freshness_status !== "FRESH" && (
+                  <p className="mt-0.5 text-[10px] font-medium text-amber-700">{r.freshness_status}</p>
+                )}
               </div>
             ))}
             {!resources.length && !loadingQueue && (

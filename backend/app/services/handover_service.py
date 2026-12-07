@@ -28,6 +28,7 @@ from ..models import (
     PatientClinicalFact,
     User,
 )
+from ..security import can_access_case
 from .emergency_service import broadcast_emergency_event
 
 logger = logging.getLogger("lifeline.handover_service")
@@ -73,6 +74,8 @@ def generate_clinical_handover(
     case = db.get(EmergencyCase, case_id)
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
+    if generating_user is not None and generating_user.role != "admin" and not can_access_case(db, generating_user, case):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to generate clinical handover for this case.")
 
     patient = case.patient
     now = utc_now()
@@ -295,6 +298,12 @@ def approve_clinical_handover(
             "Access denied: Clinical authority required. Only qualified physicians can approve clinical handovers.",
         )
 
+    if not can_access_case(db, doctor_user, handover.emergency_case):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Access denied: Doctor is not authorized for this emergency case.",
+        )
+
     if handover.status not in ("PENDING_REVIEW", "DRAFT"):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -363,6 +372,12 @@ def reject_clinical_handover(
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "Access denied: Only authorized physicians or coordinators can reject handovers.",
+        )
+
+    if doctor_user.role != "admin" and not can_access_case(db, doctor_user, handover.emergency_case):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Access denied: Doctor is not authorized for this emergency case.",
         )
 
     now = utc_now()

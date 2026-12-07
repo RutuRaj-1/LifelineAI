@@ -3,7 +3,7 @@
 > **Core Principle:** *Move Information Before the Patient, Not After.*  
 > **System Category:** Agentic AI-Powered Emergency Healthcare Readiness, Referral Coordination & Clinical Continuity Platform  
 > **Repository:** `https://github.com/RutuRaj-1/LifelineAI.git` (`main` branch, Zero-Docker native runtime)  
-> **API Version:** `0.6.0` | **Status:** Development Series 2.0 — Clean Raw Platform Baseline (70/70 Backend Tests Passing, Strict TypeScript Build Passing)
+> **API Version:** `0.6.0` | **Status:** Development Series 2.0 — Authoritative Operational Architecture (78/78 Backend Tests Passing, Strict TypeScript Build Passing)
 
 ---
 
@@ -219,16 +219,12 @@ LifeLine AI supports two complementary SOS paths mounted under `/api/emergency`:
   - Enforces **idempotency** via `idempotency_key` (network retries return the existing case without duplication) and **active-case collision guard** (`HTTP 409 Conflict` if an active episode already exists).
   - Records GPS coordinates, `location_source`, and `location_accuracy_meters`.
   - Records initial symptoms as the first append-only `EmergencyIncidentReport`.
-- **Automated 6-Agent Pipeline (`POST /api/emergency` via `runner.start_case`):**
-  Spawns `ai/graph.py:build_pipeline()` (LangGraph `StateGraph` with sequential fallback) asynchronously on FastAPI's event loop:
+- **Information-Only AI Pipeline (`runner.start_case` via `ai/graph.py:build_pipeline`):**
+  Spawns a non-blocking 3-node information-only graph (`emergency_agent` rule priority -> `medical_agent` consent-gated retrieval -> `summary_agent` evidence-cited draft brief). AI execution **never** selects hospitals, assigns doctors, mutates `HospitalResource` capacity, or advances operational emergency state:
   ```
-  CREATED ─▶ EmergencyAgent (validate coords + P1..P3 rule priority) ─▶ PATIENT_IDENTIFIED
-          ─▶ HospitalAgent.route (capability match + nearest haversine) ─▶ WebSocket: HospitalAlerted
-          ─▶ MedicalAgent (load reports ONLY if consent_ai_summary=True)
-          ─▶ SummaryAgent (chunk ─▶ embed ─▶ FAISS/NumPy top-k ─▶ extractive/OpenAI brief) ─▶ SUMMARY_GENERATED
-          ─▶ DoctorAgent (specialty mapping + prep checklist + assign doctor) ─▶ DOCTOR_ASSIGNED
-          ─▶ HospitalAgent.reserve (decrement required beds/scanners) ─▶ ROOM_RESERVED
-          ─▶ NotificationAgent (dashboard notifications + logged push/SMS mock) ─▶ PipelineComplete
+  CREATED (SOS persisted, hospital_id=None, doctor_id=None)
+    ├──▶ [Async Info-Only AI] EmergencyAgent (priority) ─▶ MedicalAgent (consented reports) ─▶ SummaryAgent (draft ai_summary)
+    └──▶ [Governed Coordination] Handover Draft/Approval ─▶ Eligibility ─▶ Multi-Hospital Referral ─▶ Explicit Accept + Reservation ─▶ Arrival ─▶ Continuity
   ```
 - **Live Field Incident Intake & Amendments:** Bystanders, family, patients, or clinicians post live updates via `POST /api/emergency/{case_id}/incidents`. Corrections (`POST .../incidents/{incident_id}/corrections`) link via `parent_report_id` while preserving the original raw observation.
 
@@ -325,7 +321,7 @@ Every authenticated session routes strictly to its role-gated workspace:
 Verified directly on `main` prior to finalizing this specification:
 
 ### 7.1 Backend Test Suite (`pytest backend/tests -v`)
-**Result:** **70 passed (100% pass rate)** across 16 isolated test files (with synthetic fixtures strictly confined to `backend/tests/` and isolated `backend/test.db` + `backend/.test_uploads/`):
+**Result:** **78 passed (100% pass rate)** across 17 isolated test files (with synthetic fixtures strictly confined to `backend/tests/` and isolated `backend/test.db` + `backend/.test_uploads/`):
 
 | Test File | Tests | Verified Scope |
 |---|:---:|---|
@@ -336,20 +332,20 @@ Verified directly on `main` prior to finalizing this specification:
 | `test_domain_integrity.py` | 4 | Unique department codes, negative resource counts, positive reservations, duplicate idempotency keys |
 | `test_domain_models.py` | 3 | Department/capability relationships, patient facts + provenance, referral + reservation chain |
 | `test_emergency_orchestration.py` | 8 | Read-only referral GET invariant, concurrent accept conflict & rollback, SOS idempotency, handover & arrival |
-| `test_emergency_pipeline.py` | 2 | Offline LangGraph end-to-end pipeline + family redaction check |
+| `test_emergency_pipeline.py` | 2 | Non-mutating AI information pipeline + family redaction check |
 | `test_hospital_registry.py` | 5 | Public registry discovery, profile submission, departments, capabilities verification, RBAC |
 | `test_migrations.py` | 1 | Full Alembic reversible chain `001 -> ... -> 006 -> 001 -> base -> head` on isolated DB |
 | `test_operational_resources.py` | 5 | Usable capacity formula, freshness windows, staff attestations, reservation lifecycle, tenant isolation |
 | `test_patient_intelligence.py` | 5 | Health vault, clinical facts CRUD, provenance immutability, longitudinal timeline, IDOR isolation |
 | `test_pilot_e2e_and_security.py` | 4 | Master 14-step E2E emergency lifecycle journey, IDOR, malicious/oversized upload block, prompt injection defense |
 | `test_post_emergency.py` | 6 | Outcome recording/amendments, discharge OCR, summary approval gate, med reconciliation promotion, follow-ups |
+| `test_prompt02_architecture_and_safety.py` | 8 | SOS unassigned creation + AI failure isolation, agent mutation blocks, zero/unknown/stale capacity guards, atomic acceptance rollback, state machine, RBAC & Firebase rules |
 | `test_referral_engine.py` | 7 | Eligibility discovery, parallel broadcast idempotency, inbox isolation, clarification, decline, cancel release |
 | `test_referral_integrity.py` | 2 | Single accepted invariant across multiple referrals + audit history preservation |
-| **Total** | **70** | **All 70 tests passing (isolated SQLite & temp upload test harness)** |
+| **Total** | **78** | **All 78 tests passing (isolated SQLite & temp upload test harness)** |
 
 ### 7.2 Frontend Type-Check & Production Build (`npm run build`)
-- Executed `tsc -b && vite build` in `frontend/`: **52 modules transformed**, compiled in **1.35s** with **0 errors**.
-- Output bundle (`frontend/dist/`): `index.html` (`0.84 kB`), `index-*.css` (`44.79 kB`), `index-*.js` (`375.55 kB`).
+- Executed `tsc -b && vite build` in `frontend/`: **52 modules transformed** with **0 errors**.
 
 ---
 
@@ -412,9 +408,22 @@ Verified directly on `main` prior to finalizing this specification:
   - `backend/tests/test_db_lifecycle.py`: added `test_demo_endpoints_removed_and_public_registry_starts_clean`.
   - `.github/workflows/ci.yml`: replaced `python database/seed.py` step with `alembic upgrade head`.
   - `.gitignore`: added `.pytest_cache/`, `*.db`, `*.db-wal`, `*.db-shm`, `*.bak`, `backend/.test_uploads/`.
-- **Known Architectural Items Intentionally Deferred to Later Series 2.0 Prompts:**
-  - `emergency_service.initiate_sos()` still launches `runner.start_case()`, where `DbServices` (`pipeline_services.py`) auto-selects hospitals and mutates `HospitalResource.available` independently of the multi-hospital referral / `ResourceReservation` engine.
-  - `frontend/src/lib/firebase.ts` remains initialized but unwired to React views (`backend/app/auth` uses JWT + SQLite/SQLAlchemy).
-  - Self-registration supports `patient`/`family` only; UI/API workflows for institutional onboarding of `hospital`, `doctor`, and `admin` roles remain deferred to subsequent phases.
-- **Synthetic-Data Clinical Workflow Pilot:** **READY** — Strict role isolation, `require_clinical_authority` gates, non-diagnostic AI enforcement, atomic referral locking, and Alembic migration chain verified.
-- **Live Hospital Production Deployment:** **CONDITIONAL** — Production rollout requires connecting live PostgreSQL HA instances, enabling HTTPS/WSS TLS termination, deploying authenticated Firebase custom-token claims matching JWT roles in `firestore.rules`, integrating institutional HL7/FHIR EHR feeds, and completing HIPAA/DISHA clinical compliance audits.
+    - **Institutional & Governance Hardening Note:** Checked-in `firestore.rules` and `storage.rules` deny client access by default (`allow read, write: if false;`) while FastAPI + SQLAlchemy/JWT serves all active workflows; remote Firebase project rules require owner-controlled verification/deployment before enabling Firebase clients. Institutional account provisioning (`hospital`/`doctor`/`admin` registration UI/API) remains scheduled for **Prompt 05**.
+
+---
+
+## 10. Development Series 2.0 — Prompt 02/11: Critical Architecture Correction & Emergency Pipeline Stabilization
+
+- **Previous Architectural Conflicts Resolved:**
+  - The legacy background pipeline (`runner.start_case` -> `ai/graph.py` -> `DbServices`) previously bypassed hospital referral consent and transactional reservations by autonomously picking hospitals (`route_hospital`), assigning doctors (`assign_doctor` -> `ops.set_doctor` overwriting status to `DOCTOR_ASSIGNED`), and directly decrementing `HospitalResource.available` (`ops.reserve_resource`).
+  - `referral_service.accept_referral` previously committed `create_reservation_hold` and `confirm_reservation` before committing referral acceptance, risking orphaned `CONFIRMED` holds on `IntegrityError`; `referral_service.get_eligible_hospitals` evaluated `res.staffed_capacity or res.total`, causing `0` or `None` staffed capacity to fall back to physical capacity.
+- **Updated Authoritative Execution Flow & Ownership:**
+  - **SOS (`emergency_service.initiate_sos`):** Both `/api/emergency` and `/api/emergency/sos` create a `CREATED` emergency case with `hospital_id = None`, `doctor_id = None`, `eta_minutes = None`, `reserved_resources = []`, strict patient-scoped `idempotency_key` validation, and separate patient vs initiator logging before spawning non-blocking info-only AI retrieval.
+  - **AI Execution Boundaries (`ai/agents.py`, `ai/graph.py`, `pipeline_services.py`, `runner.py`):** `build_pipeline()` runs strictly `EmergencyAgent` -> `MedicalAgent` -> `SummaryAgent`. Operational methods (`DbServices.route_hospital`, `assign_doctor`, `reserve`, `set_status`, and `HospitalAgent.route/reserve`) raise `RuntimeError`. `DoctorAgent.run()` computes advisory suggestions only. AI failures log `AI_PIPELINE_FAILED` without blocking SOS or fabricating summaries.
+  - **Capacity Calculation Corrections (`resource_service.py`, `serialize.py`, `referral_service.py`):** `calculate_usable_capacity()` returns `0` whenever `staffed_capacity is None` or `<= 0`, or when `operational_status` is non-functional/unstaffed/suspended/unknown; removed `0 or total` fallback in eligibility and serializer; `create_reservation_hold()` enforces `is_resource_reservable()` (`FRESH`, confirmed staffed capacity `> 0`) and rejects reused `idempotency_key` payloads that differ (`409 Conflict`).
+  - **Referral Acceptance & Reservation Transaction Guarantees (`resource_service.py`, `referral_service.py`, `emergency_service.py`):** `create_reservation_hold`, `confirm_reservation`, `release_reservation`, and `consume_reservation` support `commit=False` so `accept_referral`, `cancel_referral`, `record_patient_arrival`, and `complete_case` execute as single atomic commits (with `.with_for_update()` row locking on PostgreSQL dialects and conditional unique index `uq_case_single_active_accepted`). Events emit strictly post-commit.
+  - **Emergency State Transition Matrix (`emergency_service.py`):** `ALLOWED_CASE_TRANSITIONS` enforces legal progression (`CREATED`/`INITIATED` -> `INTAKE_IN_PROGRESS` / `COORDINATION_ACTIVE` / `REFERRAL_IN_PROGRESS` -> `ACCEPTED` [via referral accept only] -> `IN_TRANSIT` -> `ARRIVED` [via `/arrival` only] -> `HANDOVER_COMPLETED` -> `COMPLETED`/`CLOSED`). Explicit doctor assignment (`emergency_service.assign_doctor`) preserves existing operational status (`ACCEPTED`, `ARRIVED`, etc.).
+  - **API Authorization & Security (`security.py`, `routers/`, `events.py`, `firestore.rules`, `storage.rules`):** Added `can_access_case` and updated `GET /api/doctor/cases` & `Hub._visible` so coordinating doctors access unassigned active SOS emergencies without auto-assignment, while cross-patient/cross-hospital IDOR and unrelated-doctor handover approvals are blocked (`403`). Refactored `/api/hospital/reserve` and `/api/emergency/{id}/complete` to delegate through `resource_service` and `emergency_service`. Checked-in `firestore.rules` and `storage.rules` set to `allow read, write: if false;`.
+  - **Frontend Compatibility (`SummaryCard.tsx`, `PatientHome.tsx`, `HospitalDashboard.tsx`, `DoctorDashboard.tsx`):** Updated labels for AI drafts ("AI Draft Emergency Brief (Unverified)"), explicit unaccepted SOS messaging, hospital usable-capacity freshness display, and handover missing-information warning rendering.
+  - **Regression Coverage & Verification:** Updated `backend/tests/test_emergency_pipeline.py` to assert non-mutating AI execution and added 8 regression tests in `backend/tests/test_prompt02_architecture_and_safety.py`. Verified **78/78 backend tests passing**, `npm run build` (**52 modules**, **0 errors**), `python -m compileall -q backend/app ai` (**0 errors**), and untouched empty `backend/lifeline.db` (**0** business rows).
+  - **Remaining Architectural Limitations:** Single-process in-memory WebSocket hub (`events.py`) does not fan out across multi-worker processes; external EMS coordinator role granularity and dedicated institutional provisioning (`hospital`/`doctor`/`admin` onboarding UI) depend on Prompt 05/07/08; SQLite concurrency tests reflect SQLite single-writer locking rather than live PostgreSQL execution.

@@ -24,34 +24,37 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 ## Emergency
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| POST | `/emergency` | patient | Triggers SOS → starts the async agent pipeline |
+| POST | `/emergency` | patient, family, doctor, admin | Initiates unassigned SOS (`CREATED`) + triggers information-only AI brief |
+| POST | `/emergency/sos` | patient, family, doctor, admin | Idempotent SOS initiation (`CREATED`, `hospital_id=None`, `doctor_id=None`) |
 | GET | `/emergency/active` | patient, family | Current active case, or `null` |
-| GET | `/emergency/{id}` | consent-checked | Full case (family view omits symptoms/AI summary) |
-| GET | `/emergency/{id}/timeline` | consent-checked | Ordered activity log |
-| PUT | `/emergency/{id}/location` | patient | Manual GPS ping |
-| POST | `/emergency/{id}/checklist` | doctor, hospital | `{ index, done }` |
-| POST | `/emergency/{id}/complete` | doctor, hospital | Closes the case, releases resources |
+| GET | `/emergency/{id}` | case-access checked | Full case (family view omits symptoms/AI summary) |
+| GET | `/emergency/{id}/timeline` | case-access checked | Ordered activity log |
+| PATCH/PUT | `/emergency/{id}/location` | case-access checked | Explicit patient/clinician GPS ping |
+| POST | `/emergency/{id}/status` | case-access checked | Enforces canonical emergency state transition matrix |
+| POST | `/emergency/{id}/arrival` | receiving hospital | Confirms physical patient arrival & consumes reservation hold atomically |
+| POST | `/emergency/{id}/checklist` | doctor, hospital (case-scoped) | `{ index, done }` |
+| POST | `/emergency/{id}/complete` | doctor, hospital, admin (case-scoped) | Closes case, releases unconsumed reservation holds |
 
 ## Doctor
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | GET | `/doctors` | hospital, doctor | `?hospital_id=&specialty=` |
-| POST | `/doctor/assign` | hospital | `{ case_id, doctor_id }` |
-| GET | `/doctor/cases` | doctor | Own assigned cases |
+| POST | `/doctor/assign` | hospital | Explicit physician assignment after hospital acceptance (preserves case status) |
+| GET | `/doctor/cases` | doctor | Cases at doctor's hospital/assigned OR unassigned active SOS cases for coordination |
 
 ## Hospital
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| GET | `/hospital/resources` | hospital, doctor | Bed/OT/scanner counts |
-| POST | `/hospital/reserve` | hospital | `{ case_id, resource_type }` |
-| GET | `/hospital/queue` | hospital | Active cases, priority-sorted |
+| GET | `/hospital/resources` | hospital, doctor | Usable capacity (`staffed - occupied - maintenance - holds`), freshness, status |
+| POST | `/hospital/reserve` | hospital | `{ case_id, resource_type }` -> delegates to `resource_service` (requires accepted referral) |
+| GET | `/hospital/queue` | hospital | Active accepted cases, priority-sorted |
 | GET | `/hospital/cases/history` | hospital | Last 50 completed cases |
 
 ## AI
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| POST | `/ai/summary` | consent-checked, not family | `{ patient_id, reported? }` → evidence-backed brief |
-| POST | `/ai/recommend` | consent-checked | `{ case_id }` or `{ emergency_type }` → specialty + checklist |
+| POST | `/ai/summary` | consent-checked, not family | Read-only: `{ patient_id, reported? }` → evidence-backed draft brief |
+| POST | `/ai/recommend` | case-access checked, not family | Read-only: `{ case_id }` or `{ emergency_type }` → non-binding specialty + checklist |
 
 ## Notifications
 | Method | Path | Auth | Notes |
@@ -60,12 +63,12 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 | POST | `/notifications/{id}/read` | any | Mark read |
 
 ## WebSocket
-`GET /ws?token=<jwt>` — role-scoped live events: `PatientIdentified`, `HospitalAlerted`, `SummaryGenerated`,
-`DoctorAssigned`, `RoomReserved`, `EtaUpdated`, `PatientArrived`, `NotificationsSent`, `ResourceUpdated`.
+`GET /ws?token=<jwt>` — role-scoped live events emitted strictly **after** DB commit: `EMERGENCY_INITIATED`, `SummaryGenerated`, `INCIDENT_REPORT_RECEIVED`, `REFERRAL_DISPATCHED`, `REFERRAL_ACCEPTED`, `REFERRAL_DECLINED`, `REFERRAL_CANCELLED`, `RESOURCE_STATUS_UPDATED`, `DoctorAssigned`, `PATIENT_ARRIVED`, `HANDOVER_GENERATED`, `HANDOVER_APPROVED`, `EMERGENCY_COMPLETED`.
 Each frame carries ids only (`case_id`, `patient_id`, `hospital_id`, `status`); clients re-fetch the relevant
 REST endpoint, which re-applies permission checks server-side.
 
 ## Emergency status flow
 ```
-CREATED → PATIENT_IDENTIFIED → SUMMARY_GENERATED → DOCTOR_ASSIGNED → ROOM_RESERVED → PATIENT_ARRIVED → COMPLETED
+CREATED ─▶ [INTAKE_IN_PROGRESS / COORDINATION_ACTIVE] ─▶ REFERRAL_IN_PROGRESS ─▶ ACCEPTED ─▶ [IN_TRANSIT] ─▶ ARRIVED ─▶ [HANDOVER_COMPLETED] ─▶ COMPLETED
 ```
+*(Legacy status values `INITIATED`, `PATIENT_IDENTIFIED`, `SUMMARY_GENERATED`, `DOCTOR_ASSIGNED`, `ROOM_RESERVED`, and `PATIENT_ARRIVED` remain recognized read-only for backward compatibility.)*

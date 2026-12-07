@@ -28,9 +28,8 @@ from ..schemas import (
     LocationIn,
     SOSInitiateIn,
 )
-from ..security import can_access_patient, current_user, require_clinical_authority, require_roles
+from ..security import can_access_case, can_access_patient, current_user, require_clinical_authority, require_roles
 from ..services import emergency_service, handover_service, ops
-from ..services.runner import start_case
 from ..services.serialize import (
     case_dict,
     clinical_handover_dict,
@@ -217,6 +216,9 @@ def get_incident(
     rep = db.get(EmergencyIncidentReport, incident_id)
     if not rep or rep.emergency_case_id != case_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Incident report not found")
+    c = db.get(EmergencyCase, case_id)
+    if user.role != "admin" and not can_access_case(db, user, c):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed to view this incident report")
     return incident_report_dict(rep)
 
 
@@ -293,6 +295,8 @@ def get_handover_version(
     h = db.get(ClinicalHandover, handover_id)
     if not h or h.emergency_case_id != case_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Clinical handover not found")
+    if user.role != "admin" and not can_access_case(db, user, h.emergency_case):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed to view this clinical handover")
     return clinical_handover_dict(h, role=user.role)
 
 
@@ -371,6 +375,8 @@ def update_checklist(
     c = db.get(EmergencyCase, case_id)
     if not c:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found")
+    if not can_access_case(db, user, c):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed to update checklist for this case")
     idx = body.get("index")
     items = list(c.checklist or [])
     if idx is None or not (0 <= idx < len(items)):
@@ -391,18 +397,8 @@ def update_checklist(
 @router.post("/{case_id}/complete")
 def complete_case(
     case_id: int,
-    user: User = Depends(require_roles("hospital", "doctor")),
+    user: User = Depends(require_roles("hospital", "doctor", "admin")),
     db: Session = Depends(get_db),
 ):
-    c = db.get(EmergencyCase, case_id)
-    if not c:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found")
-    c.status = "COMPLETED"
-    c.completed_at = datetime.now(timezone.utc)
-    c.case_closed_at = datetime.now(timezone.utc)
-    if c.doctor:
-        c.doctor.is_available = True
-    ops.release_resources(db, c)
-    ops.log_event(db, case_id, "COMPLETED", "Case closed", user.role)
-    db.commit()
+    c = emergency_service.complete_case(db, case_id, user)
     return case_dict(c, user.role, detail=True)

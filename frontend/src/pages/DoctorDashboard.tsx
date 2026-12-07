@@ -740,11 +740,12 @@ export default function DoctorDashboard() {
                       </div>
 
                       {/* Incompleteness / Missing Data Warnings */}
-                      {handover.handover_data?.missing_data_warnings && handover.handover_data.missing_data_warnings.length > 0 && (
+                      {(handover.handover_data?.missing_and_uncertain_information?.length > 0 ||
+                        handover.handover_data?.missing_data_warnings?.length > 0) && (
                         <div className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900 border border-amber-200">
                           <strong>⚠️ Incomplete Data Warnings:</strong>
                           <ul className="mt-1 list-disc list-inside space-y-0.5">
-                            {handover.handover_data.missing_data_warnings.map((w: string, idx: number) => (
+                            {(handover.handover_data.missing_and_uncertain_information || handover.handover_data.missing_data_warnings || []).map((w: string, idx: number) => (
                               <li key={idx}>{w}</li>
                             ))}
                           </ul>
@@ -902,6 +903,12 @@ export default function DoctorDashboard() {
                                 {/* Freshness Badge */}
                                 {h.resource_summary && (
                                   <FreshnessBadge status={h.resource_summary.freshness_status} />
+                                )}
+
+                                {!h.is_eligible && (
+                                  <span className="pill bg-rose-50 text-rose-700 text-[10px]">
+                                    {h.eligibility_status.replace(/_/g, " ")}
+                                  </span>
                                 )}
 
                                 {h.is_dispatched && (

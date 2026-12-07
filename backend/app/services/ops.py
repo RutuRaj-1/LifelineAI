@@ -24,34 +24,22 @@ def event_info(c: EmergencyCase) -> dict:
 
 
 def reserve_resource(db: Session, case: EmergencyCase, rtype: str) -> bool:
-    """Atomic decrement (UPDATE ... WHERE available > 0) so concurrent reservations cannot oversell."""
-    if not case.hospital_id:
-        return False
-    n = (db.query(HospitalResource)
-         .filter(HospitalResource.hospital_id == case.hospital_id, HospitalResource.resource_type == rtype,
-                 HospitalResource.available > 0)
-         .update({HospitalResource.available: HospitalResource.available - 1}, synchronize_session=False))
-    if n and rtype not in (case.reserved_resources or []):
-        case.reserved_resources = [*(case.reserved_resources or []), rtype]
-    return bool(n)
+    """Disabled legacy capacity mutation; use resource_service reservation lifecycle."""
+    raise RuntimeError("Direct HospitalResource.available mutation is disabled; use resource_service.")
 
 
 def release_resources(db: Session, case: EmergencyCase) -> None:
-    for rtype in case.reserved_resources or []:
-        db.query(HospitalResource).filter(
-            HospitalResource.hospital_id == case.hospital_id, HospitalResource.resource_type == rtype,
-            HospitalResource.available < HospitalResource.total
-        ).update({HospitalResource.available: HospitalResource.available + 1}, synchronize_session=False)
+    """Disabled legacy capacity mutation; use resource_service.release_reservation."""
+    raise RuntimeError("Direct HospitalResource.available release is disabled; use resource_service.")
 
 
 def set_doctor(db: Session, case: EmergencyCase, doctor: Doctor, actor: str = "system") -> None:
+    """Deprecated compatibility wrapper; does not advance emergency case status."""
     if case.doctor_id and case.doctor_id != doctor.id:
         prev = db.get(Doctor, case.doctor_id)
         if prev:
             prev.is_available = True
     case.doctor_id, doctor.is_available = doctor.id, False
-    if status_idx(case.status) < status_idx("DOCTOR_ASSIGNED"):
-        case.status = "DOCTOR_ASSIGNED"
     log_event(db, case.id, "DOCTOR_ASSIGNED", f"Dr. {doctor.user.full_name} ({doctor.specialty}) assigned", actor)
 
 
@@ -89,5 +77,11 @@ def create_case(db: Session, patient_id: int, lat: float, lng: float, etype: str
 
 
 def active_case(db: Session, patient_id: int) -> EmergencyCase | None:
-    return db.query(EmergencyCase).filter(EmergencyCase.patient_id == patient_id,
-                                          EmergencyCase.status != "COMPLETED").first()
+    return (
+        db.query(EmergencyCase)
+        .filter(
+            EmergencyCase.patient_id == patient_id,
+            EmergencyCase.status.notin_(["COMPLETED", "CLOSED", "CANCELLED"]),
+        )
+        .first()
+    )

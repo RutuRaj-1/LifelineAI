@@ -3,8 +3,7 @@ from __future__ import annotations
 
 from typing import Any, TypedDict
 
-from .agents import (DoctorAgent, EmergencyAgent, HospitalAgent, MedicalAgent, NotificationAgent, Services,
-                     SummaryAgent)
+from .agents import EmergencyAgent, MedicalAgent, Services, SummaryAgent
 from .rag import RagPipeline
 
 
@@ -27,20 +26,18 @@ class PipelineState(TypedDict, total=False):
 
 
 def build_pipeline(svc: Services, rag: RagPipeline, api_key: str = "", model: str = ""):
+    """Information-only emergency intelligence pipeline.
+
+    Retrieves consented medical records and generates an evidence-backed draft summary
+    without mutating hospital assignment, doctor assignment, reservations, or case state.
+    """
     emergency, medical, summary = EmergencyAgent(), MedicalAgent(), SummaryAgent(rag, api_key, model)
-    doctor, hospital, notify = DoctorAgent(), HospitalAgent(), NotificationAgent()
 
     async def n_emergency(s): return await emergency.run(s, svc)
-    async def n_route(s): return await hospital.route(s, svc)
     async def n_medical(s): return await medical.run(s, svc)
     async def n_summary(s): return await summary.run(s, svc)
-    async def n_doctor(s): return await doctor.run(s, svc)
-    async def n_reserve(s): return await hospital.reserve(s, svc)
-    async def n_notify(s): return await notify.run(s, svc)
 
-    order = [("emergency_agent", n_emergency), ("hospital_route", n_route), ("medical_agent", n_medical),
-             ("summary_agent", n_summary), ("doctor_agent", n_doctor), ("hospital_reserve", n_reserve),
-             ("notification_agent", n_notify)]
+    order = [("emergency_agent", n_emergency), ("medical_agent", n_medical), ("summary_agent", n_summary)]
     try:
         from langgraph.graph import END, StateGraph
 
@@ -48,10 +45,9 @@ def build_pipeline(svc: Services, rag: RagPipeline, api_key: str = "", model: st
         for name, fn in order:
             g.add_node(name, fn)
         g.set_entry_point(order[0][0])
-        g.add_conditional_edges("emergency_agent", lambda s: END if s.get("error") else "hospital_route")
-        for (a, _), (b, _) in list(zip(order, order[1:]))[1:]:
-            g.add_edge(a, b)
-        g.add_edge(order[-1][0], END)
+        g.add_conditional_edges("emergency_agent", lambda s: END if s.get("error") else "medical_agent")
+        g.add_edge("medical_agent", "summary_agent")
+        g.add_edge("summary_agent", END)
         graph = g.compile()
 
         class LangGraphRunner:

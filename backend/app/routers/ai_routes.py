@@ -8,7 +8,7 @@ from ai.summarizer import build_brief
 from ..config import get_settings
 from ..db import get_db
 from ..models import EmergencyCase, MedicalReport, User
-from ..security import can_access_patient, current_user
+from ..security import can_access_case, can_access_patient, current_user
 from ..services.runner import get_rag
 
 router = APIRouter(prefix="/ai", tags=["AI"])
@@ -28,10 +28,15 @@ def generate_summary(body: dict, user: User = Depends(current_user), db: Session
 
 @router.post("/recommend")
 def recommend_specialist(body: dict, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Read-only, non-binding advisory recommendation. Never mutates case, hospital, doctor, or resources."""
     case = db.get(EmergencyCase, body.get("case_id")) if body.get("case_id") else None
+    if body.get("case_id") and not case:
+        raise HTTPException(404, "Emergency case not found")
     etype = case.emergency_type if case else body.get("emergency_type")
     if not etype:
         raise HTTPException(400, "Provide case_id or emergency_type")
-    if case and not can_access_patient(db, user, case.patient_id):
+    if case and user.role != "admin" and not can_access_case(db, user, case):
         raise HTTPException(403, "Not allowed")
+    if user.role == "family":
+        raise HTTPException(403, "Family users cannot query clinical recommendations")
     return DoctorAgent.recommend(etype, case.ai_summary if case else None)

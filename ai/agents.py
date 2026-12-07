@@ -28,29 +28,25 @@ PREP = {  # logistics preparation only - never treatment instructions
 
 
 class Services(Protocol):  # implemented by backend/app/services/pipeline_services.py
-    async def set_status(self, case_id: int, status: str, detail: str, event: str) -> None: ...
     async def log(self, case_id: int, event: str, detail: str) -> None: ...
-    async def route_hospital(self, case_id: int) -> dict: ...
+    async def save_priority(self, case_id: int, priority: int) -> None: ...
     async def load_reports(self, patient_id: int) -> list[dict]: ...
     async def save_summary(self, case_id: int, brief: dict) -> None: ...
-    async def assign_doctor(self, case_id: int, specialty: str, checklist: list[dict]) -> dict | None: ...
-    async def reserve(self, case_id: int, needs: list[str]) -> dict: ...
-    async def notify_all(self, case_id: int, event: str, message: str) -> None: ...
 
 
 class EmergencyAgent:
-    """Validate the SOS and determine priority (rule-based triage of the patient-reported type)."""
+    """Validate the SOS and determine priority (rule-based triage of the patient-reported type).
+    Information-only: never advances operational lifecycle state or assigns facilities."""
 
     async def run(self, s: dict, svc: Services) -> dict:
         etype = s["emergency_type"]
         if etype not in EMERGENCY_TYPES or not (-90 <= s["lat"] <= 90 and -180 <= s["lng"] <= 180):
-            await svc.log(s["case_id"], "SOS_REJECTED", "Invalid emergency type or GPS coordinates")
+            await svc.log(s["case_id"], "SOS_VALIDATION_FLAG", "Invalid emergency type or GPS coordinates")
             return {"error": "invalid_sos"}
         prio = BASE_PRIORITY[etype]
         if ESCALATE.search(s.get("symptoms") or ""):
             prio = 1
-        await svc.set_status(s["case_id"], "PATIENT_IDENTIFIED",
-                             f"SOS validated. Priority P{prio} (rule-based, not a diagnosis)", "PatientIdentified")
+        await svc.save_priority(s["case_id"], prio)
         return {"priority": prio}
 
 
@@ -76,13 +72,11 @@ class SummaryAgent:
         brief = await asyncio.to_thread(build_brief, s["documents"], self.rag, reported,
                                         api_key=self.api_key, model=self.model)
         await svc.save_summary(s["case_id"], brief)
-        await svc.set_status(s["case_id"], "SUMMARY_GENERATED",
-                             f"Emergency brief generated ({brief['generated_by']})", "SummaryGenerated")
         return {"brief": brief}
 
 
 class DoctorAgent:
-    """Recommend a specialty, build a preparation checklist, assign an available doctor."""
+    """Provide non-binding specialty/preparation information. Never autonomously assigns a doctor."""
 
     @staticmethod
     def recommend(etype: str, brief: dict | None) -> dict:
@@ -95,27 +89,25 @@ class DoctorAgent:
 
     async def run(self, s: dict, svc: Services) -> dict:
         rec = self.recommend(s["emergency_type"], s.get("brief"))
-        doctor = await svc.assign_doctor(s["case_id"], rec["specialty"], rec["checklist"])
-        return {"specialty": rec["specialty"], "checklist": rec["checklist"], "doctor": doctor}
+        return {"advisory_specialty": rec["specialty"], "advisory_checklist": rec["checklist"], "doctor": None}
 
 
 class HospitalAgent:
-    """Route to a suitable hospital, then reserve (simulated) resources."""
+    """Disabled operational routing/reservation guard. Explicit hospital referral acceptance is required."""
 
     async def route(self, s: dict, svc: Services) -> dict:
-        h = await svc.route_hospital(s["case_id"])
-        return {"hospital": h}
+        raise RuntimeError(
+            "Autonomous AI hospital selection is disabled; use referral_service explicit coordination."
+        )
 
     async def reserve(self, s: dict, svc: Services) -> dict:
-        res = await svc.reserve(s["case_id"], RESOURCE_NEEDS[s["emergency_type"]])
-        return {"reservation": res}
+        raise RuntimeError(
+            "Autonomous AI resource reservation is disabled; explicit hospital acceptance is required."
+        )
 
 
 class NotificationAgent:
-    """Fan out notifications (dashboards, push, SMS mock) and finish the pipeline."""
+    """Information-only pipeline completion marker (does not claim hospital readiness or reservation)."""
 
     async def run(self, s: dict, svc: Services) -> dict:
-        h = (s.get("hospital") or {}).get("name", "the hospital")
-        await svc.notify_all(s["case_id"], "PipelineComplete",
-                             f"{h} is prepared: team alerted, room reserved. Follow live ETA in the app.")
         return {}

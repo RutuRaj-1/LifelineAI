@@ -21,6 +21,7 @@ from ..models import (
     EmergencyIncidentReport,
     HandoverAcknowledgement,
 )
+from . import resource_service
 
 
 def age_of(dob: str | None) -> int | None:
@@ -164,26 +165,10 @@ def capability_dict(c: HospitalCapability) -> dict:
 
 
 def resource_dict(r: HospitalResource, active_holds: int = 0, detail: bool = False) -> dict:
-    staffed = r.staffed_capacity if r.staffed_capacity is not None else r.total
     occupied = r.occupied_count or 0
     maintenance = r.maintenance_count or 0
-
-    if r.operational_status in ("MAINTENANCE", "NON_OPERATIONAL", "UNSTAFFED", "CLOSED", "SUSPENDED"):
-        usable = 0
-    else:
-        usable = max(0, staffed - occupied - maintenance - active_holds)
-
-    if r.operational_status in ("SUSPENDED", "CLOSED"):
-        freshness = "SUSPENDED"
-    elif not r.last_verified_at:
-        freshness = "UNKNOWN"
-    else:
-        last_v = r.last_verified_at
-        if last_v.tzinfo is None:
-            last_v = last_v.replace(tzinfo=timezone.utc)
-        age_seconds = (datetime.now(timezone.utc) - last_v).total_seconds()
-        window = (r.freshness_window_minutes or 60) * 60
-        freshness = "FRESH" if age_seconds <= window else "STALE"
+    usable = resource_service.calculate_usable_capacity(r, active_holds)
+    freshness = resource_service.calculate_freshness(r)
 
     out = {
         "id": r.id,
@@ -193,7 +178,7 @@ def resource_dict(r: HospitalResource, active_holds: int = 0, detail: bool = Fal
         "resource_type": r.resource_type,
         "total": r.total,
         "physical_capacity": r.total,
-        "staffed_capacity": staffed,
+        "staffed_capacity": r.staffed_capacity,
         "occupied_count": occupied,
         "maintenance_count": maintenance,
         "active_reserved_holds": active_holds,

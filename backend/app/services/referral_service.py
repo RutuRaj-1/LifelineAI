@@ -134,16 +134,28 @@ def get_eligible_hospitals(
             res_summary = {
                 "resource_type": res.resource_type,
                 "usable_capacity": usable_capacity,
-                "staffed_capacity": res.staffed_capacity or res.total,
+                "staffed_capacity": res.staffed_capacity,
                 "operational_status": res.operational_status,
                 "freshness_status": freshness,
                 "is_confirmed_fresh": (freshness == "FRESH"),
             }
 
-            if freshness == "SUSPENDED" or res.operational_status in ("MAINTENANCE", "CLOSED", "SUSPENDED", "NON_OPERATIONAL"):
+            if freshness == "SUSPENDED" or res.operational_status in (
+                "MAINTENANCE", "CLOSED", "SUSPENDED", "NON_OPERATIONAL", "UNSTAFFED", "UNKNOWN"
+            ):
                 reasons.append(f"Resource {res.resource_type} is {res.operational_status}.")
                 if is_eligible:
                     status_label = "RESOURCE_NON_OPERATIONAL"
+                    is_eligible = False
+            elif res.staffed_capacity is None:
+                reasons.append("Resource staffed capacity is unknown and unconfirmed.")
+                if is_eligible:
+                    status_label = "RESOURCE_UNKNOWN"
+                    is_eligible = False
+            elif res.staffed_capacity <= 0:
+                reasons.append("Resource has zero staffed capacity.")
+                if is_eligible:
+                    status_label = "INSUFFICIENT_CAPACITY"
                     is_eligible = False
             elif freshness == "STALE":
                 reasons.append(f"Resource attestation is STALE (exceeds {res.freshness_window_minutes}m window).")
@@ -315,6 +327,18 @@ def broadcast_referrals(
         db.add(disp_event)
         created_requests.append(req)
 
+    # Transition initial/coordinating emergency case into REFERRAL_IN_PROGRESS
+    if created_requests and case.status in (
+        "CREATED",
+        "INITIATED",
+        "INTAKE_IN_PROGRESS",
+        "COORDINATION_ACTIVE",
+        "PATIENT_IDENTIFIED",
+        "SUMMARY_GENERATED",
+    ):
+        case.status = "REFERRAL_IN_PROGRESS"
+        case.updated_at = now
+
     # Activity log
     log = ActivityLog(
         case_id=case.id,
@@ -359,11 +383,25 @@ def accept_referral(
     if not referral:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Referral request not found.")
 
-    # 1. Authorization: Hospital user isolation
-    if responding_user.hospital_id != referral.hospital_id:
+    # 1. Authorization: Receiving hospital staff isolation
+    if responding_user.role != "hospital" or responding_user.hospital_id != referral.hospital_id:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
-            "Access denied: You can only accept referrals sent to your own hospital.",
+            "Access denied: Only staff of the addressed receiving hospital can accept referrals.",
+        )
+
+    hosp = db.get(Hospital, referral.hospital_id)
+    if not hosp or hosp.status not in ("VERIFIED", "ACTIVE"):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Cannot accept referral: hospital status is {hosp.status if hosp else 'UNKNOWN'}.",
+        )
+
+    case = referral.emergency_case
+    if case.status in ("COMPLETED", "CLOSED", "CANCELLED", "ARRIVED", "PATIENT_ARRIVED"):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Cannot accept referral for emergency case in status: {case.status}.",
         )
 
     # 2. State eligibility
@@ -408,34 +446,25 @@ def accept_referral(
             "Another hospital has already accepted this emergency case.",
         )
 
-    # 5. Resource Verification & Atomic Reservation
+    # 5. Resource Verification & Atomic Reservation (no premature inner commit)
     resource_type = referral.requested_resource_type or "ICU_BED"
-    resource = (
-        db.query(HospitalResource)
-        .filter(
-            HospitalResource.hospital_id == referral.hospital_id,
-            HospitalResource.resource_type == resource_type,
-        )
-        .first()
+    res_q = db.query(HospitalResource).filter(
+        HospitalResource.hospital_id == referral.hospital_id,
+        HospitalResource.resource_type == resource_type,
     )
+    if db.bind and db.bind.dialect.name == "postgresql":
+        res_q = res_q.with_for_update()
+    resource = res_q.first()
     if not resource:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             f"Required resource '{resource_type}' is not configured at this hospital.",
         )
 
-    freshness = resource_service.calculate_freshness(resource)
-    if freshness == "SUSPENDED" or resource.operational_status in ("MAINTENANCE", "CLOSED", "SUSPENDED", "NON_OPERATIONAL"):
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"Cannot accept referral: {resource.resource_type} is {resource.operational_status}.",
-        )
-
-    if freshness in ("STALE", "UNKNOWN"):
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"Resource attestation is {freshness} (exceeds freshness window). Staff must attest live counts before accepting.",
-        )
+    reservable, reason_or_freshness = resource_service.is_resource_reservable(db, resource)
+    if not reservable:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Cannot accept referral: {reason_or_freshness}")
+    freshness = reason_or_freshness
 
     active_holds = resource_service.get_active_reserved_holds(db, resource.id)
     usable_capacity = resource_service.calculate_usable_capacity(resource, active_holds)
@@ -445,63 +474,71 @@ def accept_referral(
             f"Insufficient usable capacity for {resource.resource_type}. Usable: {usable_capacity}, Required: 1.",
         )
 
-    # 6. Create Reservation Hold & Confirm atomically via resource_service
-    reservation_key = f"res-accept-ref-{referral.id}"
-    reservation, _ = resource_service.create_reservation_hold(
-        db=db,
-        hospital_resource_id=resource.id,
-        quantity=1,
-        referral_request_id=referral.id,
-        idempotency_key=reservation_key,
-        expires_in_minutes=120,
-    )
-    resource_service.confirm_reservation(db, reservation.id, user_id=responding_user.id)
-
-    # 7. Update Referral Request & Emergency Case
-    referral.status = "ACCEPTED"
-    referral.is_active_acceptance = True
-    referral.accepted_by_user_id = responding_user.id
-    referral.responded_at = now
-    referral.updated_at = now
-
-    case = referral.emergency_case
-    case.hospital_id = referral.hospital_id
-    case.status = "ACCEPTED"
-    case.updated_at = now
-
-    # Append response event
-    resp_event = ReferralResponse(
-        referral_request_id=referral.id,
-        responding_user_id=responding_user.id,
-        response_type="ACCEPT",
-        response_notes=notes or "Referral accepted. Bed/resource reserved.",
-        responded_at=now,
-        created_at=now,
-    )
-    db.add(resp_event)
-
-    log = ActivityLog(
-        case_id=case.id,
-        event="REFERRAL_ACCEPTED",
-        detail=f"Accepted by {responding_user.full_name} for {referral.hospital.name if referral.hospital else 'Hospital'}. Resource reserved.",
-        actor=responding_user.full_name or responding_user.email,
-        created_at=now,
-    )
-    db.add(log)
-
-    # Commit — Enforced by DB constraint uq_case_single_active_accepted
+    # 6. Create Reservation Hold & Confirm within the SAME transaction (commit=False)
     try:
+        reservation_key = f"res-accept-ref-{referral.id}"
+        reservation, _ = resource_service.create_reservation_hold(
+            db=db,
+            hospital_resource_id=resource.id,
+            quantity=1,
+            referral_request_id=referral.id,
+            idempotency_key=reservation_key,
+            expires_in_minutes=120,
+            commit=False,
+        )
+        resource_service.confirm_reservation(db, reservation.id, user_id=responding_user.id, commit=False)
+
+        # 7. Update Referral Request & Emergency Case
+        referral.status = "ACCEPTED"
+        referral.is_active_acceptance = True
+        referral.accepted_by_user_id = responding_user.id
+        referral.responded_at = now
+        referral.updated_at = now
+
+        case.hospital_id = referral.hospital_id
+        case.status = "ACCEPTED"
+        case.updated_at = now
+
+        # Append response event
+        resp_event = ReferralResponse(
+            referral_request_id=referral.id,
+            responding_user_id=responding_user.id,
+            response_type="ACCEPT",
+            response_notes=notes or "Referral accepted. Bed/resource reserved.",
+            responded_at=now,
+            created_at=now,
+        )
+        db.add(resp_event)
+
+        log = ActivityLog(
+            case_id=case.id,
+            event="REFERRAL_ACCEPTED",
+            detail=f"Accepted by {responding_user.full_name} for {referral.hospital.name if referral.hospital else 'Hospital'}. Resource reserved.",
+            actor=responding_user.full_name or responding_user.email,
+            created_at=now,
+        )
+        db.add(log)
+
+        # Single atomic commit — enforced by uq_case_single_active_accepted
         db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "Conflict: another hospital accepted this emergency referral concurrently.",
         ) from exc
+    except Exception:
+        db.rollback()
+        raise
 
     db.refresh(referral)
+    db.refresh(resource)
 
     broadcast_referral_event("REFERRAL_ACCEPTED", referral)
+    resource_service.broadcast_resource_update(resource, resource.available, freshness)
     return referral
 
 
@@ -653,7 +690,7 @@ def cancel_referral(
 
     now = utc_now()
 
-    # If referral was accepted or had active reservations, release them safely
+    # If referral was accepted or had active reservations, release them safely within same tx
     reservations = (
         db.query(ResourceReservation)
         .filter(
@@ -662,8 +699,16 @@ def cancel_referral(
         )
         .all()
     )
+    released_resources: list[HospitalResource] = []
     for res in reservations:
-        resource_service.release_reservation(db, res.id, reason=f"Referral cancelled: {reason or 'No reason provided'}")
+        resource_service.release_reservation(
+            db,
+            res.id,
+            reason=f"Referral cancelled: {reason or 'No reason provided'}",
+            commit=False,
+        )
+        if res.hospital_resource:
+            released_resources.append(res.hospital_resource)
 
     was_accepted = (referral.status == "ACCEPTED")
     referral.status = "CANCELLED"
@@ -672,7 +717,9 @@ def cancel_referral(
 
     if was_accepted and referral.emergency_case and referral.emergency_case.hospital_id == referral.hospital_id:
         referral.emergency_case.hospital_id = None
-        referral.emergency_case.status = "IN_TRANSIT"
+        referral.emergency_case.doctor_id = None
+        if referral.emergency_case.status not in ("COMPLETED", "CLOSED", "CANCELLED"):
+            referral.emergency_case.status = "COORDINATION_ACTIVE"
         referral.emergency_case.updated_at = now
 
     resp_event = ReferralResponse(
@@ -688,6 +735,11 @@ def cancel_referral(
     db.refresh(referral)
 
     broadcast_referral_event("REFERRAL_CANCELLED", referral)
+    for hosp_res in released_resources:
+        db.refresh(hosp_res)
+        resource_service.broadcast_resource_update(
+            hosp_res, hosp_res.available, resource_service.calculate_freshness(hosp_res)
+        )
     return referral
 
 

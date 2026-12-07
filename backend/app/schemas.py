@@ -275,7 +275,7 @@ class OperationalResourceOut(BaseModel):
     resource_type: str
     total: int
     physical_capacity: int
-    staffed_capacity: int
+    staffed_capacity: int | None = None
     occupied_count: int
     maintenance_count: int
     active_reserved_holds: int

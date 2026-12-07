@@ -55,18 +55,33 @@ def get_pipeline():
 
 
 async def run_pipeline(case_id: int) -> None:
+    """Runs information-only AI retrieval & summarization non-blockingly after SOS creation.
+    Failures log an event without obstructing emergency coordination or synthesizing fake outputs."""
     def load(db):
         c = db.get(EmergencyCase, case_id)
+        if not c:
+            return None
         return {"case_id": c.id, "patient_id": c.patient_id, "emergency_type": c.emergency_type,
                 "symptoms": c.symptoms, "lat": c.lat, "lng": c.lng}
     try:
         state = await _in_db(load)
-        result = await get_pipeline().run(state)
-        if result.get("priority"):
-            await _in_db(lambda db: setattr(db.get(EmergencyCase, case_id), "priority", result["priority"]))
+        if not state:
+            return
+        await get_pipeline().run(state)
     except Exception as exc:  # noqa: BLE001
-        log.exception("pipeline failed for case %s", case_id)
-        await _in_db(lambda db: ops.log_event(db, case_id, "PIPELINE_ERROR", f"{type(exc).__name__}: {exc}"))
+        log.exception("information-only AI pipeline failed for case %s", case_id)
+        try:
+            await _in_db(
+                lambda db: ops.log_event(
+                    db,
+                    case_id,
+                    "AI_PIPELINE_FAILED",
+                    f"{type(exc).__name__}: {exc}. Emergency coordination remains active.",
+                    "ai_info",
+                )
+            )
+        except Exception:  # noqa: BLE001
+            log.warning("Could not persist AI_PIPELINE_FAILED log for case %s", case_id)
 
 
 def start_case(case_id: int) -> None:

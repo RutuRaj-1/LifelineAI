@@ -509,14 +509,55 @@ def get_resource_history(
 
 @router.post("/reserve")
 def reserve(body: ReserveIn, user: User = Depends(require_roles("hospital")), db: Session = Depends(get_db)):
+    """Reserves an operational resource through resource_service for an already-accepted case."""
+    import uuid
+    h = _get_user_hospital(db, user)
     c = db.get(EmergencyCase, body.case_id)
-    if not c or c.hospital_id != user.hospital_id:
+    if not c or c.hospital_id != h.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Case not found at your hospital")
-    if not ops.reserve_resource(db, c, body.resource_type):
-        raise HTTPException(status.HTTP_409_CONFLICT, f"No {body.resource_type} available")
-    ops.log_event(db, c.id, "MANUAL_RESERVATION", f"{body.resource_type} reserved by staff", "hospital")
+    if c.status in ("COMPLETED", "CLOSED", "CANCELLED"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Cannot reserve resource in terminal status: {c.status}")
+
+    accepted_ref = (
+        db.query(ReferralRequest)
+        .filter(
+            ReferralRequest.emergency_case_id == c.id,
+            ReferralRequest.hospital_id == h.id,
+            ReferralRequest.status == "ACCEPTED",
+        )
+        .first()
+    )
+    if not accepted_ref:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Cannot reserve resource before hospital explicitly accepts the referral.",
+        )
+
+    resource = (
+        db.query(HospitalResource)
+        .filter(HospitalResource.hospital_id == h.id, HospitalResource.resource_type == body.resource_type)
+        .first()
+    )
+    if not resource:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Resource '{body.resource_type}' not configured at your hospital.")
+
+    resv, _ = resource_service.create_reservation_hold(
+        db=db,
+        hospital_resource_id=resource.id,
+        quantity=1,
+        referral_request_id=accepted_ref.id,
+        idempotency_key=f"manual-res-{c.id}-{body.resource_type}-{uuid.uuid4().hex[:12]}",
+        expires_in_minutes=120,
+        commit=False,
+    )
+    resource_service.confirm_reservation(db, resv.id, user_id=user.id, commit=False)
+    if body.resource_type not in (c.reserved_resources or []):
+        c.reserved_resources = [*(c.reserved_resources or []), body.resource_type]
+    ops.log_event(db, c.id, "MANUAL_RESERVATION", f"{body.resource_type} reserved via resource_service", user.role)
     db.commit()
-    return {"reserved_resources": c.reserved_resources}
+    db.refresh(resource)
+    resource_service.broadcast_resource_update(resource, resource.available, resource_service.calculate_freshness(resource))
+    return {"reserved_resources": c.reserved_resources, "reservation_id": resv.id}
 
 
 @router.get("/queue")

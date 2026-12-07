@@ -1,11 +1,12 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import Doctor, EmergencyCase, User
 from ..schemas import AssignIn
-from ..security import current_user, doctor_of, require_roles
-from ..services import ops
+from ..security import TERMINAL_CASE_STATUSES, doctor_of, require_roles
+from ..services import emergency_service
 from ..services.serialize import case_dict, doctor_dict
 
 router = APIRouter(tags=["Doctor"])
@@ -23,20 +24,25 @@ def list_doctors(hospital_id: int | None = None, specialty: str | None = None,
 
 @router.post("/doctor/assign")
 def assign_doctor(body: AssignIn, user: User = Depends(require_roles("hospital")), db: Session = Depends(get_db)):
-    case, doc = db.get(EmergencyCase, body.case_id), db.get(Doctor, body.doctor_id)
-    if not case or not doc:
-        raise HTTPException(404, "Case or doctor not found")
-    if case.hospital_id != user.hospital_id or doc.hospital_id != user.hospital_id:
-        raise HTTPException(403, "Case or doctor does not belong to your hospital")
-    if not doc.is_available:
-        raise HTTPException(409, "Doctor is not available")
-    ops.set_doctor(db, case, doc, "hospital")
-    db.commit()
+    case = emergency_service.assign_doctor(db, body.case_id, body.doctor_id, user)
     return case_dict(case, "hospital", detail=True)
 
 
 @router.get("/doctor/cases")
 def my_cases(user: User = Depends(require_roles("doctor")), db: Session = Depends(get_db)):
     d = doctor_of(db, user)
-    cases = db.query(EmergencyCase).filter(EmergencyCase.doctor_id == d.id).order_by(EmergencyCase.created_at.desc()).all()
+    unassigned_active = (
+        EmergencyCase.hospital_id.is_(None) & EmergencyCase.status.notin_(TERMINAL_CASE_STATUSES)
+    )
+    if d:
+        q = db.query(EmergencyCase).filter(
+            or_(
+                EmergencyCase.doctor_id == d.id,
+                EmergencyCase.hospital_id == d.hospital_id,
+                unassigned_active,
+            )
+        )
+    else:
+        q = db.query(EmergencyCase).filter(unassigned_active)
+    cases = q.order_by(EmergencyCase.created_at.desc()).all()
     return [case_dict(c, "doctor", detail=True) for c in cases]

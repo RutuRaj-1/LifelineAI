@@ -23,12 +23,12 @@ class Hub:
     def _visible(scope: dict, info: dict) -> bool:
         role = scope["role"]
         if role in ("patient", "family"):
-            return scope.get("patient_id") == info["patient_id"]
+            return scope.get("patient_id") == info.get("patient_id")
+        if role == "doctor" and info.get("hospital_id") is None:
+            return True
         if info.get("hospital_id") is None:
             return False
-        if role == "hospital":
-            return scope.get("hospital_id") == info["hospital_id"]
-        if role == "doctor":
+        if role in ("hospital", "doctor"):
             return scope.get("hospital_id") == info["hospital_id"]
         return False
 

@@ -127,19 +127,54 @@ def get_active_reserved_holds(db: Session, resource_id: int) -> int:
 
 def calculate_usable_capacity(resource: HospitalResource, active_holds: int = 0) -> int:
     """
-    Central operational availability formula:
+    Central authoritative operational availability formula:
     usable_capacity = max(0, staffed_capacity - occupied_count - maintenance_count - active_reserved_holds)
-    If operational status is non-operational or maintenance, usable capacity is 0.
+    - Zero staffed capacity returns 0.
+    - Missing (None) staffed capacity is unknown capacity, NOT total physical capacity -> returns 0.
+    - Non-operational, maintenance, unstaffed, closed, suspended, or unknown status returns 0.
     """
-    if resource.operational_status in ("MAINTENANCE", "NON_OPERATIONAL", "UNSTAFFED", "CLOSED", "SUSPENDED"):
+    if resource.operational_status in (
+        "MAINTENANCE",
+        "NON_OPERATIONAL",
+        "UNSTAFFED",
+        "CLOSED",
+        "SUSPENDED",
+        "UNKNOWN",
+    ):
         return 0
 
-    staffed = resource.staffed_capacity if resource.staffed_capacity is not None else resource.total
+    if resource.staffed_capacity is None or resource.staffed_capacity <= 0:
+        return 0
+
+    staffed = resource.staffed_capacity
     occupied = resource.occupied_count or 0
     maintenance = resource.maintenance_count or 0
 
-    usable = staffed - occupied - maintenance - active_holds
+    usable = staffed - occupied - maintenance - max(0, active_holds)
     return max(0, usable)
+
+
+def is_resource_reservable(db: Session, resource: HospitalResource) -> tuple[bool, str]:
+    """Determines whether a resource is eligible for new confirmed allocations."""
+    freshness = calculate_freshness(resource)
+    if freshness == "SUSPENDED" or resource.operational_status in (
+        "MAINTENANCE",
+        "NON_OPERATIONAL",
+        "UNSTAFFED",
+        "CLOSED",
+        "SUSPENDED",
+        "UNKNOWN",
+    ):
+        return False, f"Resource {resource.resource_type} is {resource.operational_status}."
+    if resource.staffed_capacity is None:
+        return False, f"Resource {resource.resource_type} has unknown staffed capacity and cannot be confirmed available."
+    if resource.staffed_capacity <= 0:
+        return False, f"Resource {resource.resource_type} has zero staffed capacity."
+    if freshness == "UNKNOWN":
+        return False, "Resource has no recorded attestation timestamp."
+    if freshness == "STALE":
+        return False, f"Resource attestation is STALE (exceeds {resource.freshness_window_minutes}m window)."
+    return True, freshness
 
 
 def sync_legacy_available(db: Session, resource: HospitalResource, active_holds: int | None = None) -> int:
@@ -250,37 +285,50 @@ def create_reservation_hold(
     idempotency_key: str,
     referral_request_id: int | None = None,
     expires_in_minutes: int = 15,
+    *,
+    commit: bool = True,
 ) -> tuple[ResourceReservation, bool]:
     """
     Atomically allocates an active hold on a hospital resource.
     Returns (reservation, is_new).
-    - Enforces idempotency: repeated request with same key returns existing reservation.
-    - Validates operational status and freshness.
-    - Prevents over-reservation.
+    - Enforces idempotency: repeated request with matching payload returns existing reservation;
+      reused idempotency key with different payload is rejected with 409 Conflict.
+    - Enforces confirmed operational status, staffed capacity, and freshness.
+    - Prevents over-reservation. Set commit=False when participating in an outer atomic transaction.
     """
     if quantity <= 0:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Reservation quantity must be greater than zero.")
 
-    # 1. Idempotency Check
+    # 1. Idempotency Check + Payload Consistency Guard
     existing = (
         db.query(ResourceReservation)
         .filter(ResourceReservation.idempotency_key == idempotency_key)
         .first()
     )
     if existing:
+        if (
+            existing.hospital_resource_id != hospital_resource_id
+            or existing.quantity != quantity
+            or existing.referral_request_id != referral_request_id
+        ):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Idempotency key already used with a different reservation payload.",
+            )
         return existing, False
 
-    # 2. Acquire resource
-    resource = db.get(HospitalResource, hospital_resource_id)
+    # 2. Acquire resource (row-locked on PostgreSQL)
+    q = db.query(HospitalResource).filter(HospitalResource.id == hospital_resource_id)
+    if db.bind and db.bind.dialect.name == "postgresql":
+        q = q.with_for_update()
+    resource = q.first()
     if not resource:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Hospital resource not found.")
 
-    freshness = calculate_freshness(resource)
-    if freshness == "SUSPENDED" or resource.operational_status in ("MAINTENANCE", "CLOSED", "SUSPENDED"):
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"Cannot reserve: resource {resource.resource_type} is currently {resource.operational_status}.",
-        )
+    reservable, reason_or_freshness = is_resource_reservable(db, resource)
+    if not reservable:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Cannot reserve: {reason_or_freshness}")
+    freshness = reason_or_freshness
 
     # 3. Capacity calculation
     active_holds = get_active_reserved_holds(db, resource.id)
@@ -309,59 +357,134 @@ def create_reservation_hold(
     db.add(reservation)
     db.flush()
 
-    # Synchronize legacy available
-    resource.available = max(0, usable - quantity)
-    db.commit()
-    db.refresh(reservation)
+    # Post-flush capacity verification + synchronized legacy projection
+    # Note: query currently persisted active holds directly so intentionally short-lived
+    # test holds are not auto-expired in the same flush before commit.
+    post_holds = int(
+        db.query(func.coalesce(func.sum(ResourceReservation.quantity), 0))
+        .filter(
+            ResourceReservation.hospital_resource_id == resource.id,
+            ResourceReservation.reservation_status.in_(["HELD", "CONFIRMED"]),
+        )
+        .scalar()
+        or 0
+    )
+    raw_post_usable = (
+        (resource.staffed_capacity or 0)
+        - (resource.occupied_count or 0)
+        - (resource.maintenance_count or 0)
+        - post_holds
+    )
+    if raw_post_usable < 0:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Concurrent reservation conflict for {resource.resource_type}. Capacity exhausted.",
+        )
+    resource.available = raw_post_usable
 
-    broadcast_resource_update(resource, resource.available, freshness)
+    if commit:
+        db.commit()
+        db.refresh(reservation)
+        db.refresh(resource)
+        broadcast_resource_update(resource, resource.available, freshness)
     return reservation, True
 
 
-def confirm_reservation(db: Session, reservation_id: int, user_id: int | None = None) -> ResourceReservation:
+def confirm_reservation(
+    db: Session,
+    reservation_id: int,
+    user_id: int | None = None,
+    *,
+    commit: bool = True,
+) -> ResourceReservation:
     """Confirms a held reservation, continuing to hold capacity until arrival."""
     res = db.get(ResourceReservation, reservation_id)
     if not res:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Reservation not found.")
-    if res.reservation_status not in ("HELD", "CONFIRMED"):
+    if res.reservation_status == "CONFIRMED":
+        return res
+    if res.reservation_status != "HELD":
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             f"Cannot confirm reservation in status: {res.reservation_status}",
         )
 
+    now = utc_now()
+    if res.expires_at:
+        exp = res.expires_at if res.expires_at.tzinfo else res.expires_at.replace(tzinfo=timezone.utc)
+        if exp < now:
+            res.reservation_status = "EXPIRED"
+            res.updated_at = now
+            if res.hospital_resource:
+                sync_legacy_available(db, res.hospital_resource)
+            if commit:
+                db.commit()
+            else:
+                db.flush()
+            raise HTTPException(status.HTTP_409_CONFLICT, "Reservation hold has expired.")
+
     res.reservation_status = "CONFIRMED"
-    res.confirmed_at = utc_now()
+    res.confirmed_at = now
     res.confirmed_by_user_id = user_id
-    res.updated_at = utc_now()
-    db.commit()
-    db.refresh(res)
+    res.updated_at = now
+    if commit:
+        db.commit()
+        db.refresh(res)
+    else:
+        db.flush()
     return res
 
 
-def release_reservation(db: Session, reservation_id: int, reason: str = "CANCELLED") -> ResourceReservation:
+def release_reservation(
+    db: Session,
+    reservation_id: int,
+    reason: str = "CANCELLED",
+    *,
+    commit: bool = True,
+) -> ResourceReservation:
     """Releases an active hold, immediately returning capacity to usable pool."""
     res = db.get(ResourceReservation, reservation_id)
     if not res:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Reservation not found.")
     if res.reservation_status in ("RELEASED", "EXPIRED"):
         return res
+    if res.reservation_status == "CONSUMED":
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Cannot release a reservation that has already been consumed upon patient arrival.",
+        )
 
     was_active = res.reservation_status in ("HELD", "CONFIRMED")
+    now = utc_now()
     res.reservation_status = "RELEASED"
-    res.released_at = utc_now()
+    res.released_at = now
     res.release_reason = reason
-    res.updated_at = utc_now()
+    res.updated_at = now
     db.flush()
 
     if was_active and res.hospital_resource:
         sync_legacy_available(db, res.hospital_resource)
 
-    db.commit()
-    db.refresh(res)
+    if commit:
+        db.commit()
+        db.refresh(res)
+        if res.hospital_resource:
+            broadcast_resource_update(
+                res.hospital_resource,
+                res.hospital_resource.available,
+                calculate_freshness(res.hospital_resource),
+            )
     return res
 
 
-def consume_reservation(db: Session, reservation_id: int, user_id: int | None = None) -> ResourceReservation:
+def consume_reservation(
+    db: Session,
+    reservation_id: int,
+    user_id: int | None = None,
+    *,
+    commit: bool = True,
+) -> ResourceReservation:
     """
     Transfers a reservation upon patient arrival:
     - Reservation status transitions to 'CONSUMED' (no longer counted as an active hold).
@@ -379,16 +502,24 @@ def consume_reservation(db: Session, reservation_id: int, user_id: int | None = 
             f"Cannot consume reservation with status: {res.reservation_status}",
         )
 
+    now = utc_now()
     res.reservation_status = "CONSUMED"
-    res.updated_at = utc_now()
+    res.updated_at = now
     db.flush()
 
     # Shift from reservation hold to active occupancy
     if res.hospital_resource:
         res.hospital_resource.occupied_count = (res.hospital_resource.occupied_count or 0) + res.quantity
-        res.hospital_resource.updated_at = utc_now()
+        res.hospital_resource.updated_at = now
         sync_legacy_available(db, res.hospital_resource)
 
-    db.commit()
-    db.refresh(res)
+    if commit:
+        db.commit()
+        db.refresh(res)
+        if res.hospital_resource:
+            broadcast_resource_update(
+                res.hospital_resource,
+                res.hospital_resource.available,
+                calculate_freshness(res.hospital_resource),
+            )
     return res
