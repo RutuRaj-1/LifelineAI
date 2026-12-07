@@ -61,6 +61,12 @@ EXPECTED_DOMAIN_TABLES = EXPECTED_BASE_TABLES.union({
     "patient_encounters",
     "resource_allocations",
     "patient_movement_histories",
+    "doctor_operational_statuses",
+    "doctor_assignments",
+    "doctor_assignment_histories",
+    "clinical_assessments",
+    "specialist_consultation_requests",
+    "clinical_transfer_authorizations",
 })
 
 
@@ -132,7 +138,15 @@ def test_alembic_upgrade_and_downgrade_full_chain():
         assert {"physical_resource_unit_id", "patient_encounter_id", "resource_reservation_id", "allocation_status"}.issubset(alloc_cols)
         engine2.dispose()
 
-        # 2b. Verify clean 010 -> 009 downgrade and back to head
+        # 2b. Verify clean 011 -> 010 -> 009 downgrade and back to head
+        command.downgrade(cfg, "010_physical_resources_and_patient_encounters")
+        engine2a = create_engine(db_url)
+        tables_010 = set(inspect(engine2a).get_table_names())
+        assert "doctor_assignments" not in tables_010
+        assert "clinical_assessments" not in tables_010
+        assert "clinical_transfer_authorizations" not in tables_010
+        engine2a.dispose()
+
         command.downgrade(cfg, "009_institutional_onboarding_and_staff_access")
         engine2b = create_engine(db_url)
         tables_009 = set(inspect(engine2b).get_table_names())

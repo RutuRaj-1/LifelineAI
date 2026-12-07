@@ -219,6 +219,14 @@ def test_critical_gate_read_only_get_referral_detail(client, orch_fixture):
     db.add(case)
     db.flush()
 
+    db.add(EmergencyCaseAccessGrant(
+        emergency_case_id=case.id,
+        doctor_user_id=orch_fixture["u_doc"].id,
+        granted_by_user_id=patient.user_id,
+        purpose="PRE_HOSPITAL_HANDOVER_APPROVAL",
+        status="ACTIVE",
+    ))
+
     ref = ReferralRequest(
         emergency_case_id=case.id,
         hospital_id=h_alpha.id,
@@ -346,6 +354,14 @@ def test_critical_gate_acceptance_transaction_rollback(orch_fixture):
     case = EmergencyCase(patient_id=patient.id, emergency_type="trauma", lat=18.52, lng=73.85, status="INITIATED")
     db.add(case)
     db.flush()
+
+    db.add(EmergencyCaseAccessGrant(
+        emergency_case_id=case.id,
+        doctor_user_id=orch_fixture["u_doc"].id,
+        granted_by_user_id=patient.user_id,
+        purpose="PRE_HOSPITAL_HANDOVER_APPROVAL",
+        status="ACTIVE",
+    ))
 
     # Request a non-existent resource type to induce reservation failure
     ref = ReferralRequest(
@@ -634,6 +650,14 @@ def test_arrival_consumption_and_handover_acknowledgement(client, orch_fixture):
     )
     db.add(case)
     db.flush()
+
+    db.add(EmergencyCaseAccessGrant(
+        emergency_case_id=case.id,
+        doctor_user_id=orch_fixture["u_doc"].id,
+        granted_by_user_id=patient.user_id,
+        purpose="PRE_HOSPITAL_HANDOVER_APPROVAL",
+        status="ACTIVE",
+    ))
 
     ref = ReferralRequest(
         emergency_case_id=case.id,

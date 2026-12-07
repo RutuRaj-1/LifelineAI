@@ -6,7 +6,16 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Doctor, DoctorCredential, EmergencyCase, EmergencyCaseAccessGrant, User
+from ..models import (
+    Doctor,
+    DoctorAssignment,
+    DoctorCredential,
+    EmergencyCase,
+    EmergencyCaseAccessGrant,
+    PatientEncounter,
+    SpecialistConsultationRequest,
+    User,
+)
 from ..schemas import AssignIn, DoctorCredentialSubmitIn
 from ..security import current_user, doctor_of, require_hospital_permission, require_roles
 from ..services import access_service, emergency_service, hospital_staff_service, institution_access_service, storage
@@ -80,8 +89,32 @@ def my_cases(
     conds = []
     if d:
         conds.append(EmergencyCase.doctor_id == d.id)
-        if d.hospital_id is not None:
-            conds.append(EmergencyCase.hospital_id == d.hospital_id)
+        assigned_case_ids = [
+            cid
+            for (cid,) in db.query(PatientEncounter.emergency_case_id)
+            .join(DoctorAssignment, DoctorAssignment.patient_encounter_id == PatientEncounter.id)
+            .filter(
+                DoctorAssignment.doctor_id == d.id,
+                DoctorAssignment.assignment_status.in_(["REQUESTED", "ASSIGNED", "ACKNOWLEDGED", "IN_PROGRESS"]),
+                PatientEncounter.emergency_case_id.isnot(None),
+            )
+            .all()
+        ]
+        consult_case_ids = [
+            cid
+            for (cid,) in db.query(SpecialistConsultationRequest.emergency_case_id)
+            .filter(
+                SpecialistConsultationRequest.assigned_doctor_id == d.id,
+                SpecialistConsultationRequest.request_status.in_(
+                    ["ASSIGNED", "ACKNOWLEDGED", "CLARIFICATION_REQUIRED", "IN_PROGRESS"]
+                ),
+                SpecialistConsultationRequest.emergency_case_id.isnot(None),
+            )
+            .all()
+        ]
+        all_part_ids = list(set(assigned_case_ids + consult_case_ids))
+        if all_part_ids:
+            conds.append(EmergencyCase.id.in_(all_part_ids))
     if granted_case_ids:
         conds.append(EmergencyCase.id.in_(granted_case_ids))
     if not conds:

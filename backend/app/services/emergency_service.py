@@ -550,7 +550,9 @@ def assign_doctor(
     elif doc.hospital_id != case.hospital_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Doctor does not belong to the accepting hospital.")
 
-    from . import institution_access_service
+    from . import doctor_assignment_service, doctor_availability_service, encounter_service, institution_access_service
+    from ..models import DoctorAssignment
+    from ..schemas import DoctorAssignmentCreateIn
 
     if getattr(doc, "credential_status", "PENDING_REVIEW") != "VERIFIED":
         raise HTTPException(
@@ -564,32 +566,75 @@ def assign_doctor(
             "Doctor does not hold an ACTIVE DOCTOR staff membership at the hospital.",
         )
 
-    if not doc.is_available and case.doctor_id != doc.id:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Doctor is not available.")
-
-    if case.doctor_id and case.doctor_id != doc.id:
-        prev = db.get(Doctor, case.doctor_id)
-        if prev:
-            prev.is_available = True
-
-    now = utc_now()
-    case.doctor_id = doc.id
-    doc.is_available = False
-    case.updated_at = now
-
-    doc_name = doc.user.full_name if doc.user else f"Doctor #{doc.id}"
-    db.add(
-        ActivityLog(
-            case_id=case.id,
-            event="DOCTOR_ASSIGNED",
-            detail=f"Dr. {doc_name} ({doc.specialty}) explicitly assigned by {acting_user.role}.",
-            actor=acting_user.full_name or acting_user.email,
-            created_at=now,
-        )
+    hosp = db.get(Hospital, case.hospital_id)
+    enc, _ = encounter_service.create_or_link_referral_encounter(
+        db,
+        case=case,
+        hospital_id=case.hospital_id,
+        actor_user=acting_user,
+        register_immediately=False,
+        commit=False,
     )
-    db.commit()
-    db.refresh(case)
 
+    # Mark superseded primary assignments on this encounter if reassigning to a new doctor
+    if case.doctor_id and case.doctor_id != doc.id:
+        prev_assigns = (
+            db.query(DoctorAssignment)
+            .filter(
+                DoctorAssignment.patient_encounter_id == enc.id,
+                DoctorAssignment.doctor_id == case.doctor_id,
+                DoctorAssignment.assignment_type.in_(["INITIAL_ASSESSMENT", "PRIMARY_TREATING"]),
+                DoctorAssignment.assignment_status.in_(["REQUESTED", "ASSIGNED", "ACKNOWLEDGED", "IN_PROGRESS"]),
+            )
+            .all()
+        )
+        for pa in prev_assigns:
+            prev_st = pa.assignment_status
+            pa.assignment_status = "TRANSFERRED"
+            pa.completed_at = utc_now()
+            doctor_assignment_service._record_history(
+                db,
+                assignment_id=pa.id,
+                prev_status=prev_st,
+                new_status="TRANSFERRED",
+                actor_user_id=acting_user.id,
+                reason=f"Reassigned primary clinician to Doctor #{doc.id}",
+            )
+        prev_doc = db.get(Doctor, case.doctor_id)
+        if prev_doc:
+            doctor_availability_service.reconcile_doctor_projection(db, prev_doc)
+
+    # Route cleanly through authoritative assignment service (creates DoctorAssignment + history + primary projection)
+    already_active = (
+        db.query(DoctorAssignment)
+        .filter(
+            DoctorAssignment.patient_encounter_id == enc.id,
+            DoctorAssignment.doctor_id == doc.id,
+            DoctorAssignment.assignment_type == "INITIAL_ASSESSMENT",
+            DoctorAssignment.assignment_status.in_(["REQUESTED", "ASSIGNED", "ACKNOWLEDGED", "IN_PROGRESS"]),
+        )
+        .first()
+    )
+    if not already_active:
+        doctor_assignment_service.create_assignment(
+            db,
+            hospital=hosp,
+            actor_user=acting_user,
+            payload=DoctorAssignmentCreateIn(
+                patient_encounter_id=enc.id,
+                doctor_id=doc.id,
+                assignment_type="INITIAL_ASSESSMENT",
+                department_id=enc.current_department_id or doc.department_id,
+                assignment_reason="Assigned via hospital emergency case coordination",
+            ),
+            bypass_operational_gate_for_legacy=True,
+        )
+    else:
+        case.doctor_id = doc.id
+        db.commit()
+
+    db.refresh(case)
+    doc_name = doc.user.full_name if doc.user else f"Doctor #{doc.id}"
     broadcast_emergency_event("DoctorAssigned", case, extra={"doctor": doc_name})
     return case
 
@@ -617,7 +662,9 @@ def complete_case(db: Session, case_id: int, user: User) -> EmergencyCase:
     case.updated_at = now
 
     if case.doctor:
-        case.doctor.is_available = True
+        from . import doctor_availability_service
+
+        doctor_availability_service.reconcile_doctor_projection(db, case.doctor)
 
     # Release only unconsumed active reservation holds via resource_service
     unconsumed = (

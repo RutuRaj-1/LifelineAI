@@ -22,10 +22,13 @@ from ..models import (
     CaregiverRelationship,
     ConsentRecord,
     Doctor,
+    DoctorAssignment,
     EmergencyCase,
     EmergencyCaseAccessGrant,
     Patient,
     PatientAccessGrant,
+    PatientEncounter,
+    SpecialistConsultationRequest,
     User,
 )
 
@@ -427,6 +430,64 @@ def require_patient_scope(
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail)
 
 
+def can_doctor_access_encounter(
+    db: Session,
+    user: User,
+    encounter: PatientEncounter,
+) -> bool:
+    """Enforces scoped encounter participation for clinicians (no hospital-wide blanket read)."""
+    if user.role != "doctor":
+        return False
+    from . import institution_access_service
+
+    mem = institution_access_service.get_active_staff_membership(db, user)
+    if not mem or not mem.hospital or mem.staff_role != "DOCTOR":
+        return False
+    if mem.hospital_id != encounter.hospital_id:
+        return False
+    h = mem.hospital
+    if h.status not in ("VERIFIED", "ACTIVE") or getattr(h, "operational_status", "ACTIVE") != "ACTIVE":
+        return False
+    d = doctor_of(db, user)
+    if not d:
+        return False
+
+    active_assign = (
+        db.query(DoctorAssignment.id)
+        .filter(
+            DoctorAssignment.doctor_id == d.id,
+            DoctorAssignment.patient_encounter_id == encounter.id,
+            DoctorAssignment.assignment_status.in_(["REQUESTED", "ASSIGNED", "ACKNOWLEDGED", "IN_PROGRESS"]),
+        )
+        .first()
+    )
+    if active_assign is not None:
+        return True
+
+    active_consult = (
+        db.query(SpecialistConsultationRequest.id)
+        .filter(
+            SpecialistConsultationRequest.assigned_doctor_id == d.id,
+            SpecialistConsultationRequest.patient_encounter_id == encounter.id,
+            SpecialistConsultationRequest.request_status.in_(
+                ["ASSIGNED", "ACKNOWLEDGED", "CLARIFICATION_REQUIRED", "IN_PROGRESS"]
+            ),
+        )
+        .first()
+    )
+    if active_consult is not None:
+        return True
+
+    if encounter.emergency_case_id is not None:
+        ec = db.get(EmergencyCase, encounter.emergency_case_id)
+        if ec and ec.doctor_id == d.id:
+            return True
+        if has_active_case_grant(db, user, encounter.emergency_case_id):
+            return True
+
+    return False
+
+
 def can_access_case(
     db: Session,
     user: User,
@@ -438,8 +499,9 @@ def can_access_case(
 
     - patient / family: self-owner OR holds required explicit PatientAccessGrant scope.
     - hospital: explicitly assigned receiving hospital (case.hospital_id == user.hospital_id).
-    - doctor: assigned physician, hospital staff at accepting hospital, OR explicit
-      unexpired/unrevoked EmergencyCaseAccessGrant. Blanket hospital_id IS None access removed.
+    - doctor: primary assigned physician (`case.doctor_id`), active encounter `DoctorAssignment` /
+      `SpecialistConsultationRequest` participant, OR active `EmergencyCaseAccessGrant`.
+      Blanket institutional hospital-wide doctor access is disallowed.
     """
     if user.role in ("patient", "family"):
         return patient_scope in get_granted_scopes(db, user.id, case.patient_id)
@@ -467,8 +529,19 @@ def can_access_case(
         d = doctor_of(db, user)
         if d and case.doctor_id == d.id:
             return True
-        if d and case.hospital_id is not None and case.hospital_id == mem.hospital_id:
-            return True
+        if d:
+            active_assign = (
+                db.query(DoctorAssignment.id)
+                .join(PatientEncounter, DoctorAssignment.patient_encounter_id == PatientEncounter.id)
+                .filter(
+                    DoctorAssignment.doctor_id == d.id,
+                    PatientEncounter.emergency_case_id == case.id,
+                    DoctorAssignment.assignment_status.in_(["REQUESTED", "ASSIGNED", "ACKNOWLEDGED", "IN_PROGRESS"]),
+                )
+                .first()
+            )
+            if active_assign is not None:
+                return True
         if has_active_case_grant(db, user, case.id):
             return True
         return False

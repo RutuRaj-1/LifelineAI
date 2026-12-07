@@ -272,6 +272,7 @@ def _setup_hospital_environment(client, uid: str) -> dict:
             "res_er_id": res_er.id,
             "res_icu_id": res_icu.id,
             "doc_ver_user_id": u_doc.id,
+            "doc_ver_id": doc_ver.id,
             "doc_unver_user_id": u_doc_unverified.id,
             "patient_id": pat.id,
             "t_admin": t_admin,
@@ -979,6 +980,53 @@ def test_walkin_unidentified_encounters_and_audited_internal_transfers(client):
     )
     assert r_escalate_unver.status_code == 403
 
+    # Assign participating verified physician to walk-in encounter first (Prompt 07 scoped access + authentic auth)
+    assert (
+        client.patch(
+            "/api/doctor/availability",
+            headers=_auth(env["t_doc"]),
+            json={"availability_status": "AVAILABLE", "current_department_id": env["dept_er_id"]},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/hospital/doctor-assignments",
+            headers=_auth(env["t_coord"]),
+            json={"patient_encounter_id": enc["id"], "doctor_id": env["doc_ver_id"], "assignment_type": "PRIMARY_TREATING"},
+        ).status_code
+        == 201
+    )
+
+    # Bare verified doctor ID substitution by reception without ClinicalTransferAuthorization -> BLOCKED (403)
+    r_bare_id = client.post(
+        f"/api/hospital/encounters/{enc['id']}/transfer",
+        headers=_auth(env["t_recep"]),
+        json={
+            "to_department_id": env["dept_icu_id"],
+            "to_ward_id": w_icu,
+            "to_room_id": r_icu,
+            "to_bed_id": b_icu,
+            "authorized_by_doctor_user_id": env["doc_ver_user_id"],
+            "movement_reason": "Attempting bare ID substitution",
+        },
+    )
+    assert r_bare_id.status_code == 403
+
+    # Participating verified physician creates explicit ClinicalTransferAuthorization
+    r_auth_xfer = client.post(
+        f"/api/encounters/{enc['id']}/transfer-authorizations",
+        headers=_auth(env["t_doc"]),
+        json={
+            "target_department_id": env["dept_icu_id"],
+            "target_ward_id": w_icu,
+            "target_resource_type": "ICU_BED",
+            "clinical_reason": "Critical care stabilization escalation",
+        },
+    )
+    assert r_auth_xfer.status_code == 201, r_auth_xfer.text
+    xfer_auth_id = r_auth_xfer.json()["id"]
+
     # Failed transfer to MAINTENANCE bed leaves original ER bed intact (no partial state!)
     r_fail_maint = client.post(
         f"/api/hospital/encounters/{enc['id']}/transfer",
@@ -995,7 +1043,7 @@ def test_walkin_unidentified_encounters_and_audited_internal_transfers(client):
     enc_unchanged = client.get(f"/api/hospital/encounters/{enc['id']}", headers=_auth(env["t_recep"])).json()
     assert enc_unchanged["current_bed_id"] == b_er
 
-    # Verified Doctor authorizes Receptionist transfer -> succeeds cleanly!
+    # Reception executes transfer using authenticated ClinicalTransferAuthorization -> succeeds cleanly!
     r_xfer = client.post(
         f"/api/hospital/encounters/{enc['id']}/transfer",
         headers=_auth(env["t_recep"]),
@@ -1004,7 +1052,7 @@ def test_walkin_unidentified_encounters_and_audited_internal_transfers(client):
             "to_ward_id": w_icu,
             "to_room_id": r_icu,
             "to_bed_id": b_icu,
-            "authorized_by_doctor_user_id": env["doc_ver_user_id"],
+            "clinical_transfer_authorization_id": xfer_auth_id,
             "clinical_authorization_ref": "ORD-ICU-404",
             "movement_reason": "Critical care stabilization escalation",
         },

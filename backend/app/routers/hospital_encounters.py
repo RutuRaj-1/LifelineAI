@@ -1,12 +1,12 @@
 """Hospital Reception Patient Encounter Registry & Internal Movement Router (Prompt 06)."""
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import PatientMovementHistory, User
 from ..schemas import EncounterCreateIn, EncounterRegisterIn, EncounterTransferIn
 from ..security import require_hospital_permission
-from ..services import encounter_service, institution_access_service, patient_movement_service
+from ..services import access_service, encounter_service, institution_access_service, patient_movement_service
 from ..services.serialize import encounter_dict, movement_dict
 
 router = APIRouter(prefix="/hospital/encounters", tags=["Hospital Reception & Encounters"])
@@ -31,6 +31,8 @@ def list_hospital_encounters(
         department_id=department_id,
         search=search,
     )
+    if user.role == "doctor":
+        rows = [e for e in rows if access_service.can_doctor_access_encounter(db, user, e)]
     return [encounter_dict(e, detail=True) for e in rows]
 
 
@@ -55,6 +57,11 @@ def get_hospital_encounter_detail(
     """Retrieve operational encounter detail, current location, bed allocation, and movement history."""
     _, hosp = institution_access_service.require_hospital_permission(db, user, "ENCOUNTER_READ_OPERATIONAL")
     enc = encounter_service.get_encounter_for_hospital(db, hospital_id=hosp.id, encounter_id=encounter_id)
+    if user.role == "doctor" and not access_service.can_doctor_access_encounter(db, user, enc):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Access denied: Active assignment or consultation on this encounter is required.",
+        )
     return encounter_dict(enc, detail=True)
 
 

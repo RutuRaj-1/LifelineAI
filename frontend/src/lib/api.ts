@@ -111,7 +111,20 @@ export interface PatientProfile {
   is_representative_manager?: boolean;
 }
 export interface ReportSummary { id: number; patient_id: number; title: string; report_type: string; report_date?: string; ocr_status: string; original_filename?: string; uploaded_at: string; }
-export interface DoctorSummary { id: number; user_id: number; name: string; specialty: string; qualification?: string; hospital_id: number; is_available: boolean; }
+export interface DoctorSummary {
+  id: number;
+  user_id: number;
+  name: string;
+  specialty: string;
+  qualification?: string;
+  hospital_id: number;
+  department_id?: number | null;
+  department_name?: string | null;
+  designation?: string | null;
+  experience_years?: number | null;
+  credential_status?: string | null;
+  is_available: boolean;
+}
 export interface NotificationItem {
   id: number; case_id: number | null; patient_id?: number | null; entity_type?: string | null; entity_id?: number | null;
   title: string; message: string; channel: string; is_read: boolean; created_at: string;
@@ -1710,10 +1723,321 @@ export const hospitalEncountersApi = {
   }) => api.post<PatientEncounterItem>(`/hospital/encounters/${encounterId}/register`, data),
   transfer: (encounterId: number, data: {
     to_department_id?: number; to_ward_id?: number; to_room_id?: number; to_bed_id?: number;
-    movement_reason: string; clinical_authorization_ref?: string; authorized_by_doctor_user_id?: number;
+    movement_reason: string; clinical_authorization_ref?: string;
+    clinical_transfer_authorization_id?: number; authorized_by_doctor_user_id?: number;
   }) => api.post<{ encounter: PatientEncounterItem; movement: PatientMovementItem }>(
     `/hospital/encounters/${encounterId}/transfer`,
     data
   ),
+};
+
+// ==============================================================================
+// Doctor Roster, Operational Availability, Assignments, Assessments & Escalation (Prompt 07)
+// ==============================================================================
+
+export interface DoctorShiftItem {
+  id: number;
+  doctor_id: number;
+  doctor_name: string;
+  specialty?: string | null;
+  designation?: string | null;
+  credential_status?: string | null;
+  hospital_id: number;
+  department_id?: number | null;
+  department_name?: string | null;
+  shift_start: string;
+  shift_end: string;
+  shift_type: string;
+  shift_status: string;
+  availability_status: string;
+  timezone_name: string;
+  on_call: boolean;
+  notes?: string | null;
+  last_verified_at?: string | null;
+}
+
+export interface DoctorOperationalStatusItem {
+  id: number;
+  doctor_id: number;
+  user_id?: number | null;
+  doctor_name: string;
+  specialty?: string | null;
+  designation?: string | null;
+  credential_status?: string | null;
+  hospital_id: number;
+  availability_status: string;
+  current_department_id?: number | null;
+  current_department_name?: string | null;
+  assigned_location_label?: string | null;
+  reported_location_label?: string | null;
+  location_source: string;
+  status_source: string;
+  reason?: string | null;
+  last_confirmed_at?: string | null;
+  updated_by_name?: string | null;
+}
+
+export interface DoctorEligibilityItem {
+  doctor: DoctorSummary;
+  operational_status?: DoctorOperationalStatusItem | null;
+  active_shift?: DoctorShiftItem | null;
+  active_assignment_count: number;
+  is_eligible: boolean;
+  requires_confirmation: boolean;
+  eligibility_code: string;
+  reason: string;
+}
+
+export interface DoctorAssignmentHistoryItem {
+  id: number;
+  assignment_id: number;
+  previous_status?: string | null;
+  new_status: string;
+  actor_user_id?: number | null;
+  actor_name?: string | null;
+  reason?: string | null;
+  changed_at?: string | null;
+}
+
+export interface DoctorAssignmentItem {
+  id: number;
+  hospital_id: number;
+  doctor_id: number;
+  doctor_user_id?: number | null;
+  doctor_name: string;
+  doctor_specialty?: string | null;
+  doctor_designation?: string | null;
+  patient_encounter_id: number;
+  encounter_reference?: string | null;
+  patient_display_name?: string | null;
+  encounter_location?: string | null;
+  emergency_case_id?: number | null;
+  consultation_request_id?: number | null;
+  department_id?: number | null;
+  department_name?: string | null;
+  assignment_type: string;
+  assignment_status: string;
+  is_exclusive_commitment: boolean;
+  assignment_reason?: string | null;
+  assigned_by_name?: string | null;
+  assigned_at?: string | null;
+  acknowledged_at?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  declined_at?: string | null;
+  decline_reason?: string | null;
+  cancellation_reason?: string | null;
+  history?: DoctorAssignmentHistoryItem[];
+}
+
+export interface ClinicalAssessmentItem {
+  id: number;
+  hospital_id: number;
+  patient_encounter_id: number;
+  doctor_assignment_id?: number | null;
+  assessed_by_doctor_id: number;
+  assessed_by_name: string;
+  assessed_by_specialty?: string | null;
+  assessed_by_designation?: string | null;
+  parent_assessment_id?: number | null;
+  assessment_type: string;
+  assessment_status: string;
+  version: number;
+  presenting_complaint?: string | null;
+  reported_history?: string | null;
+  caregiver_observations?: string | null;
+  historical_context_notes?: string | null;
+  examination_observations?: string | null;
+  documented_vitals?: Record<string, string | number | null> | null;
+  clinician_findings?: string | null;
+  clinician_recorded_priority?: number | null;
+  assessment_notes?: string | null;
+  consultation_requirements?: string | null;
+  next_coordination_actions?: string | null;
+  amendment_reason?: string | null;
+  signed_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface SpecialistConsultationItem {
+  id: number;
+  hospital_id: number;
+  patient_encounter_id: number;
+  encounter_reference?: string | null;
+  patient_display_name?: string | null;
+  emergency_case_id?: number | null;
+  requesting_doctor_id: number;
+  requesting_doctor_name: string;
+  requesting_doctor_designation?: string | null;
+  source_assessment_id?: number | null;
+  requested_specialty: string;
+  requested_department_id?: number | null;
+  requested_department_name?: string | null;
+  requested_designation?: string | null;
+  clinician_recorded_urgency: string;
+  clinical_reason?: string | null;
+  handover_notes?: string | null;
+  transfer_of_primary_care: boolean;
+  request_status: string;
+  assigned_doctor_id?: number | null;
+  assigned_doctor_name?: string | null;
+  clarification_notes?: string | null;
+  specialist_findings?: string | null;
+  completion_notes?: string | null;
+  cancellation_reason?: string | null;
+  requested_at?: string | null;
+  acknowledged_at?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface ClinicalTransferAuthItem {
+  id: number;
+  hospital_id: number;
+  patient_encounter_id: number;
+  encounter_reference?: string | null;
+  authorized_by_doctor_id: number;
+  authorized_by_user_id?: number | null;
+  authorized_by_doctor_name: string;
+  authorized_by_designation?: string | null;
+  source_assessment_id?: number | null;
+  target_department_id?: number | null;
+  target_department_name?: string | null;
+  target_ward_id?: number | null;
+  target_ward_name?: string | null;
+  target_resource_type?: string | null;
+  clinical_reason: string;
+  authorization_status: string;
+  authorized_at?: string | null;
+  expires_at?: string | null;
+  consumed_at?: string | null;
+  consumed_movement_id?: number | null;
+  revoked_at?: string | null;
+  revocation_reason?: string | null;
+}
+
+export const clinicalCoordinationApi = {
+  getHospitalRoster: (params?: { department_id?: number; specialty?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.department_id) q.set("department_id", String(params.department_id));
+    if (params?.specialty) q.set("specialty", params.specialty);
+    const qs = q.toString();
+    return api.get<{ hospital_id: number; shifts: DoctorShiftItem[]; doctors: DoctorEligibilityItem[] }>(
+      `/hospital/doctor-roster${qs ? `?${qs}` : ""}`
+    );
+  },
+  updateDesignation: (doctorId: number, data: { designation: string; department_id?: number; experience_years?: number }) =>
+    api.patch<DoctorSummary>(`/hospital/doctors/${doctorId}/designation`, data),
+  createShift: (doctorId: number, data: {
+    department_id?: number; shift_start: string; shift_end: string;
+    shift_type: string; availability_status?: string; timezone_name?: string; on_call?: boolean; notes?: string;
+  }) => api.post<DoctorShiftItem>(`/hospital/doctors/${doctorId}/shifts`, data),
+  updateShift: (shiftId: number, data: {
+    shift_status?: string; availability_status?: string; on_call?: boolean; notes?: string;
+  }) => api.patch<DoctorShiftItem>(`/hospital/doctor-shifts/${shiftId}`, data),
+  getMyShifts: () => api.get<DoctorShiftItem[]>("/doctor/shifts"),
+
+  getHospitalAvailability: (params?: { department_id?: number; specialty?: string; only_verified?: boolean }) => {
+    const q = new URLSearchParams();
+    if (params?.department_id) q.set("department_id", String(params.department_id));
+    if (params?.specialty) q.set("specialty", params.specialty);
+    if (params?.only_verified) q.set("only_verified", "true");
+    const qs = q.toString();
+    return api.get<DoctorEligibilityItem[]>(`/hospital/doctor-availability${qs ? `?${qs}` : ""}`);
+  },
+  updateMyAvailability: (data: {
+    availability_status: string; current_department_id?: number; reported_location_label?: string; reason?: string;
+  }) => api.patch<DoctorOperationalStatusItem>("/doctor/availability", data),
+  updateHospitalDoctorAvailability: (doctorId: number, data: {
+    availability_status: string; current_department_id?: number; assigned_location_label?: string; reason?: string;
+  }) => api.patch<DoctorOperationalStatusItem>(`/hospital/doctors/${doctorId}/availability`, data),
+
+  listHospitalAssignments: (statusFilter?: string) => {
+    const q = statusFilter ? `?status_filter=${encodeURIComponent(statusFilter)}` : "";
+    return api.get<DoctorAssignmentItem[]>(`/hospital/doctor-assignments${q}`);
+  },
+  createAssignment: (data: {
+    patient_encounter_id: number; doctor_id: number; assignment_type: string;
+    department_id?: number; is_exclusive_commitment?: boolean; assignment_reason?: string;
+  }) => api.post<DoctorAssignmentItem>("/hospital/doctor-assignments", data),
+  cancelAssignment: (assignmentId: number, reason: string) =>
+    api.post<DoctorAssignmentItem>(`/hospital/doctor-assignments/${assignmentId}/cancel`, { reason }),
+
+  listMyAssignments: (statusFilter?: string) => {
+    const q = statusFilter ? `?status_filter=${encodeURIComponent(statusFilter)}` : "";
+    return api.get<DoctorAssignmentItem[]>(`/doctor/assignments${q}`);
+  },
+  acknowledgeAssignment: (assignmentId: number) =>
+    api.post<DoctorAssignmentItem>(`/doctor/assignments/${assignmentId}/acknowledge`, {}),
+  declineAssignment: (assignmentId: number, reason: string) =>
+    api.post<DoctorAssignmentItem>(`/doctor/assignments/${assignmentId}/decline`, { reason }),
+  startAssignment: (assignmentId: number) =>
+    api.post<DoctorAssignmentItem>(`/doctor/assignments/${assignmentId}/start`, {}),
+  completeAssignment: (assignmentId: number, notes?: string) =>
+    api.post<DoctorAssignmentItem>(`/doctor/assignments/${assignmentId}/complete`, { notes }),
+
+  listAssessments: (encounterId: number) =>
+    api.get<ClinicalAssessmentItem[]>(`/encounters/${encounterId}/assessments`),
+  createAssessment: (encounterId: number, data: Record<string, unknown>) =>
+    api.post<ClinicalAssessmentItem>(`/encounters/${encounterId}/assessments`, data),
+  updateDraftAssessment: (assessmentId: number, data: Record<string, unknown>) =>
+    api.patch<ClinicalAssessmentItem>(`/clinical-assessments/${assessmentId}`, data),
+  signAssessment: (assessmentId: number) =>
+    api.post<ClinicalAssessmentItem>(`/clinical-assessments/${assessmentId}/sign`, {}),
+  amendAssessment: (assessmentId: number, data: Record<string, unknown>) =>
+    api.post<ClinicalAssessmentItem>(`/clinical-assessments/${assessmentId}/amend`, data),
+
+  requestConsultation: (encounterId: number, data: {
+    source_assessment_id?: number; requested_specialty: string; requested_department_id?: number;
+    requested_designation?: string; clinician_recorded_urgency: string; clinical_reason: string;
+    handover_notes?: string; transfer_of_primary_care?: boolean;
+  }) => api.post<SpecialistConsultationItem>(`/encounters/${encounterId}/consultations`, data),
+  listEncounterConsultations: (encounterId: number) =>
+    api.get<SpecialistConsultationItem[]>(`/encounters/${encounterId}/consultations`),
+  listHospitalConsultations: (statusFilter?: string) => {
+    const q = statusFilter ? `?status_filter=${encodeURIComponent(statusFilter)}` : "";
+    return api.get<SpecialistConsultationItem[]>(`/hospital/consultation-requests${q}`);
+  },
+  getEligibleDoctorsForConsultation: (consultationId: number) =>
+    api.get<DoctorEligibilityItem[]>(`/hospital/consultation-requests/${consultationId}/eligible-doctors`),
+  assignConsultationDoctor: (consultationId: number, doctor_id: number, reason?: string) =>
+    api.post<{ consultation: SpecialistConsultationItem; assignment: DoctorAssignmentItem }>(
+      `/hospital/consultation-requests/${consultationId}/assign`,
+      { doctor_id, reason }
+    ),
+
+  listMyConsultations: () => api.get<SpecialistConsultationItem[]>("/doctor/consultations"),
+  getConsultationHandover: (consultationId: number) =>
+    api.get<{
+      consultation: SpecialistConsultationItem;
+      encounter: PatientEncounterItem | null;
+      requesting_doctor: DoctorSummary | null;
+      source_assessment: ClinicalAssessmentItem | null;
+      encounter_assessments: ClinicalAssessmentItem[];
+      approved_pre_arrival_handover: { id: number; version: number; handover_data: Record<string, unknown> } | null;
+      ai_draft_handover: { id: number; version: number; status: string; handover_data: Record<string, unknown>; notice: string } | null;
+      relevant_clinical_facts: { id: number; fact_type: string; fact_value: string; clinical_status: string }[];
+    }>(`/consultations/${consultationId}/handover`),
+  acknowledgeConsultation: (consultationId: number) =>
+    api.post<SpecialistConsultationItem>(`/consultations/${consultationId}/acknowledge`, {}),
+  clarifyConsultation: (consultationId: number, clarification_notes: string) =>
+    api.post<SpecialistConsultationItem>(`/consultations/${consultationId}/clarification`, { clarification_notes }),
+  declineConsultation: (consultationId: number, reason: string) =>
+    api.post<SpecialistConsultationItem>(`/consultations/${consultationId}/decline`, { reason }),
+  startConsultation: (consultationId: number) =>
+    api.post<SpecialistConsultationItem>(`/consultations/${consultationId}/start`, {}),
+  completeConsultation: (consultationId: number, data: {
+    specialist_findings: string; completion_notes?: string; accept_primary_care_transfer?: boolean;
+  }) => api.post<SpecialistConsultationItem>(`/consultations/${consultationId}/complete`, data),
+
+  listTransferAuthorizations: (encounterId: number) =>
+    api.get<ClinicalTransferAuthItem[]>(`/encounters/${encounterId}/transfer-authorizations`),
+  createTransferAuthorization: (encounterId: number, data: {
+    source_assessment_id?: number; target_department_id?: number; target_ward_id?: number;
+    target_resource_type?: string; clinical_reason: string; expires_in_minutes?: number;
+  }) => api.post<ClinicalTransferAuthItem>(`/encounters/${encounterId}/transfer-authorizations`, data),
+  revokeTransferAuthorization: (authorizationId: number, reason: string) =>
+    api.post<ClinicalTransferAuthItem>(`/transfer-authorizations/${authorizationId}/revoke`, { reason }),
 };
 

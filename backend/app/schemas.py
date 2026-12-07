@@ -1538,5 +1538,186 @@ class EncounterTransferIn(BaseModel):
     to_bed_id: int | None = None
     movement_reason: str = Field(..., min_length=2, max_length=255)
     clinical_authorization_ref: str | None = Field(default=None, max_length=120)
+    clinical_transfer_authorization_id: int | None = None
     authorized_by_doctor_user_id: int | None = None
+
+
+# ==============================================================================
+# Doctor Roster, Availability, Clinical Assignment, Assessment & Consultation (Prompt 07)
+# ==============================================================================
+
+DoctorDesignation = Literal[
+    "JUNIOR_DOCTOR", "RESIDENT", "MEDICAL_OFFICER", "SPECIALIST", "SENIOR_SPECIALIST", "CONSULTANT"
+]
+ShiftType = Literal["MORNING", "AFTERNOON", "NIGHT", "ON_CALL", "CUSTOM"]
+ShiftStatus = Literal["SCHEDULED", "ACTIVE", "COMPLETED", "CANCELLED"]
+ShiftAvailabilityStatus = Literal["AVAILABLE", "ON_CALL", "BUSY", "OFF_DUTY", "UNAVAILABLE", "UNKNOWN"]
+DoctorOperationalAvailability = Literal[
+    "AVAILABLE",
+    "ASSIGNMENT_PENDING",
+    "EXAMINING_PATIENT",
+    "IN_CONSULTATION",
+    "IN_PROCEDURE",
+    "IN_OPERATION_THEATRE",
+    "ON_CALL",
+    "TEMPORARILY_UNAVAILABLE",
+    "OFF_DUTY",
+    "UNKNOWN",
+]
+AssignmentType = Literal[
+    "INITIAL_ASSESSMENT",
+    "PRIMARY_TREATING",
+    "SPECIALIST_CONSULTATION",
+    "SENIOR_REVIEW",
+    "CLINICAL_HANDOVER",
+]
+AssessmentType = Literal["INITIAL_ASSESSMENT", "SPECIALIST_FINDINGS", "REASSESSMENT", "HANDOVER_REVIEW"]
+ConsultationUrgency = Literal["ROUTINE", "URGENT", "EMERGENT"]
+
+
+class DoctorDesignationUpdateIn(BaseModel):
+    designation: DoctorDesignation
+    department_id: int | None = None
+    experience_years: int | None = Field(default=None, ge=0, le=70)
+
+
+class DoctorShiftCreateIn(BaseModel):
+    department_id: int | None = None
+    shift_start: datetime
+    shift_end: datetime
+    shift_type: ShiftType = "CUSTOM"
+    availability_status: ShiftAvailabilityStatus = "AVAILABLE"
+    timezone_name: str = Field(default="UTC", min_length=1, max_length=64)
+    on_call: bool = False
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class DoctorShiftUpdateIn(BaseModel):
+    department_id: int | None = None
+    shift_start: datetime | None = None
+    shift_end: datetime | None = None
+    shift_type: ShiftType | None = None
+    availability_status: ShiftAvailabilityStatus | None = None
+    shift_status: ShiftStatus | None = None
+    timezone_name: str | None = Field(default=None, min_length=1, max_length=64)
+    on_call: bool | None = None
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class DoctorAvailabilityUpdateIn(BaseModel):
+    availability_status: DoctorOperationalAvailability
+    current_department_id: int | None = None
+    reported_location_label: str | None = Field(default=None, max_length=160)
+    assigned_location_label: str | None = Field(default=None, max_length=160)
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class DoctorAssignmentCreateIn(BaseModel):
+    patient_encounter_id: int
+    doctor_id: int
+    assignment_type: AssignmentType = "INITIAL_ASSESSMENT"
+    department_id: int | None = None
+    is_exclusive_commitment: bool = False
+    assignment_reason: str | None = Field(default=None, max_length=500)
+
+
+class DoctorAssignmentDeclineIn(BaseModel):
+    reason: str = Field(..., min_length=2, max_length=500)
+
+
+class DoctorAssignmentCompleteIn(BaseModel):
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class DoctorAssignmentCancelIn(BaseModel):
+    reason: str = Field(..., min_length=2, max_length=500)
+
+
+class ClinicalAssessmentCreateIn(BaseModel):
+    doctor_assignment_id: int | None = None
+    assessment_type: AssessmentType = "INITIAL_ASSESSMENT"
+    presenting_complaint: str | None = None
+    reported_history: str | None = None
+    caregiver_observations: str | None = None
+    historical_context_notes: str | None = None
+    examination_observations: str | None = None
+    documented_vitals: dict | None = None
+    clinician_findings: str | None = None
+    clinician_recorded_priority: int | None = Field(default=None, ge=1, le=5)
+    assessment_notes: str | None = None
+    consultation_requirements: str | None = None
+    next_coordination_actions: str | None = None
+
+
+class ClinicalAssessmentUpdateIn(BaseModel):
+    presenting_complaint: str | None = None
+    reported_history: str | None = None
+    caregiver_observations: str | None = None
+    historical_context_notes: str | None = None
+    examination_observations: str | None = None
+    documented_vitals: dict | None = None
+    clinician_findings: str | None = None
+    clinician_recorded_priority: int | None = Field(default=None, ge=1, le=5)
+    assessment_notes: str | None = None
+    consultation_requirements: str | None = None
+    next_coordination_actions: str | None = None
+
+
+class ClinicalAssessmentAmendIn(BaseModel):
+    amendment_reason: str = Field(..., min_length=3, max_length=500)
+    presenting_complaint: str | None = None
+    reported_history: str | None = None
+    caregiver_observations: str | None = None
+    historical_context_notes: str | None = None
+    examination_observations: str | None = None
+    documented_vitals: dict | None = None
+    clinician_findings: str | None = None
+    clinician_recorded_priority: int | None = Field(default=None, ge=1, le=5)
+    assessment_notes: str | None = None
+    consultation_requirements: str | None = None
+    next_coordination_actions: str | None = None
+
+
+class SpecialistConsultationCreateIn(BaseModel):
+    source_assessment_id: int | None = None
+    requested_specialty: str = Field(..., min_length=2, max_length=80)
+    requested_department_id: int | None = None
+    requested_designation: DoctorDesignation | None = None
+    clinician_recorded_urgency: ConsultationUrgency = "URGENT"
+    clinical_reason: str = Field(..., min_length=3, max_length=1500)
+    handover_notes: str | None = Field(default=None, max_length=2000)
+    transfer_of_primary_care: bool = False
+
+
+class SpecialistConsultationAssignIn(BaseModel):
+    doctor_id: int
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class SpecialistConsultationClarifyIn(BaseModel):
+    clarification_notes: str = Field(..., min_length=2, max_length=1000)
+
+
+class SpecialistConsultationDeclineIn(BaseModel):
+    reason: str = Field(..., min_length=2, max_length=500)
+
+
+class SpecialistConsultationCompleteIn(BaseModel):
+    specialist_findings: str = Field(..., min_length=3, max_length=3000)
+    completion_notes: str | None = Field(default=None, max_length=1500)
+    accept_primary_care_transfer: bool = False
+
+
+class ClinicalTransferAuthCreateIn(BaseModel):
+    source_assessment_id: int | None = None
+    target_department_id: int | None = None
+    target_ward_id: int | None = None
+    target_resource_type: PhysicalResourceType | None = None
+    clinical_reason: str = Field(..., min_length=3, max_length=1500)
+    expires_in_minutes: int | None = Field(default=180, ge=5, le=1440)
+
+
+class ClinicalTransferAuthRevokeIn(BaseModel):
+    reason: str = Field(..., min_length=2, max_length=500)
+
 

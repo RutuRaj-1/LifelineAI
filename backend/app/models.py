@@ -148,8 +148,12 @@ class Doctor(Base):
     registration_reference: Mapped[str | None] = mapped_column(String(120))
     registration_authority: Mapped[str | None] = mapped_column(String(160))
     credential_status: Mapped[str] = mapped_column(String(30), default="PENDING_REVIEW", index=True)  # PENDING_REVIEW | UNDER_REVIEW | VERIFIED | REJECTED | SUSPENDED | EXPIRED
+    designation: Mapped[str | None] = mapped_column(String(40), index=True)  # JUNIOR_DOCTOR | RESIDENT | MEDICAL_OFFICER | SPECIALIST | SENIOR_SPECIALIST | CONSULTANT
+    experience_years: Mapped[int | None] = mapped_column(Integer)
+    designation_reviewed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    designation_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     is_available: Mapped[bool] = mapped_column(Boolean, default=True)
-    user: Mapped[User] = relationship()
+    user: Mapped[User] = relationship(foreign_keys=[user_id])
     department: Mapped["HospitalDepartment | None"] = relationship()
 
 
@@ -166,13 +170,19 @@ class SpecialistAvailability(Base):
     availability_status: Mapped[str] = mapped_column(String(30), default="AVAILABLE")  # AVAILABLE | ON_CALL | BUSY | OFF_DUTY | UNAVAILABLE | UNKNOWN
     shift_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     shift_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    shift_type: Mapped[str] = mapped_column(String(30), default="CUSTOM")  # MORNING | AFTERNOON | NIGHT | ON_CALL | CUSTOM
+    shift_status: Mapped[str] = mapped_column(String(24), default="SCHEDULED", index=True)  # SCHEDULED | ACTIVE | COMPLETED | CANCELLED
+    timezone_name: Mapped[str] = mapped_column(String(64), default="UTC")
+    notes: Mapped[str | None] = mapped_column(Text)
     on_call: Mapped[bool] = mapped_column(Boolean, default=False)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     verified_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
     doctor: Mapped["Doctor"] = relationship()
+    department: Mapped["HospitalDepartment | None"] = relationship()
     hospital: Mapped["Hospital"] = relationship()
     department: Mapped["HospitalDepartment | None"] = relationship(back_populates="specialist_availabilities")
     verified_by: Mapped["User | None"] = relationship(foreign_keys=[verified_by_user_id])
@@ -1610,6 +1620,9 @@ class PatientMovementHistory(Base):
     to_bed_id: Mapped[int | None] = mapped_column(ForeignKey("physical_resource_units.id", ondelete="SET NULL"))
     movement_reason: Mapped[str] = mapped_column(String(255))
     clinical_authorization_ref: Mapped[str | None] = mapped_column(String(120))
+    clinical_transfer_authorization_id: Mapped[int | None] = mapped_column(
+        ForeignKey("clinical_transfer_authorizations.id", ondelete="SET NULL"), index=True
+    )
     authorized_by_doctor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     recorded_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     moved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
@@ -1625,3 +1638,252 @@ class PatientMovementHistory(Base):
     to_bed: Mapped["PhysicalResourceUnit | None"] = relationship(foreign_keys=[to_bed_id])
     authorized_by_doctor: Mapped["User | None"] = relationship(foreign_keys=[authorized_by_doctor_user_id])
     recorded_by: Mapped["User"] = relationship(foreign_keys=[recorded_by_user_id])
+
+
+# ==============================================================================
+# Development Series 2.0 — Prompt 07: Doctor Roster, Operational Availability,
+# Clinical Assignments, Assessments, Specialist Escalation & Transfer Auth
+# ==============================================================================
+
+
+class DoctorOperationalStatus(Base):
+    """Authoritative live operational availability & internal location per clinician."""
+    __tablename__ = "doctor_operational_statuses"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    doctor_id: Mapped[int] = mapped_column(ForeignKey("doctors.id", ondelete="CASCADE"), unique=True, index=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    availability_status: Mapped[str] = mapped_column(String(32), default="UNKNOWN", index=True)  # AVAILABLE | ASSIGNMENT_PENDING | EXAMINING_PATIENT | IN_CONSULTATION | IN_PROCEDURE | IN_OPERATION_THEATRE | ON_CALL | TEMPORARILY_UNAVAILABLE | OFF_DUTY | UNKNOWN
+    current_department_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hospital_departments.id", ondelete="SET NULL"), index=True
+    )
+    assigned_location_label: Mapped[str | None] = mapped_column(String(160))
+    reported_location_label: Mapped[str | None] = mapped_column(String(160))
+    location_source: Mapped[str] = mapped_column(String(32), default="UNKNOWN")  # CLINICIAN_UPDATED | OPERATIONAL_ASSIGNMENT | MOVEMENT_EVENT | UNKNOWN
+    status_source: Mapped[str] = mapped_column(String(32), default="UNKNOWN")  # CLINICIAN_REPORTED | STAFF_COORDINATED | SYSTEM_RECONCILED | UNKNOWN
+    reason: Mapped[str | None] = mapped_column(Text)
+    last_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    doctor: Mapped["Doctor"] = relationship()
+    hospital: Mapped["Hospital"] = relationship()
+    current_department: Mapped["HospitalDepartment | None"] = relationship()
+    updated_by: Mapped["User | None"] = relationship(foreign_keys=[updated_by_user_id])
+
+
+class DoctorAssignment(Base):
+    """Explicit clinical responsibility binding a verified doctor to a PatientEncounter."""
+    __tablename__ = "doctor_assignments"
+    __table_args__ = (
+        Index(
+            "uq_active_doctor_encounter_assignment",
+            "doctor_id",
+            "patient_encounter_id",
+            "assignment_type",
+            unique=True,
+            sqlite_where=text("assignment_status IN ('REQUESTED', 'ASSIGNED', 'ACKNOWLEDGED', 'IN_PROGRESS')"),
+            postgresql_where=text("assignment_status IN ('REQUESTED', 'ASSIGNED', 'ACKNOWLEDGED', 'IN_PROGRESS')"),
+        ),
+        Index(
+            "uq_doctor_single_exclusive_assignment",
+            "doctor_id",
+            unique=True,
+            sqlite_where=text(
+                "is_exclusive_commitment = 1 AND assignment_status IN ('REQUESTED', 'ASSIGNED', 'ACKNOWLEDGED', 'IN_PROGRESS')"
+            ),
+            postgresql_where=text(
+                "is_exclusive_commitment IS TRUE AND assignment_status IN ('REQUESTED', 'ASSIGNED', 'ACKNOWLEDGED', 'IN_PROGRESS')"
+            ),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    doctor_id: Mapped[int] = mapped_column(ForeignKey("doctors.id", ondelete="CASCADE"), index=True)
+    patient_encounter_id: Mapped[int] = mapped_column(
+        ForeignKey("patient_encounters.id", ondelete="CASCADE"), index=True
+    )
+    emergency_case_id: Mapped[int | None] = mapped_column(
+        ForeignKey("emergency_cases.id", ondelete="SET NULL"), index=True
+    )
+    consultation_request_id: Mapped[int | None] = mapped_column(
+        ForeignKey("specialist_consultation_requests.id", ondelete="SET NULL"), index=True
+    )
+    department_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hospital_departments.id", ondelete="SET NULL"), index=True
+    )
+    assignment_type: Mapped[str] = mapped_column(String(32), default="INITIAL_ASSESSMENT", index=True)  # INITIAL_ASSESSMENT | PRIMARY_TREATING | SPECIALIST_CONSULTATION | SENIOR_REVIEW | CLINICAL_HANDOVER
+    assignment_status: Mapped[str] = mapped_column(String(24), default="ASSIGNED", index=True)  # REQUESTED | ASSIGNED | ACKNOWLEDGED | IN_PROGRESS | COMPLETED | DECLINED | CANCELLED | TRANSFERRED
+    is_exclusive_commitment: Mapped[bool] = mapped_column(Boolean, default=False)
+    assignment_reason: Mapped[str | None] = mapped_column(Text)
+    requested_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    assigned_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    declined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decline_reason: Mapped[str | None] = mapped_column(Text)
+    cancellation_reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    hospital: Mapped["Hospital"] = relationship()
+    doctor: Mapped["Doctor"] = relationship()
+    encounter: Mapped["PatientEncounter"] = relationship()
+    emergency_case: Mapped["EmergencyCase | None"] = relationship()
+    department: Mapped["HospitalDepartment | None"] = relationship()
+    requested_by: Mapped["User | None"] = relationship(foreign_keys=[requested_by_user_id])
+    assigned_by: Mapped["User | None"] = relationship(foreign_keys=[assigned_by_user_id])
+    history: Mapped[list["DoctorAssignmentHistory"]] = relationship(
+        back_populates="assignment", cascade="all, delete-orphan"
+    )
+
+
+class DoctorAssignmentHistory(Base):
+    """Append-only state transition ledger for DoctorAssignment lifecycle."""
+    __tablename__ = "doctor_assignment_histories"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    assignment_id: Mapped[int] = mapped_column(ForeignKey("doctor_assignments.id", ondelete="CASCADE"), index=True)
+    previous_status: Mapped[str | None] = mapped_column(String(24))
+    new_status: Mapped[str] = mapped_column(String(24))
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    reason: Mapped[str | None] = mapped_column(Text)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+    assignment: Mapped["DoctorAssignment"] = relationship(back_populates="history")
+    actor: Mapped["User | None"] = relationship(foreign_keys=[actor_user_id])
+
+
+class ClinicalAssessment(Base):
+    """Structured clinician-authored initial assessment, examination observations, and findings."""
+    __tablename__ = "clinical_assessments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    patient_encounter_id: Mapped[int] = mapped_column(
+        ForeignKey("patient_encounters.id", ondelete="CASCADE"), index=True
+    )
+    doctor_assignment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("doctor_assignments.id", ondelete="SET NULL"), index=True
+    )
+    assessed_by_doctor_id: Mapped[int] = mapped_column(ForeignKey("doctors.id", ondelete="CASCADE"), index=True)
+    assessed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    parent_assessment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("clinical_assessments.id", ondelete="SET NULL"), index=True
+    )
+    assessment_type: Mapped[str] = mapped_column(String(32), default="INITIAL_ASSESSMENT")  # INITIAL_ASSESSMENT | SPECIALIST_FINDINGS | REASSESSMENT | HANDOVER_REVIEW
+    assessment_status: Mapped[str] = mapped_column(String(24), default="DRAFT", index=True)  # DRAFT | SIGNED | AMENDED | SUPERSEDED
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    presenting_complaint: Mapped[str | None] = mapped_column(Text)
+    reported_history: Mapped[str | None] = mapped_column(Text)
+    caregiver_observations: Mapped[str | None] = mapped_column(Text)
+    historical_context_notes: Mapped[str | None] = mapped_column(Text)
+    examination_observations: Mapped[str | None] = mapped_column(Text)
+    documented_vitals: Mapped[dict | None] = mapped_column(JSON)
+    clinician_findings: Mapped[str | None] = mapped_column(Text)
+    clinician_recorded_priority: Mapped[int | None] = mapped_column(Integer)
+    assessment_notes: Mapped[str | None] = mapped_column(Text)
+    consultation_requirements: Mapped[str | None] = mapped_column(Text)
+    next_coordination_actions: Mapped[str | None] = mapped_column(Text)
+    amendment_reason: Mapped[str | None] = mapped_column(Text)
+    signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    hospital: Mapped["Hospital"] = relationship()
+    encounter: Mapped["PatientEncounter"] = relationship()
+    assignment: Mapped["DoctorAssignment | None"] = relationship()
+    doctor: Mapped["Doctor"] = relationship()
+    assessed_by_user: Mapped["User | None"] = relationship(foreign_keys=[assessed_by_user_id])
+
+
+class SpecialistConsultationRequest(Base):
+    """Clinician-authored specialist review or junior-to-senior escalation request."""
+    __tablename__ = "specialist_consultation_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    patient_encounter_id: Mapped[int] = mapped_column(
+        ForeignKey("patient_encounters.id", ondelete="CASCADE"), index=True
+    )
+    emergency_case_id: Mapped[int | None] = mapped_column(
+        ForeignKey("emergency_cases.id", ondelete="SET NULL"), index=True
+    )
+    requesting_doctor_id: Mapped[int] = mapped_column(ForeignKey("doctors.id", ondelete="CASCADE"), index=True)
+    source_assessment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("clinical_assessments.id", ondelete="SET NULL"), index=True
+    )
+    requested_specialty: Mapped[str] = mapped_column(String(80), index=True)
+    requested_department_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hospital_departments.id", ondelete="SET NULL"), index=True
+    )
+    requested_designation: Mapped[str | None] = mapped_column(String(40))
+    clinician_recorded_urgency: Mapped[str] = mapped_column(String(24), default="URGENT")  # ROUTINE | URGENT | EMERGENT
+    clinical_reason: Mapped[str] = mapped_column(Text)
+    handover_notes: Mapped[str | None] = mapped_column(Text)
+    transfer_of_primary_care: Mapped[bool] = mapped_column(Boolean, default=False)
+    request_status: Mapped[str] = mapped_column(String(30), default="REQUESTED", index=True)  # REQUESTED | ASSIGNMENT_PENDING | ASSIGNED | ACKNOWLEDGED | CLARIFICATION_REQUIRED | IN_PROGRESS | COMPLETED | DECLINED | CANCELLED
+    assigned_doctor_id: Mapped[int | None] = mapped_column(
+        ForeignKey("doctors.id", ondelete="SET NULL"), index=True
+    )
+    clarification_notes: Mapped[str | None] = mapped_column(Text)
+    specialist_findings: Mapped[str | None] = mapped_column(Text)
+    completion_notes: Mapped[str | None] = mapped_column(Text)
+    cancellation_reason: Mapped[str | None] = mapped_column(Text)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    hospital: Mapped["Hospital"] = relationship()
+    encounter: Mapped["PatientEncounter"] = relationship()
+    requesting_doctor: Mapped["Doctor"] = relationship(foreign_keys=[requesting_doctor_id])
+    assigned_doctor: Mapped["Doctor | None"] = relationship(foreign_keys=[assigned_doctor_id])
+    requested_department: Mapped["HospitalDepartment | None"] = relationship()
+    source_assessment: Mapped["ClinicalAssessment | None"] = relationship()
+
+
+class ClinicalTransferAuthorization(Base):
+    """Explicit authenticated clinician approval required for ICU/OT/specialty escalations."""
+    __tablename__ = "clinical_transfer_authorizations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    patient_encounter_id: Mapped[int] = mapped_column(
+        ForeignKey("patient_encounters.id", ondelete="CASCADE"), index=True
+    )
+    authorized_by_doctor_id: Mapped[int] = mapped_column(ForeignKey("doctors.id", ondelete="CASCADE"), index=True)
+    authorized_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    source_assessment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("clinical_assessments.id", ondelete="SET NULL"), index=True
+    )
+    target_department_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hospital_departments.id", ondelete="SET NULL"), index=True
+    )
+    target_ward_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_wards.id", ondelete="SET NULL"))
+    target_resource_type: Mapped[str | None] = mapped_column(String(40))
+    clinical_reason: Mapped[str] = mapped_column(Text)
+    authorization_status: Mapped[str] = mapped_column(String(24), default="APPROVED", index=True)  # APPROVED | CONSUMED | REVOKED | EXPIRED
+    authorized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    consumed_movement_id: Mapped[int | None] = mapped_column(Integer)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    revocation_reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    hospital: Mapped["Hospital"] = relationship()
+    encounter: Mapped["PatientEncounter"] = relationship()
+    doctor: Mapped["Doctor"] = relationship()
+    authorized_by_user: Mapped["User | None"] = relationship(foreign_keys=[authorized_by_user_id])
+    target_department: Mapped["HospitalDepartment | None"] = relationship()
+    target_ward: Mapped["HospitalWard | None"] = relationship()
+    source_assessment: Mapped["ClinicalAssessment | None"] = relationship()

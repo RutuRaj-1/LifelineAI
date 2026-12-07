@@ -79,9 +79,16 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 ## Doctor
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| GET | `/doctors` | hospital, doctor | `?hospital_id=&specialty=` |
-| POST | `/doctor/assign` | hospital | Explicit physician assignment after hospital acceptance (preserves case status) |
-| GET | `/doctor/cases` | doctor | Cases at doctor's hospital/assigned OR explicit active `EmergencyCaseAccessGrant` |
+| GET | `/doctors` | hospital, doctor | `?hospital_id=&specialty=&only_verified=true` (affiliated verified doctors) |
+| POST | `/doctor/assign` | `DOCTOR_ASSIGNMENT_COORDINATE` | Delegates through `doctor_assignment_service` creating auditable `DoctorAssignment` + primary projection |
+| GET | `/doctor/cases` | doctor | Cases with primary `doctor_id`, active `DoctorAssignment` / `SpecialistConsultationRequest`, or `EmergencyCaseAccessGrant` |
+| PATCH | `/hospital/doctors/{doctor_id}/designation` | `DOCTOR_ROSTER_MANAGE` | Assign reviewed clinical designation & department |
+| GET/POST/PATCH | `/hospital/doctor-roster`, `/doctors/{id}/shifts`, `/doctor-shifts/{id}`, `/doctor/shifts` | `DOCTOR_ROSTER_READ` / `MANAGE` | Daily/weekly doctor shifts with TZ, overnight & overlap guards |
+| GET/PATCH | `/hospital/doctor-availability`, `/doctors/{id}/availability`, `/doctor/availability` | `DOCTOR_AVAILABILITY_READ` / `MANAGE` | Authoritative clinician status (`AVAILABLE`, `ON_CALL`, `IN_PROCEDURE`, etc.) & location |
+| GET/POST | `/hospital/doctor-assignments`, `/{id}/cancel`, `/doctor/assignments/*` | `DOCTOR_ASSIGNMENT_*` | Initial & specialty assignment lifecycle (`acknowledge`, `decline`, `start`, `complete`) |
+| GET/POST/PATCH | `/encounters/{id}/assessments`, `/clinical-assessments/{id}`, `/sign`, `/amend` | `CLINICAL_ASSESSMENT_*` | Clinician-authored assessments (`DRAFT -> SIGNED -> SUPERSEDED/AMENDED`) |
+| GET/POST | `/encounters/{id}/consultations`, `/hospital/consultation-requests/*`, `/doctor/consultations`, `/consultations/{id}/*` | `SPECIALIST_CONSULTATION_*` | Junior-to-senior & specialist review, eligibility evaluation, scoped handover (`/handover`), & completion |
+| GET/POST | `/encounters/{id}/transfer-authorizations`, `/transfer-authorizations/{id}/revoke` | `CLINICAL_TRANSFER_AUTHORIZE` | Explicit physician approval (`APPROVED -> CONSUMED | REVOKED | EXPIRED`) required for ICU/OT escalation |
 | POST/GET | `/emergency/{id}/clinician-access` | patient/caregiver/admin | Grant or inspect explicit pre-hospital clinician case access (`EmergencyCaseAccessGrant`) |
 | POST | `/emergency/{id}/clinician-access/{grant_id}/revoke` | grantor/owner/admin | Immediately revoke pre-hospital clinician case access |
 
@@ -129,7 +136,7 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 | POST | `/notifications/{id}/read` | any | Mark read |
 
 ## WebSocket
-`GET /ws?token=<jwt>` — role- and live-scope-checked domain events emitted strictly **after** DB commit: `EMERGENCY_INITIATED`, `SummaryGenerated`, `INCIDENT_REPORT_RECEIVED`, `REFERRAL_DISPATCHED`, `REFERRAL_ACCEPTED`, `REFERRAL_DECLINED`, `REFERRAL_CANCELLED`, `RESOURCE_STATUS_UPDATED`, `PHYSICAL_RESOURCE_UNIT_UPDATED`, `BED_ALLOCATION_UPDATED`, `ENCOUNTER_UPDATED`, `PATIENT_MOVED`, `DoctorAssigned`, `PATIENT_ARRIVED`, `HANDOVER_GENERATED`, `HANDOVER_APPROVED`, `EMERGENCY_COMPLETED`, `PRESCRIPTION_RECORDED`, `PRESCRIPTION_UPDATED`, `MEDICATION_REMINDER_CREATED`, `MEDICATION_REMINDER_DUE`, `MEDICATION_REMINDER_UPDATED`, `MEDICATION_REMINDER_ACKNOWLEDGED`, `APPOINTMENT_CREATED`, `APPOINTMENT_UPDATED`, `CARE_NOTE_UPDATED`, `CARE_TASK_ASSIGNED`, `CARE_TASK_UPDATED`, `CARE_TASK_COMPLETED`.
+`GET /ws?token=<jwt>` — role- and live-scope-checked domain events emitted strictly **after** DB commit: `EMERGENCY_INITIATED`, `SummaryGenerated`, `INCIDENT_REPORT_RECEIVED`, `REFERRAL_DISPATCHED`, `REFERRAL_ACCEPTED`, `REFERRAL_DECLINED`, `REFERRAL_CANCELLED`, `RESOURCE_STATUS_UPDATED`, `PHYSICAL_RESOURCE_UNIT_UPDATED`, `BED_ALLOCATION_UPDATED`, `ENCOUNTER_UPDATED`, `PATIENT_MOVED`, `DOCTOR_SHIFT_UPDATED`, `DOCTOR_AVAILABILITY_UPDATED`, `DOCTOR_ASSIGNMENT_CREATED`, `DOCTOR_ASSIGNMENT_ACKNOWLEDGED`, `DOCTOR_ASSIGNMENT_DECLINED`, `DOCTOR_ASSIGNMENT_STARTED`, `DOCTOR_ASSIGNMENT_COMPLETED`, `CLINICAL_ASSESSMENT_SIGNED`, `SPECIALIST_CONSULTATION_REQUESTED`, `SPECIALIST_CONSULTATION_ASSIGNED`, `SPECIALIST_CONSULTATION_ACKNOWLEDGED`, `SPECIALIST_CONSULTATION_COMPLETED`, `CLINICAL_TRANSFER_AUTHORIZED`, `DoctorAssigned`, `PATIENT_ARRIVED`, `HANDOVER_GENERATED`, `HANDOVER_APPROVED`, `EMERGENCY_COMPLETED`, `PRESCRIPTION_RECORDED`, `PRESCRIPTION_UPDATED`, `MEDICATION_REMINDER_CREATED`, `MEDICATION_REMINDER_DUE`, `MEDICATION_REMINDER_UPDATED`, `MEDICATION_REMINDER_ACKNOWLEDGED`, `APPOINTMENT_CREATED`, `APPOINTMENT_UPDATED`, `CARE_NOTE_UPDATED`, `CARE_TASK_ASSIGNED`, `CARE_TASK_UPDATED`, `CARE_TASK_COMPLETED`.
 Each frame carries ids only (`case_id`, `patient_id`, `hospital_id`, `status`); clients re-fetch the relevant
 REST endpoint, which re-applies permission checks server-side.
 

@@ -30,6 +30,7 @@ import { TYPE_LABEL, priorityLabel, timeAgo } from "../lib/format";
 import StatusStepper from "../components/StatusStepper";
 import PhysicalBedBoardPanel from "../components/hospital/PhysicalBedBoardPanel";
 import EncounterRegistryPanel from "../components/hospital/EncounterRegistryPanel";
+import ClinicalCoordinationPanel from "../components/hospital/ClinicalCoordinationPanel";
 import {
   EmergencyStatusBadge,
   ReferralStatusBadge,
@@ -51,6 +52,7 @@ type TabKey =
   | "resources"
   | "bed_board"
   | "encounters"
+  | "clinical"
   | "profile"
   | "departments"
   | "capabilities"
@@ -330,7 +332,7 @@ export default function HospitalDashboard() {
       loadOperationalResources();
     } else if (activeTab === "referrals" && perms.includes("REFERRAL_REVIEW")) {
       loadIncomingReferrals();
-    } else if (activeTab === "bed_board" || activeTab === "encounters") {
+    } else if (activeTab === "bed_board" || activeTab === "encounters" || activeTab === "clinical") {
       loadRegistry();
       if (perms.includes("RESOURCE_READ")) loadOperationalResources();
     } else if (activeTab !== "queue" && activeTab !== "staff") {
@@ -717,6 +719,21 @@ export default function HospitalDashboard() {
               }`}
             >
               🗂️ Reception & Encounters
+            </button>
+          )}
+          {(hasPerm("DOCTOR_ROSTER_READ") ||
+            hasPerm("DOCTOR_AVAILABILITY_READ") ||
+            hasPerm("DOCTOR_ASSIGNMENT_READ") ||
+            hasPerm("SPECIALIST_CONSULTATION_COORDINATE")) && (
+            <button
+              onClick={() => setActiveTab("clinical")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeTab === "clinical"
+                  ? "bg-teal-700 text-white shadow-sm"
+                  : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
+              }`}
+            >
+              👩‍⚕️ Clinical Roster & Consults
             </button>
           )}
           {hasPerm("HOSPITAL_PROFILE_MANAGE") && (
@@ -1579,6 +1596,17 @@ export default function HospitalDashboard() {
           perms={perms}
           onRefreshParent={() => {
             if (hasPerm("RESOURCE_READ")) loadOperationalResources();
+            if (hasPerm("ENCOUNTER_OPERATIONAL_READ")) refreshQueue();
+          }}
+        />
+      )}
+
+      {/* --- TAB: CLINICAL ROSTER, ASSIGNMENTS & CONSULTATIONS (Prompt 07) --- */}
+      {activeTab === "clinical" && (
+        <ClinicalCoordinationPanel
+          departments={departments}
+          perms={perms}
+          onRefreshParent={() => {
             if (hasPerm("ENCOUNTER_OPERATIONAL_READ")) refreshQueue();
           }}
         />

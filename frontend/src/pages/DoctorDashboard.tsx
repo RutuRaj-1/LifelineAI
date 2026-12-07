@@ -26,6 +26,7 @@ import StatusStepper from "../components/StatusStepper";
 import SummaryCard from "../components/SummaryCard";
 import ChecklistCard from "../components/ChecklistCard";
 import Banner from "../components/Banner";
+import DoctorClinicalWorkspacePanel from "../components/doctor/DoctorClinicalWorkspacePanel";
 import {
   EmergencyStatusBadge,
   ReferralStatusBadge,
@@ -572,6 +573,12 @@ export default function DoctorDashboard() {
           <Banner>{errorMessage}</Banner>
         </div>
       )}
+
+      {/* Prompt 07: Doctor Shift, Operational Availability, Encounter Assignments, Assessments & Consultations */}
+      <DoctorClinicalWorkspacePanel
+        credStatus={credStatus}
+        onRefreshParent={refreshCases}
+      />
 
       {/* Main Two-Column Layout */}
       <div className="grid gap-6 lg:grid-cols-[340px_1fr]">

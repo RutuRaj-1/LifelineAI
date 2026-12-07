@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..models import (
+    ClinicalTransferAuthorization,
     Doctor,
     Hospital,
     HospitalDepartment,
@@ -23,7 +24,7 @@ from ..models import (
     User,
 )
 from ..schemas import EncounterTransferIn
-from . import institution_access_service, resource_service
+from . import access_service, institution_access_service, resource_service
 
 logger = logging.getLogger("lifeline.movement")
 
@@ -135,28 +136,71 @@ def transfer_patient(
         if to_dept and to_bed.department_id != to_dept.id:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Target bed does not belong to specified department.")
 
-    # Enforce clinical authorization gate on care-level escalation (e.g. ED -> ICU)
+    # Enforce explicit authenticated clinician authorization on care-level escalation (e.g. ED -> ICU)
+    now = utc_now()
     auth_doctor_user_id: int | None = None
-    if payload.authorized_by_doctor_user_id is not None:
-        doc_user = db.get(User, payload.authorized_by_doctor_user_id)
-        if not doc_user:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Authorizing clinician user not found.")
-        doc_row = institution_access_service.require_doctor_clinical_authority(db, doc_user)
-        if doc_row.hospital_id != hospital.id:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Authorizing physician does not belong to your hospital.")
-        auth_doctor_user_id = doc_user.id
+    consumed_auth_obj: ClinicalTransferAuthorization | None = None
+
+    if payload.clinical_transfer_authorization_id is not None:
+        auth_obj = db.get(ClinicalTransferAuthorization, payload.clinical_transfer_authorization_id)
+        if not auth_obj or auth_obj.hospital_id != hospital.id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Transfer authorization does not belong to your hospital.")
+        if auth_obj.patient_encounter_id != enc.id:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Transfer authorization is bound to a different patient encounter.",
+            )
+        if auth_obj.authorization_status != "APPROVED":
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Transfer authorization cannot be used (status: {auth_obj.authorization_status}).",
+            )
+        exp = (
+            auth_obj.expires_at
+            if (auth_obj.expires_at and auth_obj.expires_at.tzinfo)
+            else (auth_obj.expires_at.replace(tzinfo=timezone.utc) if auth_obj.expires_at else None)
+        )
+        if exp and exp <= now:
+            auth_obj.authorization_status = "EXPIRED"
+            db.commit()
+            raise HTTPException(status.HTTP_409_CONFLICT, "Transfer authorization has expired.")
+
+        auth_doc = db.get(Doctor, auth_obj.authorized_by_doctor_id)
+        if not auth_doc or not auth_doc.user or auth_doc.hospital_id != hospital.id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Authorizing clinician invalid.")
+        institution_access_service.require_doctor_clinical_authority(db, auth_doc.user)
+        if auth_obj.target_department_id is not None and target_dept_id != auth_obj.target_department_id:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Transfer authorization destination department does not match target transfer destination.",
+            )
+        if auth_obj.target_ward_id is not None and target_ward_id != auth_obj.target_ward_id:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Transfer authorization destination ward does not match target transfer destination.",
+            )
+        if auth_obj.target_resource_type is not None and to_bed and to_bed.resource_type != auth_obj.target_resource_type:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                f"Transfer authorization requires resource type '{auth_obj.target_resource_type}', not '{to_bed.resource_type}'.",
+            )
+        auth_doctor_user_id = auth_doc.user_id
+        consumed_auth_obj = auth_obj
     elif actor_user.role == "doctor":
         doc_row = institution_access_service.require_doctor_clinical_authority(db, actor_user)
-        if doc_row.hospital_id == hospital.id:
-            auth_doctor_user_id = actor_user.id
+        if doc_row.hospital_id != hospital.id or not access_service.can_doctor_access_encounter(db, actor_user, enc):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Unrelated physician cannot authorize clinical transfers for this encounter.",
+            )
+        auth_doctor_user_id = actor_user.id
 
     if _requires_clinical_authorization(db, enc, to_ward, to_bed) and auth_doctor_user_id is None:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
-            "Escalating level-of-care transfer (e.g. ICU/OT/Cath Lab) requires authorization from a verified hospital doctor.",
+            "Escalating level-of-care transfer (e.g. ICU/OT/Cath Lab) requires an approved ClinicalTransferAuthorization signed by an authorized clinician.",
         )
 
-    now = utc_now()
     from_dept_id = enc.current_department_id
     from_ward_id = enc.current_ward_id
     from_room_id = enc.current_room_id
@@ -266,12 +310,22 @@ def transfer_patient(
         from_bed_id=from_bed_id,
         to_bed_id=enc.current_bed_id,
         movement_reason=payload.movement_reason.strip(),
-        clinical_authorization_ref=payload.clinical_authorization_ref,
+        clinical_authorization_ref=(
+            payload.clinical_authorization_ref
+            or (f"AUTH-{consumed_auth_obj.id}" if consumed_auth_obj else None)
+        ),
+        clinical_transfer_authorization_id=consumed_auth_obj.id if consumed_auth_obj else None,
         authorized_by_doctor_user_id=auth_doctor_user_id,
         recorded_by_user_id=actor_user.id,
         moved_at=now,
     )
     db.add(movement)
+    db.flush()
+    if consumed_auth_obj is not None:
+        consumed_auth_obj.authorization_status = "CONSUMED"
+        consumed_auth_obj.consumed_at = now
+        consumed_auth_obj.consumed_movement_id = movement.id
+        consumed_auth_obj.updated_at = now
 
     try:
         db.commit()

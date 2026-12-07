@@ -69,14 +69,29 @@ class Hub:
                 hosp = membership.hospital
                 if hosp.status != "VERIFIED" or getattr(hosp, "operational_status", "ACTIVE") != "ACTIVE":
                     return False
-                if info.get("hospital_id") is not None and membership.hospital_id == info["hospital_id"]:
+                if role == "hospital":
+                    if info.get("hospital_id") is not None and membership.hospital_id == info["hospital_id"]:
+                        return True
+                    return False
+                # Doctor WebSocket scoping: operational non-PHI shifts/availability or explicit case/target assignment
+                if "target_doctor_user_id" in info:
+                    return user.id == info.get("target_doctor_user_id")
+                if "target_doctor_user_ids" in info:
+                    return user.id in (info.get("target_doctor_user_ids") or [])
+                if info.get("operational_broadcast") and info.get("hospital_id") == membership.hospital_id:
                     return True
-                if role == "doctor":
-                    case_id = info.get("case_id")
-                    if case_id:
-                        case = db.get(EmergencyCase, case_id)
-                        if case:
-                            return access_service.can_access_case(db, user, case)
+                case_id = info.get("case_id")
+                if case_id:
+                    case = db.get(EmergencyCase, case_id)
+                    if case:
+                        return access_service.can_access_case(db, user, case)
+                encounter_id = info.get("encounter_id")
+                if encounter_id:
+                    from .models import PatientEncounter
+
+                    enc = db.get(PatientEncounter, encounter_id)
+                    if enc:
+                        return access_service.can_doctor_access_encounter(db, user, enc)
                 return False
 
         return False

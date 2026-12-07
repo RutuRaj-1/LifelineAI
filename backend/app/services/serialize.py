@@ -3,10 +3,15 @@ from datetime import date, datetime, timezone
 from sqlalchemy.orm import Session
 
 from ..models import (
+    ClinicalAssessment,
     ClinicalHandover,
     ClinicalProvenance,
+    ClinicalTransferAuthorization,
     Doctor,
+    DoctorAssignment,
+    DoctorAssignmentHistory,
     DoctorCredential,
+    DoctorOperationalStatus,
     EmergencyCase,
     EmergencyIncidentReport,
     HandoverAcknowledgement,
@@ -32,6 +37,8 @@ from ..models import (
     ResourceAllocation,
     ResourceReservation,
     ResourceStatusHistory,
+    SpecialistAvailability,
+    SpecialistConsultationRequest,
 )
 from . import resource_service
 
@@ -273,6 +280,12 @@ def doctor_dict(d: Doctor) -> dict:
         "qualification": d.qualification,
         "hospital_id": d.hospital_id,
         "department_id": getattr(d, "department_id", None),
+        "department_name": d.department.department_name if getattr(d, "department", None) else None,
+        "designation": getattr(d, "designation", None),
+        "experience_years": getattr(d, "experience_years", None),
+        "designation_reviewed_at": (
+            d.designation_reviewed_at.isoformat() if getattr(d, "designation_reviewed_at", None) else None
+        ),
         "registration_reference": getattr(d, "registration_reference", None),
         "registration_authority": getattr(d, "registration_authority", None),
         "credential_status": getattr(d, "credential_status", "PENDING_REVIEW"),
@@ -805,11 +818,249 @@ def movement_dict(m: PatientMovementHistory) -> dict:
         "to_bed_code": m.to_bed.unit_code if m.to_bed else None,
         "movement_reason": m.movement_reason,
         "clinical_authorization_ref": m.clinical_authorization_ref,
+        "clinical_transfer_authorization_id": getattr(m, "clinical_transfer_authorization_id", None),
         "authorized_by_doctor_user_id": m.authorized_by_doctor_user_id,
         "authorized_by_doctor_name": m.authorized_by_doctor.full_name if m.authorized_by_doctor else None,
         "recorded_by_user_id": m.recorded_by_user_id,
         "recorded_by_name": m.recorded_by.full_name if m.recorded_by else None,
         "moved_at": m.moved_at.isoformat() if m.moved_at else None,
+    }
+
+
+def shift_dict(s: SpecialistAvailability) -> dict:
+    doc = s.doctor
+    return {
+        "id": s.id,
+        "doctor_id": s.doctor_id,
+        "doctor_name": doc.user.full_name if doc and doc.user else f"Doctor #{s.doctor_id}",
+        "specialty": doc.specialty if doc else None,
+        "designation": getattr(doc, "designation", None) if doc else None,
+        "credential_status": getattr(doc, "credential_status", "PENDING_REVIEW") if doc else None,
+        "hospital_id": s.hospital_id,
+        "department_id": s.department_id,
+        "department_name": s.department.department_name if getattr(s, "department", None) else None,
+        "shift_start": s.shift_start.isoformat() if s.shift_start else None,
+        "shift_end": s.shift_end.isoformat() if s.shift_end else None,
+        "shift_type": getattr(s, "shift_type", "CUSTOM"),
+        "shift_status": getattr(s, "shift_status", "SCHEDULED"),
+        "availability_status": s.availability_status,
+        "timezone_name": getattr(s, "timezone_name", "UTC"),
+        "on_call": s.on_call,
+        "notes": getattr(s, "notes", None),
+        "last_verified_at": s.last_verified_at.isoformat() if s.last_verified_at else None,
+        "verified_by_user_id": s.verified_by_user_id,
+        "created_at": s.created_at.isoformat() if s.created_at else None,
+        "updated_at": s.updated_at.isoformat() if s.updated_at else None,
+    }
+
+
+def doctor_operational_status_dict(st: DoctorOperationalStatus) -> dict:
+    doc = st.doctor
+    return {
+        "id": st.id,
+        "doctor_id": st.doctor_id,
+        "user_id": doc.user_id if doc else None,
+        "doctor_name": doc.user.full_name if doc and doc.user else f"Doctor #{st.doctor_id}",
+        "specialty": doc.specialty if doc else None,
+        "designation": getattr(doc, "designation", None) if doc else None,
+        "credential_status": getattr(doc, "credential_status", "PENDING_REVIEW") if doc else None,
+        "hospital_id": st.hospital_id,
+        "availability_status": st.availability_status,
+        "current_department_id": st.current_department_id,
+        "current_department_name": st.current_department.department_name if st.current_department else None,
+        "assigned_location_label": st.assigned_location_label,
+        "reported_location_label": st.reported_location_label,
+        "location_source": st.location_source,
+        "status_source": st.status_source,
+        "reason": st.reason,
+        "last_confirmed_at": st.last_confirmed_at.isoformat() if st.last_confirmed_at else None,
+        "updated_by_user_id": st.updated_by_user_id,
+        "updated_by_name": st.updated_by.full_name if st.updated_by else None,
+        "updated_at": st.updated_at.isoformat() if st.updated_at else None,
+    }
+
+
+def doctor_assignment_history_dict(h: DoctorAssignmentHistory) -> dict:
+    return {
+        "id": h.id,
+        "assignment_id": h.assignment_id,
+        "previous_status": h.previous_status,
+        "new_status": h.new_status,
+        "actor_user_id": h.actor_user_id,
+        "actor_name": h.actor.full_name if h.actor else None,
+        "reason": h.reason,
+        "changed_at": h.changed_at.isoformat() if h.changed_at else None,
+    }
+
+
+def doctor_assignment_dict(a: DoctorAssignment, *, detail: bool = False) -> dict:
+    doc = a.doctor
+    enc = a.encounter
+    out = {
+        "id": a.id,
+        "hospital_id": a.hospital_id,
+        "doctor_id": a.doctor_id,
+        "doctor_user_id": doc.user_id if doc else None,
+        "doctor_name": doc.user.full_name if doc and doc.user else f"Doctor #{a.doctor_id}",
+        "doctor_specialty": doc.specialty if doc else None,
+        "doctor_designation": getattr(doc, "designation", None) if doc else None,
+        "patient_encounter_id": a.patient_encounter_id,
+        "encounter_reference": enc.encounter_reference if enc else None,
+        "patient_display_name": (
+            enc.patient.display_name
+            if enc and enc.patient
+            else (enc.temporary_display_name if enc else None)
+        ),
+        "encounter_location": (
+            " / ".join(
+                p
+                for p in (
+                    enc.current_department.department_name if enc and enc.current_department else None,
+                    enc.current_ward.ward_name if enc and enc.current_ward else None,
+                    enc.current_bed.unit_code if enc and enc.current_bed else None,
+                )
+                if p
+            )
+            if enc
+            else None
+        ),
+        "emergency_case_id": a.emergency_case_id,
+        "consultation_request_id": a.consultation_request_id,
+        "department_id": a.department_id,
+        "department_name": a.department.department_name if a.department else None,
+        "assignment_type": a.assignment_type,
+        "assignment_status": a.assignment_status,
+        "is_exclusive_commitment": a.is_exclusive_commitment,
+        "assignment_reason": a.assignment_reason,
+        "requested_by_user_id": a.requested_by_user_id,
+        "assigned_by_user_id": a.assigned_by_user_id,
+        "assigned_by_name": a.assigned_by.full_name if a.assigned_by else None,
+        "assigned_at": a.assigned_at.isoformat() if a.assigned_at else None,
+        "acknowledged_at": a.acknowledged_at.isoformat() if a.acknowledged_at else None,
+        "started_at": a.started_at.isoformat() if a.started_at else None,
+        "completed_at": a.completed_at.isoformat() if a.completed_at else None,
+        "declined_at": a.declined_at.isoformat() if a.declined_at else None,
+        "decline_reason": a.decline_reason,
+        "cancellation_reason": a.cancellation_reason,
+        "created_at": a.created_at.isoformat() if a.created_at else None,
+        "updated_at": a.updated_at.isoformat() if a.updated_at else None,
+    }
+    if detail:
+        out["history"] = [
+            doctor_assignment_history_dict(h) for h in sorted(a.history or [], key=lambda x: x.id, reverse=True)
+        ]
+    return out
+
+
+def clinical_assessment_dict(ca: ClinicalAssessment) -> dict:
+    doc = ca.doctor
+    return {
+        "id": ca.id,
+        "hospital_id": ca.hospital_id,
+        "patient_encounter_id": ca.patient_encounter_id,
+        "doctor_assignment_id": ca.doctor_assignment_id,
+        "assessed_by_doctor_id": ca.assessed_by_doctor_id,
+        "assessed_by_user_id": ca.assessed_by_user_id,
+        "assessed_by_name": (
+            doc.user.full_name
+            if doc and doc.user
+            else (ca.assessed_by_user.full_name if ca.assessed_by_user else f"Doctor #{ca.assessed_by_doctor_id}")
+        ),
+        "assessed_by_specialty": doc.specialty if doc else None,
+        "assessed_by_designation": getattr(doc, "designation", None) if doc else None,
+        "parent_assessment_id": ca.parent_assessment_id,
+        "assessment_type": ca.assessment_type,
+        "assessment_status": ca.assessment_status,
+        "version": ca.version,
+        "presenting_complaint": ca.presenting_complaint,
+        "reported_history": ca.reported_history,
+        "caregiver_observations": ca.caregiver_observations,
+        "historical_context_notes": ca.historical_context_notes,
+        "examination_observations": ca.examination_observations,
+        "documented_vitals": ca.documented_vitals,
+        "clinician_findings": ca.clinician_findings,
+        "clinician_recorded_priority": ca.clinician_recorded_priority,
+        "assessment_notes": ca.assessment_notes,
+        "consultation_requirements": ca.consultation_requirements,
+        "next_coordination_actions": ca.next_coordination_actions,
+        "amendment_reason": ca.amendment_reason,
+        "signed_at": ca.signed_at.isoformat() if ca.signed_at else None,
+        "created_at": ca.created_at.isoformat() if ca.created_at else None,
+        "updated_at": ca.updated_at.isoformat() if ca.updated_at else None,
+    }
+
+
+def consultation_request_dict(cr: SpecialistConsultationRequest, *, include_clinical_detail: bool = True) -> dict:
+    req_doc = cr.requesting_doctor
+    ass_doc = cr.assigned_doctor
+    enc = cr.encounter
+    out = {
+        "id": cr.id,
+        "hospital_id": cr.hospital_id,
+        "patient_encounter_id": cr.patient_encounter_id,
+        "encounter_reference": enc.encounter_reference if enc else None,
+        "patient_display_name": (
+            enc.patient.display_name
+            if enc and enc.patient
+            else (enc.temporary_display_name if enc else None)
+        ),
+        "emergency_case_id": cr.emergency_case_id,
+        "requesting_doctor_id": cr.requesting_doctor_id,
+        "requesting_doctor_name": req_doc.user.full_name if req_doc and req_doc.user else f"Doctor #{cr.requesting_doctor_id}",
+        "requesting_doctor_designation": getattr(req_doc, "designation", None) if req_doc else None,
+        "source_assessment_id": cr.source_assessment_id,
+        "requested_specialty": cr.requested_specialty,
+        "requested_department_id": cr.requested_department_id,
+        "requested_department_name": cr.requested_department.department_name if cr.requested_department else None,
+        "requested_designation": cr.requested_designation,
+        "clinician_recorded_urgency": cr.clinician_recorded_urgency,
+        "transfer_of_primary_care": cr.transfer_of_primary_care,
+        "request_status": cr.request_status,
+        "assigned_doctor_id": cr.assigned_doctor_id,
+        "assigned_doctor_name": ass_doc.user.full_name if ass_doc and ass_doc.user else None,
+        "requested_at": cr.requested_at.isoformat() if cr.requested_at else None,
+        "acknowledged_at": cr.acknowledged_at.isoformat() if cr.acknowledged_at else None,
+        "started_at": cr.started_at.isoformat() if cr.started_at else None,
+        "completed_at": cr.completed_at.isoformat() if cr.completed_at else None,
+        "cancellation_reason": cr.cancellation_reason,
+        "created_at": cr.created_at.isoformat() if cr.created_at else None,
+        "updated_at": cr.updated_at.isoformat() if cr.updated_at else None,
+    }
+    if include_clinical_detail:
+        out["clinical_reason"] = cr.clinical_reason
+        out["handover_notes"] = cr.handover_notes
+        out["clarification_notes"] = cr.clarification_notes
+        out["specialist_findings"] = cr.specialist_findings
+        out["completion_notes"] = cr.completion_notes
+    return out
+
+
+def clinical_transfer_auth_dict(auth: ClinicalTransferAuthorization) -> dict:
+    doc = auth.doctor
+    enc = auth.encounter
+    return {
+        "id": auth.id,
+        "hospital_id": auth.hospital_id,
+        "patient_encounter_id": auth.patient_encounter_id,
+        "encounter_reference": enc.encounter_reference if enc else None,
+        "authorized_by_doctor_id": auth.authorized_by_doctor_id,
+        "authorized_by_user_id": auth.authorized_by_user_id,
+        "authorized_by_doctor_name": doc.user.full_name if doc and doc.user else f"Doctor #{auth.authorized_by_doctor_id}",
+        "authorized_by_designation": getattr(doc, "designation", None) if doc else None,
+        "source_assessment_id": auth.source_assessment_id,
+        "target_department_id": auth.target_department_id,
+        "target_department_name": auth.target_department.department_name if auth.target_department else None,
+        "target_ward_id": auth.target_ward_id,
+        "target_ward_name": auth.target_ward.ward_name if auth.target_ward else None,
+        "target_resource_type": auth.target_resource_type,
+        "clinical_reason": auth.clinical_reason,
+        "authorization_status": auth.authorization_status,
+        "authorized_at": auth.authorized_at.isoformat() if auth.authorized_at else None,
+        "expires_at": auth.expires_at.isoformat() if auth.expires_at else None,
+        "consumed_at": auth.consumed_at.isoformat() if auth.consumed_at else None,
+        "consumed_movement_id": auth.consumed_movement_id,
+        "revoked_at": auth.revoked_at.isoformat() if auth.revoked_at else None,
+        "revocation_reason": auth.revocation_reason,
     }
 
 

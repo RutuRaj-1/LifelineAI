@@ -1,6 +1,8 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
   ApiError,
+  clinicalCoordinationApi,
+  ClinicalTransferAuthItem,
   DoctorSummary,
   HospitalDepartment,
   hospitalEncountersApi,
@@ -17,13 +19,14 @@ interface Props {
   onRefreshParent?: () => void;
 }
 
-export default function EncounterRegistryPanel({ departments, doctors, perms, onRefreshParent }: Props) {
+export default function EncounterRegistryPanel({ departments, perms, onRefreshParent }: Props) {
   const hasPerm = (p: string) => perms.includes(p);
 
   const [encounters, setEncounters] = useState<PatientEncounterItem[]>([]);
   const [selected, setSelected] = useState<PatientEncounterItem | null>(null);
   const [wards, setWards] = useState<HospitalWardItem[]>([]);
   const [availableBeds, setAvailableBeds] = useState<PhysicalResourceUnitItem[]>([]);
+  const [transferAuths, setTransferAuths] = useState<ClinicalTransferAuthItem[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [deptFilter, setDeptFilter] = useState("");
@@ -48,7 +51,7 @@ export default function EncounterRegistryPanel({ departments, doctors, perms, on
     to_ward_id: "",
     to_bed_id: "",
     movement_reason: "",
-    authorized_by_doctor_user_id: "",
+    clinical_transfer_authorization_id: "",
     clinical_authorization_ref: "",
   });
   const [transferring, setTransferring] = useState(false);
@@ -82,6 +85,16 @@ export default function EncounterRegistryPanel({ departments, doctors, perms, on
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!selected?.id) {
+      setTransferAuths([]);
+      return;
+    }
+    clinicalCoordinationApi.listTransferAuthorizations(selected.id)
+      .then((rows) => setTransferAuths(rows.filter((a) => a.authorization_status === "APPROVED")))
+      .catch(() => setTransferAuths([]));
+  }, [selected?.id]);
 
   async function handleWalkInSubmit(e: FormEvent) {
     e.preventDefault();
@@ -123,8 +136,8 @@ export default function EncounterRegistryPanel({ departments, doctors, perms, on
         to_ward_id: transferForm.to_ward_id ? Number(transferForm.to_ward_id) : undefined,
         to_bed_id: transferForm.to_bed_id ? Number(transferForm.to_bed_id) : undefined,
         movement_reason: transferForm.movement_reason,
-        authorized_by_doctor_user_id: transferForm.authorized_by_doctor_user_id
-          ? Number(transferForm.authorized_by_doctor_user_id)
+        clinical_transfer_authorization_id: transferForm.clinical_transfer_authorization_id
+          ? Number(transferForm.clinical_transfer_authorization_id)
           : undefined,
         clinical_authorization_ref: transferForm.clinical_authorization_ref || undefined,
       });
@@ -134,7 +147,7 @@ export default function EncounterRegistryPanel({ departments, doctors, perms, on
         to_ward_id: "",
         to_bed_id: "",
         movement_reason: "",
-        authorized_by_doctor_user_id: "",
+        clinical_transfer_authorization_id: "",
         clinical_authorization_ref: "",
       });
       await loadData();
@@ -357,13 +370,13 @@ export default function EncounterRegistryPanel({ departments, doctors, perms, on
                   </select>
                   <select
                     className="input text-xs"
-                    value={transferForm.authorized_by_doctor_user_id}
-                    onChange={(e) => setTransferForm((f) => ({ ...f, authorized_by_doctor_user_id: e.target.value }))}
+                    value={transferForm.clinical_transfer_authorization_id}
+                    onChange={(e) => setTransferForm((f) => ({ ...f, clinical_transfer_authorization_id: e.target.value }))}
                   >
-                    <option value="">Authorizing Verified Doctor (required for ICU/OT escalation)</option>
-                    {doctors.filter((d) => d.user_id).map((d) => (
-                      <option key={d.id} value={d.user_id}>
-                        Dr. {d.name} ({d.specialty})
+                    <option value="">Physician Transfer Authorization (required for ICU/OT)</option>
+                    {transferAuths.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        Auth #{a.id} · Dr. {a.authorized_by_doctor_name} → {a.target_department_name || a.target_resource_type || "Clinical Escalation"}
                       </option>
                     ))}
                   </select>
