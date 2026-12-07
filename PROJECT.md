@@ -3,7 +3,7 @@
 > **Core Principle:** *Move Information Before the Patient, Not After.*  
 > **System Category:** Agentic AI-Powered Emergency Healthcare Readiness, Referral Coordination & Clinical Continuity Platform  
 > **Repository:** `https://github.com/RutuRaj-1/LifelineAI.git` (`main` branch, Zero-Docker native runtime)  
-> **API Version:** `0.6.0` | **Status:** Pilot-Ready Release (69/69 Backend Tests Passing, Strict TypeScript Build Passing)
+> **API Version:** `0.6.0` | **Status:** Development Series 2.0 — Clean Raw Platform Baseline (70/70 Backend Tests Passing, Strict TypeScript Build Passing)
 
 ---
 
@@ -73,14 +73,12 @@ LifeLineAI/
 │   │   ├── cache.py                    # Redis client with automatic in-memory fallback
 │   │   ├── events.py                   # Scoped WebSocket Hub (patient, family, hospital, doctor scoping)
 │   │   ├── ws.py                       # WebSocket endpoint /ws?token=<jwt>
-│   │   ├── scenarios.py                # 5 pre-configured emergency demo scenarios (Pune coordinates)
-│   │   ├── routers/                    # 12 FastAPI router modules (13 mounted APIRouter instances)
-│   │   └── services/                   # 13 domain business-logic, orchestration, and serialization modules
-│   └── tests/                          # 16 automated test modules (69 passing test cases)
+│   │   ├── routers/                    # 11 FastAPI router modules (12 mounted APIRouter instances)
+│   │   └── services/                   # 12 domain business-logic, orchestration, and serialization modules
+│   └── tests/                          # 16 automated test modules (70 passing test cases)
 │
 ├── database/
-│   ├── schema.sql                      # Reference PostgreSQL DDL schema
-│   └── seed.py                         # Deterministic seeder (3 hospitals, 8 doctors, 10 patients, 50 reports, domain extensions)
+│   └── schema.sql                      # Reference PostgreSQL DDL schema
 │
 ├── docs/
 │   ├── API.md                          # Baseline API quick reference
@@ -128,7 +126,7 @@ LifeLineAI/
 │  Consent Engine (`can_access_patient`): Self, Linked Family, Active-Case Staff Only     │
 │                                                                                        │
 │  Routers (/api/*): auth, patient, emergency, doctor, hospital, hospital_registry,      │
-│                    admin, referrals, post_emergency, ai_routes, notifications, demo    │
+│                    admin, referrals, post_emergency, ai_routes, notifications          │
 │  Realtime Hub (/ws): Scoped push signals (`events.py`) triggering authoritative refetch  │
 └──────────────────────────┬──────────────────────────────────┬──────────────────────────┘
                            │                                  │
@@ -221,8 +219,8 @@ LifeLine AI supports two complementary SOS paths mounted under `/api/emergency`:
   - Enforces **idempotency** via `idempotency_key` (network retries return the existing case without duplication) and **active-case collision guard** (`HTTP 409 Conflict` if an active episode already exists).
   - Records GPS coordinates, `location_source`, and `location_accuracy_meters`.
   - Records initial symptoms as the first append-only `EmergencyIncidentReport`.
-- **Automated 6-Agent Pipeline (`POST /api/emergency` & `POST /api/demo/scenarios/{key}/trigger` via `runner.start_case`):**
-  Spawns `ai/graph.py:build_pipeline()` (LangGraph `StateGraph` with sequential fallback) asynchronously on FastAPI's event loop, plus `travel.py:simulate_travel()` when `SIMULATE_TRAVEL=true`:
+- **Automated 6-Agent Pipeline (`POST /api/emergency` via `runner.start_case`):**
+  Spawns `ai/graph.py:build_pipeline()` (LangGraph `StateGraph` with sequential fallback) asynchronously on FastAPI's event loop:
   ```
   CREATED ─▶ EmergencyAgent (validate coords + P1..P3 rule priority) ─▶ PATIENT_IDENTIFIED
           ─▶ HospitalAgent.route (capability match + nearest haversine) ─▶ WebSocket: HospitalAlerted
@@ -314,7 +312,6 @@ Every authenticated session routes strictly to its role-gated workspace:
 | Referral Accept / Decline / Clarification | ❌ | ❌ | ✅ (Target hosp) | ❌ | ❌ | Target `referral.hospital_id == user.hospital_id` check |
 | Hospital & Capability Verification | ❌ | ❌ | ❌ | ❌ | ✅ | `require_roles("admin")` |
 | **Approve/Reject Handover, Discharge Summary, Med Verify** | ❌ | ❌ | ❌ | ✅ **ONLY** | ❌ **403** | **`require_clinical_authority` (`role == "doctor"`)** |
-| Demo Scenarios (`GET/POST /api/demo/*`) | ❌ | ❌ | ✅ | ❌ | ❌ | `require_roles("hospital")` |
 
 ### 6.3 Production Security & Hygiene Controls
 - **JWT Key Enforcement (`backend/app/config.py`):** In `APP_ENV=production`/`prod`, startup fails loudly if `JWT_SECRET` uses default dev placeholders or is shorter than 32 bytes (256 bits).
@@ -327,15 +324,15 @@ Every authenticated session routes strictly to its role-gated workspace:
 
 Verified directly on `main` prior to finalizing this specification:
 
-### 7.1 Backend Test Suite (`pytest backend/tests -q`)
-**Result:** **69 passed in 61.59s (100% pass rate)** across 16 test files (with 643 benign third-party deprecation warnings from Starlette/FastAPI/pytest-asyncio/LangGraph running on Python 3.14.2):
+### 7.1 Backend Test Suite (`pytest backend/tests -v`)
+**Result:** **70 passed (100% pass rate)** across 16 isolated test files (with synthetic fixtures strictly confined to `backend/tests/` and isolated `backend/test.db` + `backend/.test_uploads/`):
 
 | Test File | Tests | Verified Scope |
 |---|:---:|---|
 | `test_auth.py` | 4 | Registration, JWT login, wrong password rejection, unauthenticated 401 |
 | `test_clinical_authority_rbac.py` | 3 | Strict `doctor`-only clinical gates (rejects `admin` with 403 on handover, discharge & med verify) |
 | `test_config.py` | 6 | Default settings & production JWT >=32-byte / placeholder guards |
-| `test_db_lifecycle.py` | 4 | DB health check, `get_db()` cleanup/rollback on exception, `/health` endpoint |
+| `test_db_lifecycle.py` | 5 | DB health check, `get_db()` cleanup/rollback on exception, `/health` endpoint, removed `/api/demo/*` & empty hospital registry check |
 | `test_domain_integrity.py` | 4 | Unique department codes, negative resource counts, positive reservations, duplicate idempotency keys |
 | `test_domain_models.py` | 3 | Department/capability relationships, patient facts + provenance, referral + reservation chain |
 | `test_emergency_orchestration.py` | 8 | Read-only referral GET invariant, concurrent accept conflict & rollback, SOS idempotency, handover & arrival |
@@ -348,15 +345,15 @@ Verified directly on `main` prior to finalizing this specification:
 | `test_post_emergency.py` | 6 | Outcome recording/amendments, discharge OCR, summary approval gate, med reconciliation promotion, follow-ups |
 | `test_referral_engine.py` | 7 | Eligibility discovery, parallel broadcast idempotency, inbox isolation, clarification, decline, cancel release |
 | `test_referral_integrity.py` | 2 | Single accepted invariant across multiple referrals + audit history preservation |
-| **Total** | **69** | **All 69 tests passing (SQLite isolated test harness)** |
+| **Total** | **70** | **All 70 tests passing (isolated SQLite & temp upload test harness)** |
 
 ### 7.2 Frontend Type-Check & Production Build (`npm run build`)
-- Executed `tsc -b && vite build` in `frontend/`: **52 modules transformed**, compiled in **2.56s** with **0 errors**.
+- Executed `tsc -b && vite build` in `frontend/`: **52 modules transformed**, compiled in **1.35s** with **0 errors**.
 - Output bundle (`frontend/dist/`): `index.html` (`0.84 kB`), `index-*.css` (`44.79 kB`), `index-*.js` (`375.55 kB`).
 
 ---
 
-## 8. Native Runtime Setup, Seed Data & Pilot Readiness
+## 8. Native Runtime Setup & Raw Platform Initialization
 
 ### 8.1 Zero-Docker Local Runbook
 1. **Backend Initialization (from repository root):**
@@ -366,9 +363,9 @@ Verified directly on `main` prior to finalizing this specification:
    pip install -r backend/requirements.txt
    cp .env.example .env
    alembic upgrade head
-   python database/seed.py
    uvicorn backend.app.main:app --reload --port 8000
    ```
+   - `alembic upgrade head` initializes `backend/lifeline.db` (or the configured `DATABASE_URL`) at schema revision `006_post_emergency_continuity_and_outcomes` with **0 business rows**.
    - Swagger UI: `http://localhost:8000/docs` | Health: `http://localhost:8000/health` (or `/api/health`).
 2. **Frontend Initialization:**
    ```bash
@@ -378,16 +375,46 @@ Verified directly on `main` prior to finalizing this specification:
    npm run dev            # Runs at http://localhost:5173 (proxies /api & /ws -> :8000)
    ```
 
-### 8.2 Seeded Demo Credentials (`database/seed.py`)
+### 8.2 Manual Account Provisioning & Clean-Start Workflow
+- **Self-Registration (`patient` / `family`):** Public `POST /api/auth/register` (`schemas.RegisterRequest`) strictly permits `"patient"` and `"family"` roles. After registering via `/register`, users create their own patient profile, upload medical reports, record structured clinical facts, and link family members via patient `family_code`.
+- **Hospital, Doctor & Admin Provisioning:** Public self-registration rejects `"hospital"`, `"doctor"`, and `"admin"` roles by design (`schemas.py`), and no dedicated public admin/institutional onboarding endpoint exists yet in this baseline. To populate hospitals and clinicians for manual workflows prior to upcoming Development Series 2.0 onboarding phases, insert/provision `users`, `hospitals`, and `doctors` records directly in the database with bcrypt-hashed passwords, then sign in normally via `/login`.
+- **Retirement of Synthetic Demo Artifacts:** All hardcoded `@lifeline.demo` seed accounts, `database/seed.py`, `/api/demo/*` scenario triggers, and synthetic Pune travel simulations have been permanently removed.
 
-| Role | Demo Email(s) | Password | Seeded Context |
-|---|---|---|---|
-| **Patient** | `patient1@lifeline.demo` … `patient10@lifeline.demo` | `Patient@123` | 10 patients, 50 medical reports, 45 clinical facts w/ provenance |
-| **Doctor** | `doctor1@lifeline.demo` … `doctor8@lifeline.demo` | `Doctor@123` | 8 specialists across 3 verified hospitals + shift availability |
-| **Hospital Staff** | `hospital1@lifeline.demo` … `hospital3@lifeline.demo` | `Hospital@123` | CityCare, Sahyadri Heart & Trauma, Wakad Neuro (18 depts, 20 capabilities) |
-| **Family** | `family1@lifeline.demo` | `Family@123` | Linked to `patient1@lifeline.demo` (Ramesh Iyer) |
+---
 
-### 8.3 Pilot Readiness Classification
-- **Controlled Demonstration & Academic Evaluation:** **READY** — Full end-to-end simulation, 5 one-click Pune emergency scenarios, WebSocket live updates, and offline AI/OCR fallbacks operational.
+## 9. Development Series 2.0 — Prompt 01/11: Synthetic Data Removal & Raw Platform Initialization
+
+- **Starting Baseline:** Git branch `main` at commit `1b0d405`, synchronized (`0/0`) with `origin/main`, with clean working tree apart from untracked `CONTEXT.md` (preserved untouched as the architectural reference specification).
+- **Pre-Removal Database Backup & Inventory:**
+  - Inspected `backend/lifeline.db` prior to cleanup: confirmed 100% of populated operational rows belonged to `@lifeline.demo` seed accounts (`NON-DEMO USERS: []`, `23` users, `3` Pune hospitals, `10` patients, `50` synthetic reports in IDs `1..10`, `2` demo emergency cases, and associated domain rows).
+  - Checkpointed WAL and saved a pre-cleanup backup outside the repository (`C:\Users\bhome\.gemini\antigravity\brain\b35c8508-4520-41b6-a755-3590867a0355\scratch\lifeline_pre_prompt01_backup.db`, `552,960` bytes).
+- **Files Deleted:**
+  - `database/seed.py`
+  - `backend/app/scenarios.py`
+  - `backend/app/routers/scenarios.py`
+  - `backend/app/services/travel.py`
+  - All synthetic files in `backend/uploads/*` and the populated SQLite files `backend/lifeline.db*`.
+- **Backend Modifications:**
+  - `backend/app/main.py`: removed `scenarios` router import and registration.
+  - `backend/app/services/runner.py`: removed `simulate_travel` import and background launch during `start_case()`.
+  - `backend/app/services/pipeline_services.py`: removed artificial `asyncio.sleep(settings.pipeline_step_delay)` delays.
+  - `backend/app/config.py`, `.env.example`, and `.env`: removed `simulate_travel`, `demo_tick_seconds`, and `pipeline_step_delay`.
+  - Regenerated `backend/lifeline.db` via `alembic upgrade head` (`alembic_version = 1` row, `0` rows across all 25 business tables, verified zero auto-seeding on FastAPI startup and `404` on `/api/demo/scenarios`).
+- **Frontend Modifications:**
+  - `frontend/src/pages/Login.tsx`: removed `DEMO` hardcoded credentials array and one-click Demo Logins panel.
+  - `frontend/src/pages/LandingPage.tsx`: replaced animated fake counters (`3 Hospitals`, `8 Doctors`, `10 Patients`, `50+ Reports`), Pune hero card (`CityCare Multispecialty -> FC Road, Pune`), `"Launch Demo"`, scenario buttons, and 4-card credential matrix with honest platform architecture copy and Sign In / Create Account CTAs.
+  - `frontend/src/pages/HospitalDashboard.tsx`: removed `/demo/scenarios` fetch, `Scenario` state, `fireScenario()`, and demo scenario buttons; added explicit loading/error tracking (`loadingQueue`, `queueError`) and empty-state notices for empty case queues, unconfigured operational resources, unconfigured resource categories, and no available doctors.
+  - `frontend/src/components/EtaCard.tsx`: renamed `"Live ETA"` to `"Estimated Travel Time"`, removed synthetic distance progress bar simulation, added clear telemetry disclaimer (`"Estimated distance-based transit time. Live vehicle GPS telemetry is not connected."`), and explicit referral-waiting/arrival states.
+  - `frontend/src/pages/PatientHome.tsx`: removed silent `18.5204, 73.8567` Pune fallback in `SosPanel`; surfaces geolocation failures and supports explicit manual coordinate entry (`location_source: "MANUAL_PIN"`).
+  - `frontend/src/pages/FamilyPortal.tsx`: removed silent `18.5204, 73.8567` fallback and distinguishes loading, unlinked patient (`404`), request errors, and idle states.
+- **Test Harness & CI Hygiene:**
+  - `backend/tests/conftest.py`: isolated `UPLOAD_DIR` to `backend/.test_uploads` (cleaned up on teardown) so automated tests never pollute operational `backend/uploads/`.
+  - `backend/tests/test_db_lifecycle.py`: added `test_demo_endpoints_removed_and_public_registry_starts_clean`.
+  - `.github/workflows/ci.yml`: replaced `python database/seed.py` step with `alembic upgrade head`.
+  - `.gitignore`: added `.pytest_cache/`, `*.db`, `*.db-wal`, `*.db-shm`, `*.bak`, `backend/.test_uploads/`.
+- **Known Architectural Items Intentionally Deferred to Later Series 2.0 Prompts:**
+  - `emergency_service.initiate_sos()` still launches `runner.start_case()`, where `DbServices` (`pipeline_services.py`) auto-selects hospitals and mutates `HospitalResource.available` independently of the multi-hospital referral / `ResourceReservation` engine.
+  - `frontend/src/lib/firebase.ts` remains initialized but unwired to React views (`backend/app/auth` uses JWT + SQLite/SQLAlchemy).
+  - Self-registration supports `patient`/`family` only; UI/API workflows for institutional onboarding of `hospital`, `doctor`, and `admin` roles remain deferred to subsequent phases.
 - **Synthetic-Data Clinical Workflow Pilot:** **READY** — Strict role isolation, `require_clinical_authority` gates, non-diagnostic AI enforcement, atomic referral locking, and Alembic migration chain verified.
 - **Live Hospital Production Deployment:** **CONDITIONAL** — Production rollout requires connecting live PostgreSQL HA instances, enabling HTTPS/WSS TLS termination, deploying authenticated Firebase custom-token claims matching JWT roles in `firestore.rules`, integrating institutional HL7/FHIR EHR feeds, and completing HIPAA/DISHA clinical compliance audits.

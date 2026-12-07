@@ -4,13 +4,6 @@ import { useAuth, ROLE_HOME } from "../lib/auth";
 import { ApiError } from "../lib/api";
 import Banner from "../components/Banner";
 
-const DEMO = [
-  { label: "Patient", email: "patient1@lifeline.demo", password: "Patient@123" },
-  { label: "Doctor", email: "doctor1@lifeline.demo", password: "Doctor@123" },
-  { label: "Hospital", email: "hospital1@lifeline.demo", password: "Hospital@123" },
-  { label: "Family", email: "family1@lifeline.demo", password: "Family@123" },
-];
-
 export default function Login() {
   const { login } = useAuth();
   const nav = useNavigate();
@@ -55,17 +48,6 @@ export default function Login() {
           New patient or family member? <Link to="/register" className="text-teal-600 hover:underline">Create an account</Link>
         </p>
       </form>
-      <div className="mt-6 card p-4">
-        <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-navy-900/50">Demo logins</p>
-        <div className="grid grid-cols-2 gap-2">
-          {DEMO.map((d) => (
-            <button key={d.email} type="button" className="btn-secondary justify-start text-xs"
-              onClick={() => { setEmail(d.email); setPassword(d.password); }}>
-              {d.label}
-            </button>
-          ))}
-        </div>
-      </div>
     </div>
   );
 }

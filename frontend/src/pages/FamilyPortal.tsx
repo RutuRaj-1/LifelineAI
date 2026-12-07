@@ -24,10 +24,15 @@ export default function FamilyPortal() {
   const [incidents, setIncidents] = useState<IncidentReportItem[]>([]);
   const [familyOutcome, setFamilyOutcome] = useState<EmergencyOutcome | null>(null);
   const [loading, setLoading] = useState(true);
+  const [noLinkedPatient, setNoLinkedPatient] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Family-assisted SOS form
   const [emergencyType, setEmergencyType] = useState<EmergencyType>("stroke");
   const [symptoms, setSymptoms] = useState("");
+  const [manualLat, setManualLat] = useState("");
+  const [manualLng, setManualLng] = useState("");
+  const [gpsUnavailable, setGpsUnavailable] = useState(false);
   const [triggeringSos, setTriggeringSos] = useState(false);
   const [sosError, setSosError] = useState<string | null>(null);
 
@@ -36,9 +41,18 @@ export default function FamilyPortal() {
   const [submittingNote, setSubmittingNote] = useState(false);
 
   const refresh = useCallback(() => {
+    setLoadError(null);
+    setNoLinkedPatient(false);
     api.get<CaseDetail | null>("/emergency/active")
       .then(setActive)
-      .catch(() => setActive(null))
+      .catch((err: unknown) => {
+        setActive(null);
+        if (err instanceof ApiError && err.status === 404) {
+          setNoLinkedPatient(true);
+        } else {
+          setLoadError(err instanceof ApiError ? err.message : "Failed to load family emergency status");
+        }
+      })
       .finally(() => setLoading(false));
   }, []);
 
@@ -64,7 +78,7 @@ export default function FamilyPortal() {
   function handleTriggerFamilySos() {
     setTriggeringSos(true);
     setSosError(null);
-    const done = (lat: number, lng: number, accuracy?: number) => {
+    const submitSos = (lat: number, lng: number, source: string, accuracy?: number) => {
       emergencyOrchApi
         .triggerSos({
           emergency_type: emergencyType,
@@ -72,7 +86,7 @@ export default function FamilyPortal() {
           lat,
           lng,
           origin_type: "FAMILY_DELEGATE",
-          location_source: "FAMILY_DEVICE_GEOLOCATION",
+          location_source: source,
           location_accuracy_meters: accuracy,
           idempotency_key: crypto.randomUUID(),
         })
@@ -84,10 +98,35 @@ export default function FamilyPortal() {
         .finally(() => setTriggeringSos(false));
     };
 
-    if (!navigator.geolocation) return done(18.5204, 73.8567, 100);
+    const parsedLat = Number(manualLat);
+    const parsedLng = Number(manualLng);
+    if (
+      manualLat.trim() !== "" &&
+      manualLng.trim() !== "" &&
+      !Number.isNaN(parsedLat) &&
+      !Number.isNaN(parsedLng) &&
+      parsedLat >= -90 &&
+      parsedLat <= 90 &&
+      parsedLng >= -180 &&
+      parsedLng <= 180
+    ) {
+      return submitSos(parsedLat, parsedLng, "MANUAL_PIN");
+    }
+
+    if (!navigator.geolocation) {
+      setGpsUnavailable(true);
+      setSosError("Device GPS location is unavailable in this browser. Enter valid latitude and longitude coordinates manually below.");
+      setTriggeringSos(false);
+      return;
+    }
+
     navigator.geolocation.getCurrentPosition(
-      (pos) => done(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy),
-      () => done(18.5204, 73.8567, 100),
+      (pos) => submitSos(pos.coords.latitude, pos.coords.longitude, "FAMILY_DEVICE_GEOLOCATION", pos.coords.accuracy),
+      () => {
+        setGpsUnavailable(true);
+        setSosError("Location permission denied or unavailable. Enable GPS access or enter manual coordinates below.");
+        setTriggeringSos(false);
+      },
       { timeout: 4000 }
     );
   }
@@ -120,10 +159,26 @@ export default function FamilyPortal() {
     );
   }
 
+  // --- No Linked Patient State ---
+  if (noLinkedPatient) {
+    return (
+      <div className="mx-auto max-w-2xl px-5 py-12">
+        <div className="card p-6 text-center space-y-2">
+          <p className="text-3xl" aria-hidden>🔗</p>
+          <h1 className="font-display text-xl font-bold text-navy-900">No Linked Family Member Found</h1>
+          <p className="text-sm text-navy-900/60">
+            Your family account is not currently linked to an active patient profile. Register with a valid patient family code to coordinate emergencies.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   // --- No Active Emergency: Family Home & Assisted SOS Station ---
   if (!active) {
     return (
       <div className="mx-auto max-w-3xl px-5 py-10 space-y-6">
+        {loadError && <Banner>{loadError}</Banner>}
         <div className="card p-6 text-center">
           <p className="text-4xl" aria-hidden>
             🛡️
@@ -132,7 +187,7 @@ export default function FamilyPortal() {
             Family Emergency Coordination Portal
           </h1>
           <p className="mt-2 text-sm text-navy-900/60 max-w-lg mx-auto">
-            You are securely linked to your family member's LifeLine AI account. When an emergency is active, you can monitor transit, hospital routing, and arrival in real time.
+            No active emergency is currently being monitored for your linked patient. If an emergency occurs, authorized coordination updates will appear here.
           </p>
         </div>
 
@@ -186,6 +241,33 @@ export default function FamilyPortal() {
               onChange={(e) => setSymptoms(e.target.value)}
             />
           </div>
+
+          {gpsUnavailable && (
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-amber-200 bg-amber-50/40 p-3">
+              <div>
+                <label className="text-[11px] font-semibold text-navy-900/70">Manual Latitude (-90 to 90)</label>
+                <input
+                  type="number"
+                  step="any"
+                  className="input mt-1 text-xs"
+                  placeholder="e.g. 18.5204"
+                  value={manualLat}
+                  onChange={(e) => setManualLat(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-navy-900/70">Manual Longitude (-180 to 180)</label>
+                <input
+                  type="number"
+                  step="any"
+                  className="input mt-1 text-xs"
+                  placeholder="e.g. 73.8567"
+                  value={manualLng}
+                  onChange={(e) => setManualLng(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
 
           <button
             onClick={handleTriggerFamilySos}
@@ -244,7 +326,7 @@ export default function FamilyPortal() {
             </div>
           ) : (
             <p className="text-sm text-navy-900/50 italic">
-              Emergency coordination in progress. Routing to the nearest facility with verified capacity…
+              Awaiting hospital referral coordination and explicit acceptance…
             </p>
           )}
         </div>

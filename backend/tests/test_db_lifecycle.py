@@ -38,3 +38,11 @@ def test_health_endpoint_reports_database(client):
     assert data["status"] == "ok"
     assert data["database"] == "connected"
     assert "version" in data
+
+
+def test_demo_endpoints_removed_and_public_registry_starts_clean(client):
+    assert client.get("/api/demo/scenarios").status_code == 404
+    assert client.post("/api/demo/scenarios/stroke/trigger").status_code == 404
+    hospitals_res = client.get("/api/hospitals")
+    assert hospitals_res.status_code == 200
+    assert "items" in hospitals_res.json()

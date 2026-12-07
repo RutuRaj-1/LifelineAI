@@ -18,8 +18,8 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - name: Install dependencies
         run: pip install -r backend/requirements.txt
-      - name: Seed demo database (SQLite)
-        run: python database/seed.py
+      - name: Verify Alembic migrations
+        run: alembic upgrade head
       - name: Run tests
         run: pytest backend -q
 

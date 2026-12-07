@@ -37,7 +37,6 @@ class DbServices:
             ops.log_event(db, case_id, status, detail, "agent")
         await _in_db(work)
         await self._emit(event, case_id, detail=detail)
-        await asyncio.sleep(settings.pipeline_step_delay)
 
     async def route_hospital(self, case_id):
         def load(db):
@@ -95,7 +94,6 @@ class DbServices:
         doc = await _in_db(work)
         if doc:
             await self._emit("DoctorAssigned", case_id, doctor=doc["name"])
-            await asyncio.sleep(settings.pipeline_step_delay)
         return doc
 
     async def reserve(self, case_id, needs):
@@ -112,7 +110,6 @@ class DbServices:
         got = await _in_db(work)
         await self._emit("RoomReserved", case_id, reserved=[n for n, ok in got.items() if ok])
         await self._emit("ResourceUpdated", case_id)
-        await asyncio.sleep(settings.pipeline_step_delay)
         return got
 
     async def notify_all(self, case_id, event, message):

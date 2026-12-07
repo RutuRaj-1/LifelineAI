@@ -59,12 +59,6 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 | GET | `/notifications` | any | `?unread_only=true` |
 | POST | `/notifications/{id}/read` | any | Mark read |
 
-## Demo
-| Method | Path | Auth | Notes |
-|---|---|---|---|
-| GET | `/demo/scenarios` | hospital | The 5 seeded scenarios |
-| POST | `/demo/scenarios/{key}/trigger` | hospital | Fires an SOS for the matching seeded patient |
-
 ## WebSocket
 `GET /ws?token=<jwt>` — role-scoped live events: `PatientIdentified`, `HospitalAlerted`, `SummaryGenerated`,
 `DoctorAssigned`, `RoomReserved`, `EtaUpdated`, `PatientArrived`, `NotificationsSent`, `ResourceUpdated`.

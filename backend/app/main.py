@@ -19,7 +19,6 @@ from .routers import (
     patient,
     post_emergency,
     referrals,
-    scenarios,
 )
 from .ws import router as ws_router
 
@@ -77,7 +76,6 @@ for r in (
     ai_routes.router,
     notifications.router,
     referrals.router,
-    scenarios.router,
     post_emergency.router,
     post_emergency.follow_up_router,
 ):

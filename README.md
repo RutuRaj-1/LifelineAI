@@ -4,7 +4,7 @@
 
 [![Event Verification](https://img.shields.io/badge/Off%20Campus%20Code-2J3A5Z-blue?style=for-the-badge&logo=github)](https://github.com/RutuRaj-1/LifelineAI)
 [![Build Status](https://img.shields.io/badge/Build-Passing-emerald?style=for-the-badge&logo=githubactions)](https://github.com/RutuRaj-1/LifelineAI)
-[![Tests Passing](https://img.shields.io/badge/Tests-69%2F69%20Passed%20(100%25)-success?style=for-the-badge&logo=pytest)](https://github.com/RutuRaj-1/LifelineAI)
+[![Tests Passing](https://img.shields.io/badge/Tests-70%2F70%20Passed%20(100%25)-success?style=for-the-badge&logo=pytest)](https://github.com/RutuRaj-1/LifelineAI)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%7C%20TypeScript%20%7C%20Vite-61DAFB?style=for-the-badge&logo=react)](https://github.com/RutuRaj-1/LifelineAI)
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%7C%20Python%203.14-009688?style=for-the-badge&logo=fastapi)](https://github.com/RutuRaj-1/LifelineAI)
 [![Architecture](https://img.shields.io/badge/AI%20Governance-Non--Diagnostic%20RAG-indigo?style=for-the-badge&logo=openai)](https://github.com/RutuRaj-1/LifelineAI)
@@ -173,11 +173,8 @@ pip install -r backend/requirements.txt
 # Configure environment variables
 cp .env.example .env
 
-# Apply database migrations to head
+# Apply database migrations to head (initializes an empty operational database)
 alembic upgrade head
-
-# Seed initial demonstration dataset (Hospitals, Doctors, Patients, Reports)
-python database/seed.py
 
 # Launch FastAPI backend server
 uvicorn backend.app.main:app --reload --port 8000
@@ -201,18 +198,12 @@ npm run dev
 
 ---
 
-## 🔑 Pre-Seeded Demonstration Accounts
+## 🔑 Clean Raw Platform & Account Provisioning
 
-All roles are pre-seeded in the database with instant login buttons on the login screen:
+LifeLine AI starts with a **clean, unpopulated database** (zero pre-seeded hospitals, doctors, patients, reports, or emergency cases) and zero hardcoded demo logins.
 
-| Role | Email Address | Password | Focus Area |
-|---|---|---|---|
-| **Patient** | `patient1@lifeline.demo` | `Patient@123` | Health Vault, Medical Profile, SOS Trigger, Timeline |
-| **Doctor** | `doctor1@lifeline.demo` | `Doctor@123` | Intake Review, Handover Sign-Off, Med Reconciliation |
-| **Hospital Staff** | `hospital1@lifeline.demo` | `Hospital@123` | Queue Dispatch, Resource Attestation, Arrival Confirmation |
-| **Family** | `family1@lifeline.demo` | `Family@123` | Privacy-Protected Travel Tracking, Status Updates |
-
-> 💡 **Quick Demo Simulation:** Log into the **Hospital** portal and click any scenario button (**Cardiac**, **Stroke**, **Trauma**, **Diabetic**, **Accident**) to watch an emergency progress live from SOS through referral acceptance, arrival, and discharge.
+- **Public Self-Registration (`/register` / `POST /api/auth/register`):** Allows new **Patient** and **Family** accounts to register cleanly and create profiles, upload medical documents, and manage family links.
+- **Clinical & Institutional Roles (`hospital`, `doctor`, `admin`):** Self-registration for institutional and clinical roles is restricted for authorization safety; in this raw-platform baseline, `hospital`, `doctor`, and `admin` accounts must be provisioned directly via authorized database/admin setup before logging in to configure hospital departments, doctor shifts, and referral queues.
 
 ---
 
@@ -226,30 +217,10 @@ pytest backend/tests -v
 ```
 
 ```
-============================= test session starts =============================
-platform win32 -- Python 3.14.2, pytest-8.4.2
-collected 69 items
-
-backend/tests/test_auth.py ................                             [  5%]
-backend/tests/test_clinical_authority_rbac.py ...                       [ 10%]
-backend/tests/test_db_lifecycle.py .                                    [ 11%]
-backend/tests/test_domain_integrity.py ..                               [ 14%]
-backend/tests/test_domain_models.py ..                                  [ 17%]
-backend/tests/test_emergency_orchestration.py ..........                [ 31%]
-backend/tests/test_emergency_pipeline.py .                              [ 33%]
-backend/tests/test_hospital_registry.py ........                        [ 44%]
-backend/tests/test_operational_resources.py .....                       [ 52%]
-backend/tests/test_patient_intelligence.py .......                      [ 62%]
-backend/tests/test_pilot_e2e_and_security.py ....                       [ 68%]
-backend/tests/test_post_emergency.py ......                             [ 76%]
-backend/tests/test_referral_engine.py ............                      [ 94%]
-backend/tests/test_referral_integrity.py ...                            [ 98%]
-backend/tests/test_migrations.py .                                      [100%]
-
-============================== 69 passed in 40.19s ==============================
+70 passed across 16 isolated test modules (backend/test.db & backend/.test_uploads/)
 ```
 
-- **Frontend Compilation:** `npm run build` runs with strict TypeScript checking (`tsc -b && vite build`) and builds in 1.51 seconds with **0 errors and 0 warnings**.
+- **Frontend Compilation:** `npm run build` runs with strict TypeScript checking (`tsc -b && vite build`) with **0 errors**.
 - **Migration Reversibility:** Verified reversible upgrade and downgrade across full Alembic chain (`001 -> 006 -> 001 -> base -> head`).
 
 ---
@@ -282,10 +253,8 @@ LifeLineAI/
 │   │   ├── security.py              # JWT authentication & clinical RBAC dependencies
 │   │   ├── routers/                 # Modular API controllers (Patient, Doctor, Hospital, etc.)
 │   │   └── services/                # Business logic, referral engine, and handover services
-│   ├── tests/                       # 15 test suites covering 69 unit & integration tests
+│   ├── tests/                       # 16 test suites covering 70 unit & integration tests
 │   └── requirements.txt             # Python dependencies
-├── database/
-│   └── seed.py                      # Multi-role demonstration seed script
 ├── frontend/
 │   ├── src/
 │   │   ├── pages/                   # Role-specific workspaces (Patient, Doctor, Hospital, Family)

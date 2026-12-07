@@ -11,7 +11,6 @@ from ..db import SessionLocal
 from ..models import EmergencyCase
 from .pipeline_services import DbServices, _in_db
 from . import ops
-from .travel import simulate_travel
 
 log = logging.getLogger("lifeline.pipeline")
 _tasks: set[asyncio.Task] = set()
@@ -72,5 +71,3 @@ async def run_pipeline(case_id: int) -> None:
 
 def start_case(case_id: int) -> None:
     spawn(run_pipeline(case_id))
-    if get_settings().simulate_travel:
-        spawn(simulate_travel(case_id))

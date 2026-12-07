@@ -36,10 +36,6 @@ class Settings(BaseSettings):
     twilio_auth_token: str = ""
     twilio_from_number: str = ""
 
-    simulate_travel: bool = True  # demo: move the patient towards the hospital automatically
-    demo_tick_seconds: float = 4.0  # 1 simulated minute of travel per tick
-    pipeline_step_delay: float = 1.2  # small pause between agent steps so live updates are visible in the demo
-
     @model_validator(mode="after")
     def validate_jwt_and_security(self) -> "Settings":
         secret_bytes = len(self.jwt_secret.encode("utf-8"))

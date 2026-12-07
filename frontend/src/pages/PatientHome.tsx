@@ -829,13 +829,16 @@ function ProfilePanel() {
 function SosPanel({ onCreated }: { onCreated: () => void }) {
   const [type, setType] = useState<EmergencyType>("stroke");
   const [symptoms, setSymptoms] = useState("");
+  const [manualLat, setManualLat] = useState("");
+  const [manualLng, setManualLng] = useState("");
+  const [gpsUnavailable, setGpsUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   function trigger() {
     setBusy(true);
     setError(null);
-    const done = (lat: number, lng: number, accuracy?: number) =>
+    const submitSos = (lat: number, lng: number, source: string, accuracy?: number) =>
       emergencyOrchApi
         .triggerSos({
           emergency_type: type,
@@ -843,7 +846,7 @@ function SosPanel({ onCreated }: { onCreated: () => void }) {
           lat,
           lng,
           origin_type: "PATIENT_APP",
-          location_source: "BROWSER_GEOLOCATION",
+          location_source: source,
           location_accuracy_meters: accuracy,
           idempotency_key: crypto.randomUUID(),
         })
@@ -851,10 +854,35 @@ function SosPanel({ onCreated }: { onCreated: () => void }) {
         .catch((e) => setError(e instanceof ApiError ? e.message : "Could not trigger SOS"))
         .finally(() => setBusy(false));
 
-    if (!navigator.geolocation) return done(18.5204, 73.8567, 100); // Pune fallback
+    const parsedLat = Number(manualLat);
+    const parsedLng = Number(manualLng);
+    if (
+      manualLat.trim() !== "" &&
+      manualLng.trim() !== "" &&
+      !Number.isNaN(parsedLat) &&
+      !Number.isNaN(parsedLng) &&
+      parsedLat >= -90 &&
+      parsedLat <= 90 &&
+      parsedLng >= -180 &&
+      parsedLng <= 180
+    ) {
+      return submitSos(parsedLat, parsedLng, "MANUAL_PIN");
+    }
+
+    if (!navigator.geolocation) {
+      setGpsUnavailable(true);
+      setError("Device GPS location is unavailable in this browser. Please enter valid latitude and longitude coordinates manually.");
+      setBusy(false);
+      return;
+    }
+
     navigator.geolocation.getCurrentPosition(
-      (pos) => done(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy),
-      () => done(18.5204, 73.8567, 100),
+      (pos) => submitSos(pos.coords.latitude, pos.coords.longitude, "BROWSER_GEOLOCATION", pos.coords.accuracy),
+      () => {
+        setGpsUnavailable(true);
+        setError("Location permission denied or unavailable. Please allow GPS access or enter manual coordinates below.");
+        setBusy(false);
+      },
       { timeout: 4000 }
     );
   }
@@ -863,7 +891,7 @@ function SosPanel({ onCreated }: { onCreated: () => void }) {
     <div className="card p-6">
       <h2 className="font-display text-lg font-semibold text-navy-900">Trigger Emergency SOS</h2>
       <p className="mt-1 text-sm text-navy-900/60">
-        Captures your live GPS coordinates and instantly alerts nearby hospitals with pre-arrival clinical context.
+        Captures your verified GPS coordinates and initiates pre-arrival emergency coordination.
       </p>
 
       {error && <div className="mt-3"><Banner>{error}</Banner></div>}
@@ -891,6 +919,33 @@ function SosPanel({ onCreated }: { onCreated: () => void }) {
         value={symptoms}
         onChange={(e) => setSymptoms(e.target.value)}
       />
+
+      {gpsUnavailable && (
+        <div className="mt-3 grid grid-cols-2 gap-3 rounded-lg border border-amber-200 bg-amber-50/40 p-3">
+          <div>
+            <label className="text-[11px] font-semibold text-navy-900/70">Manual Latitude (-90 to 90)</label>
+            <input
+              type="number"
+              step="any"
+              className="input mt-1 text-xs"
+              placeholder="e.g. 18.5204"
+              value={manualLat}
+              onChange={(e) => setManualLat(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-semibold text-navy-900/70">Manual Longitude (-180 to 180)</label>
+            <input
+              type="number"
+              step="any"
+              className="input mt-1 text-xs"
+              placeholder="e.g. 73.8567"
+              value={manualLng}
+              onChange={(e) => setManualLng(e.target.value)}
+            />
+          </div>
+        </div>
+      )}
 
       <button onClick={trigger} disabled={busy} className="btn-danger mt-4 w-full py-3 text-base font-bold shadow-md">
         {busy ? "Broadcasting Emergency SOS…" : "🆘  TRIGGER EMERGENCY SOS NOW"}

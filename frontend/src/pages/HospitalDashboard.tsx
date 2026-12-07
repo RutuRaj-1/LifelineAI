@@ -33,11 +33,6 @@ interface Resource {
   total: number;
   available: number;
 }
-interface Scenario {
-  key: string;
-  title: string;
-  emergency_type: string;
-}
 
 type TabKey = "queue" | "referrals" | "resources" | "profile" | "departments" | "capabilities";
 
@@ -46,8 +41,9 @@ export default function HospitalDashboard() {
 
   // Queue state
   const [queue, setQueue] = useState<CaseDetail[]>([]);
+  const [loadingQueue, setLoadingQueue] = useState(true);
+  const [queueError, setQueueError] = useState<string | null>(null);
   const [resources, setResources] = useState<Resource[]>([]);
-  const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [selected, setSelected] = useState<CaseDetail | null>(null);
   const [doctors, setDoctors] = useState<DoctorSummary[]>([]);
 
@@ -143,10 +139,16 @@ export default function HospitalDashboard() {
   });
 
   const refreshQueue = useCallback(() => {
+    setLoadingQueue(true);
+    setQueueError(null);
     api.get<CaseDetail[]>("/hospital/queue").then((rows) => {
       setQueue(rows);
       setSelected((cur) => (cur ? rows.find((r) => r.id === cur.id) || cur : rows[0] || null));
-    }).catch(() => {});
+    }).catch((err: unknown) => {
+      setQueueError(err instanceof Error ? err.message : "Failed to load hospital emergency queue");
+    }).finally(() => {
+      setLoadingQueue(false);
+    });
     api.get<Resource[]>("/hospital/resources").then(setResources).catch(() => {});
   }, []);
 
@@ -274,9 +276,6 @@ export default function HospitalDashboard() {
   });
 
   useEffect(() => {
-    api.get<Scenario[]>("/demo/scenarios").then(setScenarios).catch(() => {});
-  }, []);
-  useEffect(() => {
     api.get<DoctorSummary[]>("/doctors").then(setDoctors).catch(() => {});
   }, [selected?.id]);
 
@@ -284,15 +283,6 @@ export default function HospitalDashboard() {
     if (!selected) return;
     await api.post("/doctor/assign", { case_id: selected.id, doctor_id: doctorId });
     refreshQueue();
-  }
-
-  async function fireScenario(key: string) {
-    try {
-      await api.post(`/demo/scenarios/${key}/trigger`);
-      refreshQueue();
-    } catch {
-      // scenario patient may already have active case
-    }
   }
 
   async function handleSaveProfile(e: React.FormEvent) {
@@ -592,18 +582,16 @@ export default function HospitalDashboard() {
         <>
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
             <h2 className="font-display text-lg font-semibold text-navy-900">Active Incoming Patients</h2>
-            <div className="flex flex-wrap gap-2">
-              {scenarios.map((s) => (
-                <button
-                  key={s.key}
-                  onClick={() => fireScenario(s.key)}
-                  className="btn-secondary text-xs"
-                >
-                  ▶ Demo: {TYPE_LABEL[s.emergency_type]}
-                </button>
-              ))}
-            </div>
+            <button onClick={refreshQueue} className="btn-secondary text-xs">
+              🔄 Refresh Queue
+            </button>
           </div>
+
+          {queueError && (
+            <div className="mb-4 rounded-lg bg-rose-50 p-3 text-xs font-medium text-rose-800 border border-rose-200">
+              ⚠️ {queueError}
+            </div>
+          )}
 
           <div className="mb-6 grid grid-cols-3 gap-3 sm:grid-cols-6">
             {resources.map((r) => (
@@ -615,6 +603,11 @@ export default function HospitalDashboard() {
                 <p className="text-xs text-navy-900/50">{r.resource_type.replace("_", " ")}</p>
               </div>
             ))}
+            {!resources.length && !loadingQueue && (
+              <p className="card col-span-full p-3 text-center text-xs text-navy-900/50">
+                No hospital resources configured yet. Add or attest capacities in the Operational Resources tab.
+              </p>
+            )}
           </div>
 
           <div className="grid gap-5 lg:grid-cols-[380px_1fr]">
@@ -640,9 +633,14 @@ export default function HospitalDashboard() {
                   </button>
                 );
               })}
-              {!queue.length && (
+              {!queue.length && loadingQueue && (
                 <p className="card p-4 text-sm text-navy-900/50">
-                  No active emergencies. Trigger a demo scenario above.
+                  Loading emergency queue…
+                </p>
+              )}
+              {!queue.length && !loadingQueue && (
+                <p className="card p-4 text-sm text-navy-900/50">
+                  No active incoming emergency requests at this facility.
                 </p>
               )}
             </div>
@@ -799,6 +797,9 @@ export default function HospitalDashboard() {
                             {d.name} · {d.specialty}
                           </button>
                         ))}
+                        {!doctors.filter((d) => d.is_available).length && (
+                          <p className="text-xs text-navy-900/50">No available doctors registered at this hospital.</p>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1128,7 +1129,9 @@ export default function HospitalDashboard() {
             })}
             {!filteredResources.length && (
               <p className="card p-6 text-sm text-navy-900/50 sm:col-span-3 text-center">
-                No resources match the selected filter.
+                {operationalResources.length === 0
+                  ? "No hospital resources configured yet. Operational availability is unverified until resources are configured and attested."
+                  : "No resources match the selected filter."}
               </p>
             )}
           </div>

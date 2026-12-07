@@ -2,11 +2,17 @@
 __pycache__/
 *.pyc
 .venv/
+.pytest_cache/
+*.db
+*.db-wal
+*.db-shm
+*.bak
 backend/lifeline.db
 backend/lifeline.db-wal
 backend/lifeline.db-shm
 backend/test.db
 backend/uploads/
+backend/.test_uploads/
 
 # Node
 node_modules/

@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useAuth, ROLE_HOME } from "../lib/auth";
 
 /* ─── tiny inline SVG icons ─────────────────────────────────────────── */
@@ -129,36 +129,14 @@ function RoleCard({ emoji, role, items }: { emoji: string; role: string; items: 
   );
 }
 
-/* ─── Animated counter ──────────────────────────────────────────────────── */
-function useCounter(target: number, duration = 1500) {
-  const [val, setVal] = useState(0);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const obs = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return;
-      obs.disconnect();
-      const start = Date.now();
-      const tick = () => {
-        const p = Math.min((Date.now() - start) / duration, 1);
-        setVal(Math.round(p * target));
-        if (p < 1) requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-    }, { threshold: 0.5 });
-    if (ref.current) obs.observe(ref.current);
-    return () => obs.disconnect();
-  }, [target, duration]);
-  return { val, ref };
-}
-
 /* ─── Animated status ticker ─────────────────────────────────────────────── */
 const STATUSES = [
-  { label: "CREATED", color: "bg-slate-500" },
-  { label: "PATIENT IDENTIFIED", color: "bg-blue-500" },
-  { label: "SUMMARY GENERATED", color: "bg-purple-500" },
-  { label: "DOCTOR ASSIGNED", color: "bg-amber-500" },
-  { label: "ROOM RESERVED", color: "bg-teal-500" },
-  { label: "PATIENT ARRIVED", color: "bg-green-500" },
+  { label: "INITIATED", color: "bg-slate-500" },
+  { label: "COORDINATION ACTIVE", color: "bg-blue-500" },
+  { label: "REFERRAL DISPATCHED", color: "bg-purple-500" },
+  { label: "HOSPITAL ACCEPTED", color: "bg-amber-500" },
+  { label: "ARRIVED", color: "bg-teal-500" },
+  { label: "HANDOVER COMPLETED", color: "bg-green-500" },
 ];
 
 function StatusTicker() {
@@ -169,13 +147,13 @@ function StatusTicker() {
   }, []);
   return (
     <div className="rounded-xl border border-white/10 bg-white/5 p-4 backdrop-blur-sm">
-      <p className="mb-3 text-xs font-medium uppercase tracking-widest text-slate-500">Live Pipeline</p>
+      <p className="mb-3 text-xs font-medium uppercase tracking-widest text-slate-500">Lifecycle Stages</p>
       <div className="space-y-2">
         {STATUSES.map((s, i) => (
           <div key={s.label} className={`flex items-center gap-2 transition-all duration-500 ${i === active ? "opacity-100" : "opacity-30"}`}>
             <span className={`h-2 w-2 rounded-full flex-shrink-0 ${s.color} ${i === active ? "animate-pulse" : ""}`} />
             <span className="text-xs text-slate-300">{s.label}</span>
-            {i === active && <span className="ml-auto text-xs text-teal-400">→ Now</span>}
+            {i === active && <span className="ml-auto text-xs text-teal-400">Stage {i + 1}</span>}
           </div>
         ))}
       </div>
@@ -186,10 +164,6 @@ function StatusTicker() {
 /* ─── Main Component ─────────────────────────────────────────────────────── */
 export default function LandingPage() {
   const { me } = useAuth();
-  const { val: h, ref: hRef } = useCounter(3);
-  const { val: d, ref: dRef } = useCounter(8);
-  const { val: p, ref: pRef } = useCounter(10);
-  const { val: r, ref: rRef } = useCounter(50);
 
   return (
     <div className="min-h-screen bg-[#060E1A] text-white">
@@ -240,7 +214,7 @@ export default function LandingPage() {
             {/* Badge */}
             <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-teal-500/30 bg-teal-500/10 px-4 py-1.5 text-xs font-medium text-teal-400">
               <span className="h-1.5 w-1.5 rounded-full bg-teal-400 animate-pulse" />
-              AI-Powered Emergency Response — Works 100% Offline
+              Family-Centric Healthcare Intelligence & Emergency Coordination
             </div>
 
             <h1 className="font-display text-5xl font-bold leading-tight tracking-tight text-white md:text-7xl">
@@ -265,7 +239,7 @@ export default function LandingPage() {
                   to="/login"
                   className="group flex items-center gap-2 rounded-xl bg-teal-600 px-8 py-3.5 text-base font-semibold text-white shadow-xl shadow-teal-900/40 hover:bg-teal-500 transition-all duration-200 hover:shadow-teal-700/50"
                 >
-                  Launch Demo
+                  Open Platform
                   <span className="group-hover:translate-x-0.5 transition-transform">{icons.chevron}</span>
                 </Link>
               )}
@@ -285,38 +259,37 @@ export default function LandingPage() {
             <div className="md:col-span-1">
               <StatusTicker />
             </div>
-            {/* ETA mock */}
+            {/* Verified readiness card */}
             <div className="rounded-xl border border-white/10 bg-white/5 p-4 backdrop-blur-sm">
-              <p className="text-xs font-medium uppercase tracking-widest text-slate-500 mb-3">ETA to Hospital</p>
-              <p className="font-display text-4xl font-bold text-teal-400">8 <span className="text-lg text-slate-400">min</span></p>
-              <div className="mt-3 h-1.5 rounded-full bg-white/10 overflow-hidden">
-                <div className="h-full w-2/3 rounded-full bg-gradient-to-r from-teal-600 to-cyan-400 animate-pulse" />
-              </div>
-              <p className="mt-2 text-xs text-slate-500">CityCare Multispecialty → FC Road, Pune</p>
+              <p className="text-xs font-medium uppercase tracking-widest text-slate-500 mb-3">Hospital Readiness</p>
+              <p className="font-display text-lg font-bold text-teal-400">Explicit Acceptance</p>
+              <p className="mt-2 text-xs leading-relaxed text-slate-400">
+                Staffed capacities, freshness attestations, and resource holds are confirmed directly by authorized receiving hospital staff.
+              </p>
+              <p className="mt-3 text-[10px] italic text-slate-500">No implicit bed or facility commitments</p>
             </div>
-            {/* AI brief mock */}
+            {/* AI brief card */}
             <div className="rounded-xl border border-white/10 bg-white/5 p-4 backdrop-blur-sm">
-              <p className="text-xs font-medium uppercase tracking-widest text-slate-500 mb-3">AI Medical Brief</p>
-              <div className="space-y-2">
-                <div className="flex justify-between text-xs"><span className="text-slate-400">Allergies</span><span className="text-coral-400 font-medium text-red-400">Penicillin ⚠</span></div>
-                <div className="flex justify-between text-xs"><span className="text-slate-400">Conditions</span><span className="text-white">Hypertension, AF</span></div>
-                <div className="flex justify-between text-xs"><span className="text-slate-400">Risk</span><span className="text-amber-400">Anticoagulant</span></div>
-                <div className="flex justify-between text-xs"><span className="text-slate-400">Specialty</span><span className="text-teal-400">Neurology</span></div>
+              <p className="text-xs font-medium uppercase tracking-widest text-slate-500 mb-3">AI Clinical Handover</p>
+              <div className="space-y-2 text-xs text-slate-300">
+                <div className="flex justify-between"><span className="text-slate-400">Citations</span><span className="text-teal-400 font-medium">Source-Linked</span></div>
+                <div className="flex justify-between"><span className="text-slate-400">Missing Data</span><span className="text-amber-400">Explicitly Flagged</span></div>
+                <div className="flex justify-between"><span className="text-slate-400">Approval Gate</span><span className="text-white">Doctor Only</span></div>
               </div>
-              <p className="mt-3 text-[10px] italic text-slate-600">Summarizes records, never diagnoses</p>
+              <p className="mt-3 text-[10px] italic text-slate-500">Summarizes records, never diagnoses</p>
             </div>
           </div>
         </div>
       </section>
 
-      {/* ── Stats ─────────────────────────────────────────────────────────── */}
+      {/* ── Architectural Guarantees ──────────────────────────────────────── */}
       <section className="border-y border-white/5 bg-white/[0.02] py-14">
         <div className="mx-auto max-w-5xl px-6">
           <div className="grid grid-cols-2 gap-8 md:grid-cols-4">
-            <div ref={hRef}><Stat value={`${h}`} label="Hospitals Seeded" /></div>
-            <div ref={dRef}><Stat value={`${d}`} label="Doctors Available" /></div>
-            <div ref={pRef}><Stat value={`${p}`} label="Patients Registered" /></div>
-            <div ref={rRef}><Stat value={`${r}+`} label="Medical Reports Indexed" /></div>
+            <Stat value="4" label="Connected Role Workspaces" />
+            <Stat value="6" label="Bounded AI Support Agents" />
+            <Stat value="100%" label="Evidence-Cited Summaries" />
+            <Stat value="0" label="Autonomous AI Diagnoses" />
           </div>
         </div>
       </section>
@@ -416,7 +389,7 @@ export default function LandingPage() {
             <RoleCard
               emoji="🏥"
               role="Hospital"
-              items={["Priority-sorted emergency queue", "Live resource counts (ER/ICU/OT)", "Doctor assignment & room prep", "Demo pipeline triggers (5 scenarios)"]}
+              items={["Priority-sorted emergency queue", "Staff-attested resource capacities", "Explicit referral acceptance & holds", "Arrival & handover acknowledgement"]}
             />
             <RoleCard
               emoji="👨‍⚕️"
@@ -463,8 +436,8 @@ export default function LandingPage() {
             <div className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 h-48 w-64 rounded-full bg-teal-600/20 blur-3xl" />
             <div className="relative">
               <p className="text-4xl mb-4">🫀</p>
-              <h2 className="font-display text-3xl font-bold text-white mb-4">Ready to try it?</h2>
-              <p className="text-slate-400 mb-8 text-base">Use the demo logins — no setup required. Every feature works offline with seeded data.</p>
+              <h2 className="font-display text-3xl font-bold text-white mb-4">Ready to get started?</h2>
+              <p className="text-slate-400 mb-8 text-base">Sign in with your authorized account or register a new patient or family profile to initialize your records.</p>
               <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
                 <Link to="/login" className="w-full sm:w-auto rounded-xl bg-teal-600 px-8 py-3.5 text-base font-semibold text-white hover:bg-teal-500 transition-colors shadow-xl shadow-teal-900/50">
                   Open App → Sign In
@@ -472,22 +445,6 @@ export default function LandingPage() {
                 <Link to="/register" className="w-full sm:w-auto rounded-xl border border-white/15 px-8 py-3.5 text-base font-medium text-slate-300 hover:border-white/30 hover:text-white transition-colors">
                   Create Patient Account
                 </Link>
-              </div>
-
-              {/* Demo credentials quick reference */}
-              <div className="mt-8 grid grid-cols-2 gap-2 text-left sm:grid-cols-4">
-                {[
-                  { role: "Patient", email: "patient1@lifeline.demo", pw: "Patient@123" },
-                  { role: "Doctor", email: "doctor1@lifeline.demo", pw: "Doctor@123" },
-                  { role: "Hospital", email: "hospital1@lifeline.demo", pw: "Hospital@123" },
-                  { role: "Family", email: "family1@lifeline.demo", pw: "Family@123" },
-                ].map((d) => (
-                  <div key={d.role} className="rounded-lg border border-white/10 bg-white/5 p-3 text-xs">
-                    <p className="font-semibold text-teal-400 mb-1">{d.role}</p>
-                    <p className="text-slate-500 break-all">{d.email}</p>
-                    <p className="text-slate-400 font-mono mt-0.5">{d.pw}</p>
-                  </div>
-                ))}
               </div>
             </div>
           </div>
