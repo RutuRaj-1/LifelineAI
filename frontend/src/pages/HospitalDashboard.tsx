@@ -87,6 +87,7 @@ export default function HospitalDashboard() {
   const [selectedReferral, setSelectedReferral] = useState<ReferralItem | null>(null);
   const [acceptModalRef, setAcceptModalRef] = useState<ReferralItem | null>(null);
   const [acceptNotes, setAcceptNotes] = useState("");
+  const [acceptResourceType, setAcceptResourceType] = useState("ER_BED");
   const [declineModalRef, setDeclineModalRef] = useState<ReferralItem | null>(null);
   const [declineReason, setDeclineReason] = useState("NO_BEDS");
   const [declineNotes, setDeclineNotes] = useState("");
@@ -235,7 +236,7 @@ export default function HospitalDashboard() {
     setActionInProgress(true);
     setActionError(null);
     try {
-      await referralApi.accept(acceptModalRef.id, acceptNotes || undefined);
+      await referralApi.accept(acceptModalRef.id, acceptNotes || undefined, acceptResourceType);
       setAcceptModalRef(null);
       setAcceptNotes("");
       loadIncomingReferrals();
@@ -1111,9 +1112,14 @@ export default function HospitalDashboard() {
                 <div key={r.id} className="card p-5 border border-navy-900/10 hover:border-teal-600/40 transition">
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-navy-900/10 pb-3">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-sm font-bold text-navy-900">{r.request_reference}</span>
                         <span className={`pill ${prio.className}`}>{prio.label}</span>
+                        {r.request_origin && (
+                          <span className="pill bg-indigo-50 text-indigo-800 text-[10px] font-bold">
+                            {r.request_origin.replace(/_/g, " ")}
+                          </span>
+                        )}
                         <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
                           r.status === "ACCEPTED" ? "bg-emerald-100 text-emerald-800" :
                           r.status === "DECLINED" ? "bg-rose-100 text-rose-800" :
@@ -1156,6 +1162,29 @@ export default function HospitalDashboard() {
                       </div>
                     </div>
                   )}
+
+                  {/* Scoped Pre-Arrival Information Packet Notice */}
+                  {r.shared_packet ? (
+                    <div className="my-2 rounded-lg border border-emerald-200 bg-emerald-50/40 p-2.5 text-xs space-y-1">
+                      <span className="font-bold text-emerald-900">
+                        Shared Pre-Arrival Packet ({(r.shared_packet.approved_categories || []).join(", ")})
+                      </span>
+                      {r.shared_packet.allergies && (
+                        <p className="text-navy-900/80">
+                          Allergies: {r.shared_packet.allergies.patient_reported || r.shared_packet.allergies.structured_facts?.map((f: any) => f.value).join(", ") || "None noted"}
+                        </p>
+                      )}
+                      {r.shared_packet.medications && (
+                        <p className="text-navy-900/80">
+                          Medications: {r.shared_packet.medications.active_prescriptions?.map((m: any) => m.medication_name).join(", ") || r.shared_packet.medications.patient_reported_summary || "None"}
+                        </p>
+                      )}
+                    </div>
+                  ) : p?.sharing_status === "NOT_SHARED_OR_REVOKED" ? (
+                    <p className="my-1 text-[11px] text-amber-800 bg-amber-50 rounded px-2.5 py-1 border border-amber-200">
+                      Limited Pre-Arrival Notice: full health records not shared with this hospital.
+                    </p>
+                  ) : null}
 
                   {/* Clarification Notes */}
                   {r.clarification_notes && (
@@ -1204,6 +1233,11 @@ export default function HospitalDashboard() {
                           onClick={() => {
                             setAcceptModalRef(r);
                             setAcceptNotes("");
+                            setAcceptResourceType(
+                              r.is_general_intake || !r.requested_resource_type || r.requested_resource_type === "GENERAL_EMERGENCY"
+                                ? "ER_BED"
+                                : r.requested_resource_type
+                            );
                           }}
                           className="btn-primary text-xs"
                         >
@@ -2066,10 +2100,34 @@ export default function HospitalDashboard() {
               Accepting will explicitly commit your hospital to receive this patient and atomically secure a confirmed reservation.
             </p>
 
-            <div className="my-4 rounded-lg bg-teal-50 p-3 text-xs text-teal-900 border border-teal-200">
+            <div className="my-4 rounded-lg bg-teal-50 p-3 text-xs text-teal-900 border border-teal-200 space-y-2">
               <p><strong>Referral:</strong> {acceptModalRef.request_reference}</p>
-              <p><strong>Resource to Reserve:</strong> {acceptModalRef.requested_resource_type?.replace(/_/g, " ") || "ICU BED"} (1 unit)</p>
+              <p><strong>Requested Intake:</strong> {acceptModalRef.requested_resource_type?.replace(/_/g, " ") || "GENERAL EMERGENCY"} (1 unit)</p>
               <p><strong>Emergency Priority:</strong> P{acceptModalRef.priority || 3}</p>
+              <div>
+                <label className="text-[11px] font-bold text-teal-950 block mb-1">Operational Resource to Reserve:</label>
+                <select
+                  className="input text-xs bg-white"
+                  value={acceptResourceType}
+                  onChange={(e) => setAcceptResourceType(e.target.value)}
+                >
+                  {Array.from(
+                    new Set([
+                      acceptResourceType,
+                      "ER_BED",
+                      "ICU_BED",
+                      "GENERAL_WARD_BED",
+                      ...operationalResources.map((res) => res.resource_type),
+                    ])
+                  )
+                    .filter(Boolean)
+                    .map((rt) => (
+                      <option key={rt} value={rt}>
+                        {rt.replace(/_/g, " ")}
+                      </option>
+                    ))}
+                </select>
+              </div>
             </div>
 
             {actionError && (

@@ -40,7 +40,11 @@ class EmergencyAgent:
 
     async def run(self, s: dict, svc: Services) -> dict:
         etype = s["emergency_type"]
-        if etype not in EMERGENCY_TYPES or not (-90 <= s["lat"] <= 90 and -180 <= s["lng"] <= 180):
+        lat, lng = s.get("lat"), s.get("lng")
+        coords_valid = (lat is None and lng is None) or (
+            lat is not None and lng is not None and (-90 <= lat <= 90 and -180 <= lng <= 180)
+        )
+        if etype not in EMERGENCY_TYPES or not coords_valid:
             await svc.log(s["case_id"], "SOS_VALIDATION_FLAG", "Invalid emergency type or GPS coordinates")
             return {"error": "invalid_sos"}
         prio = BASE_PRIORITY[etype]

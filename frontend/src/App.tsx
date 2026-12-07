@@ -30,6 +30,7 @@ export default function App() {
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
         <Route path="/patient" element={<Protected role="patient"><PatientHome /></Protected>} />
+        <Route path="/patient/emergency/:caseId" element={<Protected roles={["patient", "family"]}><PatientHome /></Protected>} />
         <Route path="/hospital" element={<Protected role="hospital"><HospitalDashboard /></Protected>} />
         <Route path="/hospital/apply" element={<HospitalOnboarding mode="apply" />} />
         <Route path="/hospital/accept-invite" element={<HospitalOnboarding mode="accept-invite" />} />

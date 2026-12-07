@@ -130,7 +130,7 @@ Family members and bystanders receive live transit updates, hospital destination
 | **Frontend** | React 18, TypeScript, Tailwind CSS, Vite | Responsive, accessible SPA with Lucide icons and role-based routing |
 | **Backend API** | FastAPI (Python 3.14 / 3.11+), Starlette | High-performance asynchronous REST endpoints with OpenAPI documentation |
 | **Database** | SQLite (Dev) / PostgreSQL (Prod), SQLAlchemy 2.0 | Fully relational schema with declarative mappings, check constraints, and CASCADE rules |
-| **Schema Migrations** | Alembic | Complete, reversible migration chain (`001 -> 006 -> base -> head`) |
+| **Schema Migrations** | Alembic | Complete, reversible migration chain (`001 -> 012 -> head`) |
 | **Authentication** | JWT (HS256 256-bit), Passlib (Bcrypt) | Role-Based Access Control (`patient`, `doctor`, `hospital`, `family`, `admin`) |
 | **Realtime & Cloud** | Native WebSockets & **Firebase / Cloud Firestore** | Dual-channel real-time sync for edge telemetry, hospital availability, and live status streaming |
 | **Cloud Storage** | **Firebase Storage** (`lifeline-ai-cdabc.firebasestorage.app`) | Document storage with file-type whitelisting and size boundaries for medical records and discharge cards |

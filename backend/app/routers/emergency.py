@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -9,7 +10,9 @@ from ..models import (
     EmergencyCase,
     EmergencyCaseAccessGrant,
     EmergencyIncidentReport,
+    EmergencyInformationSharingGrant,
     HandoverAcknowledgement,
+    Hospital,
     Patient,
     User,
 )
@@ -24,10 +27,15 @@ from ..schemas import (
     EmergencyIncidentReportOut,
     EmergencyIn,
     EmergencyLocationUpdateIn,
+    EmergencySharingGrantCreateIn,
+    EmergencySharingGrantRevokeIn,
     EmergencyStatusUpdateIn,
     HandoverAcknowledgeIn,
     HandoverAcknowledgementOut,
     LocationIn,
+    PreArrivalCancelIn,
+    PreArrivalRequestCreateIn,
+    ReferralClarificationAnswerIn,
     SOSInitiateIn,
 )
 from ..security import (
@@ -38,12 +46,22 @@ from ..security import (
     require_hospital_permission,
     require_roles,
 )
-from ..services import access_service, emergency_service, handover_service, ops
+from ..services import (
+    access_service,
+    emergency_service,
+    emergency_sharing_service,
+    handover_service,
+    maps,
+    ops,
+    referral_service,
+    storage,
+)
 from ..services.serialize import (
     case_dict,
     clinical_handover_dict,
     handover_acknowledgement_dict,
     incident_report_dict,
+    referral_request_dict,
 )
 
 router = APIRouter(prefix="/emergency", tags=["Emergency"])
@@ -169,16 +187,33 @@ def get_timeline(
 def update_location(
     case_id: int,
     body: EmergencyLocationUpdateIn | LocationIn,
-    user: User = Depends(require_roles("patient", "doctor", "admin")),
+    user: User = Depends(require_roles("patient", "family", "doctor", "admin")),
     db: Session = Depends(get_db),
 ):
-    """Update live location ping."""
-    source = getattr(body, "location_source", "DEVICE_GPS")
+    """Update live location ping (supports patient, authorized caregiver, clinician, admin)."""
+    default_src = "CAREGIVER_DEVICE" if user.role == "family" else "PATIENT_DEVICE"
+    source = getattr(body, "location_source", default_src)
     accuracy = getattr(body, "location_accuracy_meters", None)
+    subj = getattr(body, "subject_type", "PATIENT")
+    note = getattr(body, "location_note", None)
     c = emergency_service.update_emergency_location(
-        db, case_id, user, body.lat, body.lng, location_source=source, accuracy_meters=accuracy
+        db,
+        case_id,
+        user,
+        body.lat,
+        body.lng,
+        location_source=source,
+        accuracy_meters=accuracy,
+        subject_type=subj,
+        location_note=note,
     )
-    return {"ok": True, "lat": c.current_lat, "lng": c.current_lng, "source": c.location_source}
+    return {
+        "ok": True,
+        "lat": c.current_lat,
+        "lng": c.current_lng,
+        "source": c.location_source,
+        "accuracy_meters": c.location_accuracy_meters,
+    }
 
 
 @router.post("/{case_id}/status")
@@ -503,3 +538,294 @@ def revoke_clinician_access(
 ):
     grant = access_service.revoke_clinician_case_access(db, case_id, grant_id, user)
     return {"id": grant.id, "status": grant.status, "revoked_at": grant.revoked_at.isoformat() if grant.revoked_at else None}
+
+
+# ==============================================================================
+# 6. Family-First Emergency Workspace, Audio Incidents, Sharing & Pre-Arrival (Prompt 08)
+# ==============================================================================
+
+@router.get("/{case_id}/workspace")
+def get_emergency_workspace(
+    case_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Unified patient/family/authorized-caregiver Patient Emergency Dashboard payload."""
+    return emergency_service.get_emergency_workspace(db, case_id, user)
+
+
+@router.get("/{case_id}/hospital-discovery")
+def discover_emergency_hospitals(
+    case_id: int,
+    radius_km: float | None = Query(default=None, gt=0, le=500),
+    city: str | None = Query(default=None),
+    capability: str | None = Query(default=None),
+    resource_type: str | None = Query(default=None),
+    limit: int = Query(default=30, ge=1, le=100),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Discovers verified active hospitals with real distance (when coords available) and readiness."""
+    return emergency_service.discover_hospitals_for_emergency(
+        db,
+        case_id,
+        user,
+        radius_km=radius_km,
+        city=city,
+        capability=capability,
+        resource_type=resource_type,
+        limit=limit,
+    )
+
+
+@router.get("/{case_id}/travel-estimate")
+async def get_travel_estimate(
+    case_id: int,
+    hospital_id: int | None = Query(default=None),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Honest travel distance/time estimation for an emergency and candidate or confirmed hospital."""
+    case = db.get(EmergencyCase, case_id)
+    if not case:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found")
+    if user.role != "admin" and not can_access_case(db, user, case, patient_scope="EMERGENCY_STATUS_READ"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to inspect travel estimate for this emergency")
+
+    target_hid = hospital_id or case.hospital_id
+    if not target_hid:
+        return {
+            "emergency_case_id": case.id,
+            "hospital_id": None,
+            "available": False,
+            "distance_type": "UNAVAILABLE",
+            "eta_source": "UNAVAILABLE",
+            "straight_line_km": None,
+            "route_distance_km": None,
+            "eta_minutes": None,
+            "notice": "No receiving or selected hospital specified yet.",
+        }
+
+    hosp = db.get(Hospital, target_hid)
+    if not hosp or hosp.status != "VERIFIED":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Target verified hospital not found")
+
+    origin_lat = case.current_lat if case.current_lat is not None else case.lat
+    origin_lng = case.current_lng if case.current_lng is not None else case.lng
+    est = await maps.estimate_travel(origin_lat, origin_lng, hosp.lat, hosp.lng)
+    return {
+        "emergency_case_id": case.id,
+        "hospital_id": hosp.id,
+        "hospital_name": hosp.name,
+        "patient_lat": origin_lat,
+        "patient_lng": origin_lng,
+        "hospital_lat": hosp.lat,
+        "hospital_lng": hosp.lng,
+        **est,
+    }
+
+
+@router.post("/{case_id}/incidents/audio", status_code=status.HTTP_201_CREATED)
+async def upload_audio_incident(
+    case_id: int,
+    audio: UploadFile = File(...),
+    transcript_text: str | None = Form(default=None),
+    transcript_source: str | None = Form(default=None),
+    duration_seconds: float | None = Form(default=None),
+    lat: float | None = Form(default=None),
+    lng: float | None = Form(default=None),
+    accuracy_meters: float | None = Form(default=None),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Uploads an optional voice incident recording with honest transcription provenance."""
+    raw = await audio.read()
+    rep = emergency_service.submit_audio_incident_report(
+        db,
+        case_id,
+        user,
+        file_bytes=raw,
+        filename=audio.filename or "voice_incident.webm",
+        content_type=audio.content_type or "audio/webm",
+        transcript_text=transcript_text,
+        transcript_source=transcript_source,
+        duration_seconds=duration_seconds,
+        lat=lat,
+        lng=lng,
+        accuracy_meters=accuracy_meters,
+    )
+    return incident_report_dict(rep)
+
+
+@router.get("/{case_id}/incidents/{incident_id}/audio")
+def download_audio_incident(
+    case_id: int,
+    incident_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Serves stored voice incident audio only to authorized case participants or active EMERGENCY_AUDIO grant holders."""
+    rep = db.get(EmergencyIncidentReport, incident_id)
+    if not rep or rep.emergency_case_id != case_id or not rep.audio_storage_url:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Audio incident recording not found")
+    case = rep.emergency_case
+
+    authorized = False
+    if user.role == "admin":
+        authorized = True
+    elif user.role in ("patient", "family", "doctor"):
+        authorized = can_access_case(db, user, case, patient_scope="EMERGENCY_STATUS_READ")
+    elif user.role == "hospital":
+        from ..services import institution_access_service
+
+        _, hosp = institution_access_service.require_hospital_permission(db, user, "REFERRAL_REVIEW")
+        if case.hospital_id == hosp.id:
+            authorized = True
+        else:
+            grant = emergency_sharing_service.get_active_hospital_grant(db, case.id, hosp.id)
+            if grant and "EMERGENCY_AUDIO" in (grant.approved_categories or []):
+                authorized = True
+
+    if not authorized:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to stream this emergency audio recording")
+
+    path = storage.local_path(rep.audio_storage_url)
+    if not path or not path.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Stored audio file could not be located on disk")
+
+    return FileResponse(path, media_type=rep.audio_mime_type or "audio/webm", filename=path.name)
+
+
+@router.get("/{case_id}/information-sharing")
+def list_information_sharing_grants(
+    case_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    case = db.get(EmergencyCase, case_id)
+    if not case:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found")
+    if user.role != "admin" and not can_access_case(db, user, case, patient_scope="EMERGENCY_STATUS_READ"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to inspect information sharing grants")
+
+    emergency_sharing_service.expire_stale_sharing_grants(db, case.id)
+    grants = (
+        db.query(EmergencyInformationSharingGrant)
+        .filter(EmergencyInformationSharingGrant.emergency_case_id == case.id)
+        .order_by(EmergencyInformationSharingGrant.granted_at.desc())
+        .all()
+    )
+    return {
+        "emergency_case_id": case.id,
+        "grants": [emergency_sharing_service.serialize_sharing_grant(g) for g in grants],
+    }
+
+
+@router.post("/{case_id}/information-sharing", status_code=status.HTTP_201_CREATED)
+def create_information_sharing_grant(
+    case_id: int,
+    body: EmergencySharingGrantCreateIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    case = db.get(EmergencyCase, case_id)
+    if not case:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found")
+    grant = emergency_sharing_service.create_or_update_sharing_grant(
+        db,
+        case=case,
+        hospital_id=body.recipient_hospital_id,
+        acting_user=user,
+        approved_categories=body.approved_categories,
+        approved_report_ids=body.approved_report_ids,
+        purpose=body.purpose,
+        expires_in_minutes=body.expires_in_minutes,
+        commit=True,
+    )
+    return emergency_sharing_service.serialize_sharing_grant(grant)
+
+
+@router.post("/{case_id}/information-sharing/{grant_id}/revoke")
+def revoke_information_sharing_grant(
+    case_id: int,
+    grant_id: int,
+    body: EmergencySharingGrantRevokeIn | None = None,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    grant = db.get(EmergencyInformationSharingGrant, grant_id)
+    if not grant or grant.emergency_case_id != case_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Information sharing grant not found for this case")
+    updated = emergency_sharing_service.revoke_sharing_grant(
+        db,
+        grant_id=grant_id,
+        acting_user=user,
+        reason=body.reason if body else None,
+    )
+    return emergency_sharing_service.serialize_sharing_grant(updated)
+
+
+@router.post("/{case_id}/prearrival-requests", status_code=status.HTTP_201_CREATED)
+def submit_prearrival_requests(
+    case_id: int,
+    body: PreArrivalRequestCreateIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Patient or authorized caregiver dispatches pre-arrival requests to selected verified hospitals."""
+    created = referral_service.create_prearrival_requests(
+        db,
+        case_id=case_id,
+        acting_user=user,
+        hospital_ids=body.hospital_ids,
+        requested_resource_type=body.requested_resource_type,
+        is_general_intake=body.is_general_intake,
+        notes=body.notes,
+        response_timeout_minutes=body.response_timeout_minutes,
+        share_with_requested_hospitals=body.share_with_requested_hospitals,
+        approved_categories=body.approved_categories,
+        approved_report_ids=body.approved_report_ids,
+        sharing_expires_in_minutes=body.sharing_expires_in_minutes,
+        idempotency_key=body.idempotency_key,
+    )
+    return {
+        "emergency_case_id": case_id,
+        "count": len(created),
+        "requests": [referral_request_dict(r, role=user.role, detail=False) for r in created],
+    }
+
+
+@router.post("/{case_id}/prearrival-requests/{referral_id}/cancel")
+def cancel_prearrival_request(
+    case_id: int,
+    referral_id: int,
+    body: PreArrivalCancelIn | None = None,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    cancelled = referral_service.cancel_prearrival_request(
+        db,
+        case_id=case_id,
+        referral_id=referral_id,
+        acting_user=user,
+        reason=body.reason if body else None,
+    )
+    return referral_request_dict(cancelled, role=user.role, detail=False)
+
+
+@router.post("/{case_id}/prearrival-requests/{referral_id}/clarify")
+def clarify_prearrival_request(
+    case_id: int,
+    referral_id: int,
+    body: ReferralClarificationAnswerIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    updated = referral_service.respond_to_prearrival_clarification(
+        db,
+        case_id=case_id,
+        referral_id=referral_id,
+        acting_user=user,
+        answer=body.answer,
+    )
+    return referral_request_dict(updated, role=user.role, detail=False)

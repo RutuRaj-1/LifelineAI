@@ -46,6 +46,17 @@ def save_doctor_credential_evidence(doctor_id: int, filename: str, data: bytes) 
     return path, f"local://{rel}"
 
 
+def save_emergency_audio(case_id: int, filename: str, data: bytes) -> tuple[Path, str]:
+    """Stores emergency voice incident audio strictly scoped to the emergency case."""
+    s = get_settings()
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", filename)[-80:] or "voice_incident.webm"
+    rel = f"emergency_audio/{case_id}/{uuid.uuid4().hex[:10]}_{safe}"
+    path = Path(s.upload_dir) / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path, f"local://{rel}"
+
+
 def local_path(ref: str) -> Path | None:
     return Path(get_settings().upload_dir) / ref.removeprefix("local://") if ref.startswith("local://") else None
 

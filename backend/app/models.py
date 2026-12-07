@@ -358,8 +358,8 @@ class EmergencyCase(Base):
     priority: Mapped[int] = mapped_column(Integer, default=3)
     emergency_type: Mapped[str] = mapped_column(String(20))
     symptoms: Mapped[str | None] = mapped_column(Text)
-    lat: Mapped[float] = mapped_column(Float)
-    lng: Mapped[float] = mapped_column(Float)
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lng: Mapped[float | None] = mapped_column(Float, nullable=True)
     current_lat: Mapped[float | None] = mapped_column(Float)
     current_lng: Mapped[float | None] = mapped_column(Float)
     eta_minutes: Mapped[int | None] = mapped_column(Integer)
@@ -382,7 +382,7 @@ class EmergencyCase(Base):
 
     # Prompt 08 Additive Extensions: Idempotency, Location Context & Handover Link
     idempotency_key: Mapped[str | None] = mapped_column(String(100), unique=True, index=True)
-    location_source: Mapped[str] = mapped_column(String(40), default="DEVICE_GPS")  # DEVICE_GPS | MANUAL_PIN | SIMULATED | COORDINATOR_REPORTED
+    location_source: Mapped[str] = mapped_column(String(40), default="UNAVAILABLE")  # PATIENT_DEVICE | CAREGIVER_DEVICE | MANUAL_PIN | MANUAL_ADDRESS | UNAVAILABLE
     location_accuracy_meters: Mapped[float | None] = mapped_column(Float)
     current_handover_id: Mapped[int | None] = mapped_column(ForeignKey("clinical_handovers.id", ondelete="SET NULL"), index=True)
 
@@ -453,6 +453,12 @@ class ReferralRequest(Base):
     clarification_notes: Mapped[str | None] = mapped_column(Text)
     is_active_acceptance: Mapped[bool] = mapped_column(Boolean, default=False)
     requested_resource_type: Mapped[str | None] = mapped_column(String(40))
+    request_origin: Mapped[str] = mapped_column(String(40), default="CLINICIAN_REFERRAL", index=True)  # PATIENT_PREARRIVAL | CAREGIVER_PREARRIVAL | CLINICIAN_REFERRAL | INTER_HOSPITAL_TRANSFER
+    initiated_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    is_general_intake: Mapped[bool] = mapped_column(Boolean, default=False)
+    sharing_grant_id: Mapped[int | None] = mapped_column(
+        ForeignKey("emergency_information_sharing_grants.id", ondelete="SET NULL"), index=True
+    )
     priority: Mapped[int | None] = mapped_column(Integer)
     notes: Mapped[str | None] = mapped_column(Text)
     idempotency_key: Mapped[str | None] = mapped_column(String(100), unique=True, index=True)
@@ -462,7 +468,9 @@ class ReferralRequest(Base):
     emergency_case: Mapped["EmergencyCase"] = relationship(back_populates="referral_requests")
     hospital: Mapped["Hospital"] = relationship()
     requested_by: Mapped["User | None"] = relationship(foreign_keys=[requested_by_user_id])
+    initiated_by: Mapped["User | None"] = relationship(foreign_keys=[initiated_by_user_id])
     accepted_by: Mapped["User | None"] = relationship(foreign_keys=[accepted_by_user_id])
+    sharing_grant: Mapped["EmergencyInformationSharingGrant | None"] = relationship(foreign_keys=[sharing_grant_id])
     responses: Mapped[list["ReferralResponse"]] = relationship(back_populates="referral_request", cascade="all, delete-orphan")
     reservations: Mapped[list["ResourceReservation"]] = relationship(back_populates="referral_request")
 
@@ -530,7 +538,11 @@ class EmergencyIncidentReport(Base):
     idempotency_key: Mapped[str | None] = mapped_column(String(100), unique=True, index=True)
     reporter_role: Mapped[str | None] = mapped_column(String(40))
     audio_storage_url: Mapped[str | None] = mapped_column(String(500))
+    audio_mime_type: Mapped[str | None] = mapped_column(String(80))
+    audio_duration_seconds: Mapped[float | None] = mapped_column(Float)
+    transcribed_text: Mapped[str | None] = mapped_column(Text)
     transcription_status: Mapped[str] = mapped_column(String(30), default="NONE")  # NONE | PENDING | TRANSCRIBED | MANUAL_ENTERED | UNAVAILABLE
+    transcription_provenance: Mapped[str | None] = mapped_column(String(40))  # NONE | DEVICE_ASR | SERVER_TRANSCRIPTION | MANUAL_USER_ENTERED | UNAVAILABLE
     location_accuracy_meters: Mapped[float | None] = mapped_column(Float)
 
     emergency_case: Mapped["EmergencyCase"] = relationship(back_populates="incident_reports")
@@ -1887,3 +1899,51 @@ class ClinicalTransferAuthorization(Base):
     target_department: Mapped["HospitalDepartment | None"] = relationship()
     target_ward: Mapped["HospitalWard | None"] = relationship()
     source_assessment: Mapped["ClinicalAssessment | None"] = relationship()
+
+
+class EmergencyInformationSharingGrant(Base):
+    """Explicit patient/representative-authorized pre-arrival information sharing grant to a specific hospital."""
+    __tablename__ = "emergency_information_sharing_grants"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_case_id: Mapped[int] = mapped_column(ForeignKey("emergency_cases.id", ondelete="CASCADE"), index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    recipient_hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
+    granted_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    approved_categories: Mapped[list] = mapped_column(JSON, default=list)
+    approved_report_ids: Mapped[list] = mapped_column(JSON, default=list)
+    purpose: Mapped[str | None] = mapped_column(Text)
+    grant_status: Mapped[str] = mapped_column(String(24), default="ACTIVE", index=True)  # ACTIVE | REVOKED | EXPIRED
+    granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    revocation_reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    emergency_case: Mapped["EmergencyCase"] = relationship()
+    patient: Mapped["Patient"] = relationship()
+    recipient_hospital: Mapped["Hospital"] = relationship()
+    granted_by: Mapped["User | None"] = relationship(foreign_keys=[granted_by_user_id])
+    revoked_by: Mapped["User | None"] = relationship(foreign_keys=[revoked_by_user_id])
+
+
+class EmergencyLocationUpdate(Base):
+    """Append-only GPS / manual location updates with explicit device/subject provenance."""
+    __tablename__ = "emergency_location_updates"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_case_id: Mapped[int] = mapped_column(ForeignKey("emergency_cases.id", ondelete="CASCADE"), index=True)
+    reported_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    lat: Mapped[float] = mapped_column(Float)
+    lng: Mapped[float] = mapped_column(Float)
+    accuracy_meters: Mapped[float | None] = mapped_column(Float)
+    location_source: Mapped[str] = mapped_column(String(40), default="PATIENT_DEVICE")  # PATIENT_DEVICE | CAREGIVER_DEVICE | MANUAL_PIN | MANUAL_ADDRESS
+    subject_type: Mapped[str] = mapped_column(String(30), default="PATIENT")  # PATIENT | INCIDENT | CAREGIVER_DEVICE
+    location_note: Mapped[str | None] = mapped_column(String(300))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    emergency_case: Mapped["EmergencyCase"] = relationship()
+    reported_by: Mapped["User | None"] = relationship(foreign_keys=[reported_by_user_id])

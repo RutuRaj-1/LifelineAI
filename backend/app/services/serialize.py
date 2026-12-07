@@ -14,6 +14,8 @@ from ..models import (
     DoctorOperationalStatus,
     EmergencyCase,
     EmergencyIncidentReport,
+    EmergencyInformationSharingGrant,
+    EmergencyLocationUpdate,
     HandoverAcknowledgement,
     Hospital,
     HospitalCapability,
@@ -386,9 +388,17 @@ def referral_request_dict(r: ReferralRequest, role: str = "hospital", detail: bo
         "hospital_id": r.hospital_id,
         "hospital_name": hosp.name if hosp else None,
         "hospital_city": hosp.city if hosp else None,
+        "hospital_address": hosp.address if hosp else None,
         "hospital_phone": hosp.phone if hosp else None,
+        "hospital_emergency_phone": getattr(hosp, "emergency_phone", None) if hosp else None,
+        "hospital_lat": hosp.lat if hosp else None,
+        "hospital_lng": hosp.lng if hosp else None,
         "request_reference": r.request_reference,
         "request_round": r.request_round,
+        "request_origin": getattr(r, "request_origin", "CLINICIAN_REFERRAL"),
+        "initiated_by_user_id": getattr(r, "initiated_by_user_id", None),
+        "is_general_intake": bool(getattr(r, "is_general_intake", False)),
+        "sharing_grant_id": getattr(r, "sharing_grant_id", None),
         "status": r.status,
         "requested_resource_type": r.requested_resource_type,
         "priority": r.priority,
@@ -426,8 +436,28 @@ def referral_request_dict(r: ReferralRequest, role: str = "hospital", detail: bo
             )
             out["physical_allocation"] = allocation_dict(alloc) if alloc else None
 
-    # Data minimization: provide only necessary clinical context for receiving hospital or coordinator
-    if patient:
+    # Data minimization: for PATIENT_PREARRIVAL / CAREGIVER_PREARRIVAL viewed by hospital staff,
+    # expose ONLY explicitly shared categories governed by an active EmergencyInformationSharingGrant.
+    request_origin = getattr(r, "request_origin", "CLINICIAN_REFERRAL")
+    is_prearrival = request_origin in ("PATIENT_PREARRIVAL", "CAREGIVER_PREARRIVAL")
+    if patient and is_prearrival and role == "hospital" and case is not None:
+        from sqlalchemy.orm import object_session
+        from . import emergency_sharing_service
+
+        sess = object_session(r)
+        shared_packet = emergency_sharing_service.build_hospital_shared_packet(sess, case, r.hospital_id) if sess is not None else None
+        out["shared_packet"] = shared_packet
+        out["patient_summary"] = {
+            "emergency_type": case.emergency_type,
+            "priority": case.priority,
+            "symptoms": case.symptoms,
+            "sharing_status": "ACTIVE_GRANT" if shared_packet else "NOT_SHARED_OR_REVOKED",
+            "age": age_of(patient.dob) if shared_packet and "PATIENT_IDENTITY_CONTACT" in (shared_packet.get("approved_categories") or []) else None,
+            "gender": patient.gender if shared_packet and "PATIENT_IDENTITY_CONTACT" in (shared_packet.get("approved_categories") or []) else None,
+            "blood_group": patient.blood_group if shared_packet and "PATIENT_IDENTITY_CONTACT" in (shared_packet.get("approved_categories") or []) else None,
+            "shared_categories": shared_packet.get("approved_categories", []) if shared_packet else [],
+        }
+    elif patient:
         patient_summary = {
             "age": age_of(patient.dob),
             "gender": patient.gender,
@@ -452,6 +482,7 @@ def referral_request_dict(r: ReferralRequest, role: str = "hospital", detail: bo
             patient_summary["clinical_facts"] = facts
 
         out["patient_summary"] = patient_summary
+        out["shared_packet"] = None
 
     return out
 
@@ -475,7 +506,12 @@ def incident_report_dict(r: EmergencyIncidentReport) -> dict:
         "parent_report_id": getattr(r, "parent_report_id", None),
         "idempotency_key": getattr(r, "idempotency_key", None),
         "audio_storage_url": getattr(r, "audio_storage_url", None),
+        "audio_download_path": f"/api/emergency/{r.emergency_case_id}/incidents/{r.id}/audio" if getattr(r, "audio_storage_url", None) else None,
+        "audio_mime_type": getattr(r, "audio_mime_type", None),
+        "audio_duration_seconds": getattr(r, "audio_duration_seconds", None),
+        "transcribed_text": getattr(r, "transcribed_text", None),
         "transcription_status": getattr(r, "transcription_status", "NONE"),
+        "transcription_provenance": getattr(r, "transcription_provenance", None),
         "created_at": r.created_at.isoformat() if r.created_at else None,
     }
 

@@ -67,6 +67,8 @@ EXPECTED_DOMAIN_TABLES = EXPECTED_BASE_TABLES.union({
     "clinical_assessments",
     "specialist_consultation_requests",
     "clinical_transfer_authorizations",
+    "emergency_information_sharing_grants",
+    "emergency_location_updates",
 })
 
 

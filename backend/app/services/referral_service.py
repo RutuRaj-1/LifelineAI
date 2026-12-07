@@ -367,6 +367,7 @@ def accept_referral(
     referral_id: int,
     responding_user: User,
     notes: str | None = None,
+    allocated_resource_type: str | None = None,
 ) -> ReferralRequest:
     """
     Explicit, authenticated hospital acceptance workflow:
@@ -449,7 +450,14 @@ def accept_referral(
         )
 
     # 5. Resource Verification & Atomic Reservation (no premature inner commit)
-    resource_type = referral.requested_resource_type or "ICU_BED"
+    is_general = bool(getattr(referral, "is_general_intake", False)) or referral.requested_resource_type in (None, "", "GENERAL_EMERGENCY")
+    if allocated_resource_type and allocated_resource_type.strip():
+        resource_type = allocated_resource_type.strip().upper()
+    elif is_general:
+        resource_type = "ER_BED"
+    else:
+        resource_type = referral.requested_resource_type or "ICU_BED"
+
     res_q = db.query(HospitalResource).filter(
         HospitalResource.hospital_id == referral.hospital_id,
         HospitalResource.resource_type == resource_type,
@@ -462,6 +470,9 @@ def accept_referral(
             status.HTTP_409_CONFLICT,
             f"Required resource '{resource_type}' is not configured at this hospital.",
         )
+
+    if is_general or referral.requested_resource_type in (None, "", "GENERAL_EMERGENCY"):
+        referral.requested_resource_type = resource_type
 
     reservable, reason_or_freshness = resource_service.is_resource_reservable(db, resource)
     if not reservable:
@@ -800,6 +811,7 @@ def broadcast_referral_event(event_type: str, referral: ReferralRequest) -> None
             "hospital_id": referral.hospital_id,
             "status": referral.status,
             "request_reference": referral.request_reference,
+            "request_origin": getattr(referral, "request_origin", "CLINICIAN_REFERRAL"),
             "request_round": referral.request_round,
             "requested_resource_type": referral.requested_resource_type,
             "timestamp": referral.updated_at.isoformat() if referral.updated_at else None,
@@ -807,3 +819,216 @@ def broadcast_referral_event(event_type: str, referral: ReferralRequest) -> None
         runner.spawn(hub.emit(event_type, info, **data))
     except Exception as exc:
         logger.warning(f"Could not broadcast referral event {event_type}: {exc}")
+
+
+# ==============================================================================
+# 5. Patient & Caregiver Pre-Arrival Requests (Prompt 08)
+# ==============================================================================
+
+def create_prearrival_requests(
+    db: Session,
+    case_id: int,
+    acting_user: User,
+    *,
+    hospital_ids: list[int],
+    requested_resource_type: str | None = "GENERAL_EMERGENCY",
+    is_general_intake: bool = True,
+    notes: str | None = None,
+    response_timeout_minutes: int = 20,
+    share_with_requested_hospitals: bool = False,
+    approved_categories: list[str] | None = None,
+    approved_report_ids: list[int] | None = None,
+    sharing_expires_in_minutes: int | None = 360,
+    idempotency_key: str | None = None,
+) -> list[ReferralRequest]:
+    """
+    Allows an authorized patient or caregiver (with EMERGENCY_TRIGGER) to send explicit
+    pre-arrival reception requests to one or more verified active hospitals.
+    Zero autonomous hospital selection or bed commitment occurs until a hospital explicitly accepts.
+    """
+    from ..security import TERMINAL_CASE_STATUSES, can_access_case
+    from . import emergency_sharing_service
+
+    case = db.get(EmergencyCase, case_id)
+    if not case:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
+
+    if acting_user.role in ("patient", "family"):
+        if not can_access_case(db, acting_user, case, patient_scope="EMERGENCY_TRIGGER"):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Access denied: EMERGENCY_TRIGGER permission required to initiate pre-arrival requests.",
+            )
+    elif acting_user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Use clinician referral broadcast for clinical staff.")
+
+    if case.status in TERMINAL_CASE_STATUSES or case.status in ("ARRIVED", "PATIENT_ARRIVED"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Cannot submit pre-arrival request in case status: {case.status}.")
+
+    already_accepted = (
+        db.query(ReferralRequest)
+        .filter(ReferralRequest.emergency_case_id == case.id, ReferralRequest.status == "ACCEPTED")
+        .first()
+    )
+    if already_accepted or case.hospital_id is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Hospital #{already_accepted.hospital_id if already_accepted else case.hospital_id} has already accepted this emergency.",
+        )
+
+    expire_stale_referrals(db, case.id)
+
+    unique_hosp_ids: list[int] = []
+    for hid in hospital_ids:
+        if hid not in unique_hosp_ids:
+            unique_hosp_ids.append(hid)
+    if not unique_hosp_ids:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "At least one verified hospital ID is required.")
+
+    hospitals = db.query(Hospital).filter(Hospital.id.in_(unique_hosp_ids)).all()
+    hosp_map = {h.id: h for h in hospitals}
+    for hid in unique_hosp_ids:
+        h = hosp_map.get(hid)
+        if not h or h.status != "VERIFIED" or getattr(h, "operational_status", "ACTIVE") != "ACTIVE":
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"Hospital #{hid} is not verified and operationally active.",
+            )
+
+    if share_with_requested_hospitals:
+        emergency_sharing_service.require_share_authority(db, acting_user, case)
+
+    # Cancel/ignore nothing; simply allocate next round cleanly if hospital already requested in current round
+    current_max_round = (
+        db.query(func.max(ReferralRequest.request_round))
+        .filter(ReferralRequest.emergency_case_id == case.id)
+        .scalar()
+    ) or 0
+    existing_in_current = set()
+    if current_max_round > 0:
+        rows = (
+            db.query(ReferralRequest.hospital_id)
+            .filter(
+                ReferralRequest.emergency_case_id == case.id,
+                ReferralRequest.request_round == current_max_round,
+            )
+            .all()
+        )
+        existing_in_current = {r[0] for r in rows}
+
+    next_round = current_max_round + 1 if (current_max_round == 0 or existing_in_current.intersection(unique_hosp_ids)) else current_max_round
+    if next_round > (case.referral_round or 1):
+        case.referral_round = next_round
+
+    origin = "CAREGIVER_PREARRIVAL" if acting_user.role == "family" else "PATIENT_PREARRIVAL"
+    clean_res = (requested_resource_type or "GENERAL_EMERGENCY").strip().upper()
+    general_flag = bool(is_general_intake or clean_res == "GENERAL_EMERGENCY")
+    now = utc_now()
+    deadline = now + timedelta(minutes=response_timeout_minutes)
+
+    created: list[ReferralRequest] = []
+    for hid in unique_hosp_ids:
+        grant_id: int | None = None
+        if share_with_requested_hospitals:
+            cats = approved_categories or ["PATIENT_IDENTITY_CONTACT", "EMERGENCY_INCIDENT", "ALLERGIES", "CONDITIONS", "MEDICATIONS"]
+            grant = emergency_sharing_service.create_or_update_sharing_grant(
+                db,
+                case=case,
+                hospital_id=hid,
+                acting_user=acting_user,
+                approved_categories=cats,
+                approved_report_ids=approved_report_ids or [],
+                purpose="Authorized pre-arrival emergency reception request",
+                expires_in_minutes=sharing_expires_in_minutes,
+                commit=False,
+            )
+            grant_id = grant.id
+        else:
+            existing_grant = emergency_sharing_service.get_active_hospital_grant(db, case.id, hid)
+            grant_id = existing_grant.id if existing_grant else None
+
+        req = ReferralRequest(
+            emergency_case_id=case.id,
+            hospital_id=hid,
+            request_reference=f"PAR-{case.id}-{next_round}-{hid}-{uuid.uuid4().hex[:6].upper()}",
+            request_round=next_round,
+            status="SENT",
+            requested_by_user_id=acting_user.id,
+            initiated_by_user_id=acting_user.id,
+            request_origin=origin,
+            is_general_intake=general_flag,
+            sharing_grant_id=grant_id,
+            requested_resource_type=clean_res,
+            priority=case.priority,
+            notes=notes or "Pre-arrival emergency reception request",
+            requested_at=now,
+            response_deadline=deadline,
+            idempotency_key=f"{idempotency_key}-{hid}" if idempotency_key else None,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(req)
+        created.append(req)
+
+    if case.status in ("CREATED", "INITIATED", "INTAKE_IN_PROGRESS", "COORDINATION_ACTIVE"):
+        case.status = "REFERRAL_IN_PROGRESS"
+    case.updated_at = now
+
+    db.add(
+        ActivityLog(
+            case_id=case.id,
+            event="PREARRIVAL_REQUESTS_SENT",
+            detail=f"Sent {len(created)} {origin} request(s) (round {next_round}, general_intake={general_flag}).",
+            actor=acting_user.full_name or acting_user.email,
+            created_at=now,
+        )
+    )
+    db.commit()
+    for req in created:
+        db.refresh(req)
+        broadcast_referral_event("REFERRAL_DISPATCHED", req)
+    return created
+
+
+def cancel_prearrival_request(
+    db: Session,
+    case_id: int,
+    referral_id: int,
+    acting_user: User,
+    reason: str | None = None,
+) -> ReferralRequest:
+    """Cancels a patient/caregiver pre-arrival request before patient arrival."""
+    from ..security import can_access_case
+
+    req = db.get(ReferralRequest, referral_id)
+    if not req or req.emergency_case_id != case_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Pre-arrival request not found.")
+    case = req.emergency_case
+    if case.status in ("ARRIVED", "PATIENT_ARRIVED", "HANDOVER_COMPLETED", "COMPLETED", "CLOSED"):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Cannot cancel pre-arrival request after case status '{case.status}'.")
+
+    if acting_user.role in ("patient", "family"):
+        if not can_access_case(db, acting_user, case, patient_scope="EMERGENCY_TRIGGER"):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to cancel this pre-arrival request.")
+    elif acting_user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only patient, authorized caregiver, or admin may cancel via this endpoint.")
+
+    return cancel_referral(db, referral_id=req.id, cancelling_user=acting_user, reason=reason or "Cancelled by patient/family")
+
+
+def respond_to_prearrival_clarification(
+    db: Session,
+    case_id: int,
+    referral_id: int,
+    acting_user: User,
+    answer: str,
+) -> ReferralRequest:
+    from ..security import can_access_case
+
+    req = db.get(ReferralRequest, referral_id)
+    if not req or req.emergency_case_id != case_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Pre-arrival request not found.")
+    if acting_user.role in ("patient", "family"):
+        if not can_access_case(db, acting_user, req.emergency_case, patient_scope="EMERGENCY_STATUS_READ"):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to respond to clarification.")
+    return provide_clarification(db, req.id, responding_user=acting_user, answer=answer)

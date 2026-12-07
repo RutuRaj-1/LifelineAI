@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   api,
   ApiError,
@@ -70,6 +71,7 @@ const SCOPE_OPTIONS = [
   { key: "EMERGENCY_TRIGGER", label: "Trigger SOS" },
   { key: "EMERGENCY_STATUS_READ", label: "Monitor Emergency" },
   { key: "INCIDENT_REPORT_CREATE", label: "Post Incident Updates" },
+  { key: "EMERGENCY_INFORMATION_SHARE", label: "Share Emergency Packet" },
   { key: "CARE_CONTINUITY_READ", label: "View Continuity & Follow-Ups" },
 ];
 
@@ -92,6 +94,7 @@ export default function MemberHealthWorkspace({
   activeCase,
   onWorkspaceChanged,
 }: Props) {
+  const navigate = useNavigate();
   const [tab, setTab] = useState<MemberTab>("overview");
   const requestSeqRef = useRef(0);
   const [loading, setLoading] = useState(true);
@@ -301,27 +304,41 @@ export default function MemberHealthWorkspace({
   function handleTriggerSos() {
     setSosBusy(true);
     setSosError(null);
-    const submitSos = (lat: number, lng: number, source: string, accuracy?: number) => {
+    const submitSos = (lat?: number | null, lng?: number | null, source = "UNAVAILABLE", accuracy?: number) => {
       emergencyOrchApi
         .triggerSos({
           patient_id: profile.id,
           household_id: householdId,
           emergency_type: sosType,
           symptoms: sosSymptoms.trim() || undefined,
-          lat,
-          lng,
+          lat: lat ?? undefined,
+          lng: lng ?? undefined,
           origin_type: profile.is_self_owner ? "PATIENT_SELF" : "FAMILY_DELEGATE",
           location_source: source,
           location_accuracy_meters: accuracy,
           idempotency_key: crypto.randomUUID(),
         })
-        .then(() => {
+        .then((created) => {
           setShowSosBox(false);
           setSosSymptoms("");
           onWorkspaceChanged();
-          loadMemberData();
+          navigate(`/patient/emergency/${created.id}`);
         })
-        .catch((err) => setSosError(err instanceof ApiError ? err.message : "SOS initiation failed"))
+        .catch(async (err) => {
+          if (err instanceof ApiError && err.status === 409) {
+            try {
+              const active = await api.get<CaseDetail | null>(`/emergency/active?patient_id=${profile.id}`);
+              if (active?.id) {
+                setShowSosBox(false);
+                navigate(`/patient/emergency/${active.id}`);
+                return;
+              }
+            } catch {
+              // Fall through to error banner
+            }
+          }
+          setSosError(err instanceof ApiError ? err.message : "SOS initiation failed");
+        })
         .finally(() => setSosBusy(false));
     };
 
@@ -331,19 +348,37 @@ export default function MemberHealthWorkspace({
       return submitSos(pLat, pLng, "MANUAL_PIN");
     }
     if (!navigator.geolocation) {
-      setGpsNeeded(true);
-      setSosError("GPS unavailable. Enter latitude and longitude manually below.");
-      setSosBusy(false);
-      return;
+      return submitSos(null, null, "UNAVAILABLE");
     }
+    // Never block SOS initiation on slow GPS permission: 1.5s fast check, then create immediately without coords
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        submitSos(null, null, "UNAVAILABLE");
+      }
+    }, 1500);
     navigator.geolocation.getCurrentPosition(
-      (pos) => submitSos(pos.coords.latitude, pos.coords.longitude, "FAMILY_DEVICE_GEOLOCATION", pos.coords.accuracy),
-      () => {
-        setGpsNeeded(true);
-        setSosError("Location unavailable. Enter manual coordinates below.");
-        setSosBusy(false);
+      (pos) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          submitSos(
+            pos.coords.latitude,
+            pos.coords.longitude,
+            profile.is_self_owner ? "PATIENT_DEVICE" : "CAREGIVER_DEVICE",
+            pos.coords.accuracy
+          );
+        }
       },
-      { timeout: 4000 }
+      () => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          submitSos(null, null, "UNAVAILABLE");
+        }
+      },
+      { timeout: 1400 }
     );
   }
 
@@ -389,6 +424,15 @@ export default function MemberHealthWorkspace({
           </div>
 
           <div className="flex flex-wrap gap-2">
+            {overview?.active_emergency && (
+              <button
+                type="button"
+                onClick={() => navigate(`/patient/emergency/${overview.active_emergency!.case_id}`)}
+                className="btn-primary text-xs font-bold"
+              >
+                🚑 Open Emergency Dashboard #{overview.active_emergency.case_id}
+              </button>
+            )}
             {scopes.has("EMERGENCY_TRIGGER") ? (
               <button
                 type="button"
@@ -408,6 +452,10 @@ export default function MemberHealthWorkspace({
         {/* SOS Confirmation Panel (never fires automatically on member switch!) */}
         {showSosBox && scopes.has("EMERGENCY_TRIGGER") && (
           <div className="rounded-lg border border-coral-300 bg-coral-50/40 p-4 space-y-3">
+            <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900">
+              For life-threatening emergencies, call local emergency services (EMS / ambulance) immediately.
+              SOS coordinates pre-arrival communication and does not dispatch ambulances.
+            </div>
             <p className="text-xs font-bold text-coral-900">
               Confirm Emergency Initiation for <span className="underline">{profile.full_name}</span>
             </p>
@@ -428,10 +476,16 @@ export default function MemberHealthWorkspace({
             </div>
             <input
               className="input text-xs"
-              placeholder="Observed emergency symptoms or circumstances…"
+              placeholder="Observed emergency symptoms or circumstances (optional)…"
               value={sosSymptoms}
               onChange={(e) => setSosSymptoms(e.target.value)}
             />
+            <div className="flex items-center justify-between text-[11px] text-navy-900/65">
+              <span>Optional: enter coordinates manually or add location on the next screen.</span>
+              <button type="button" onClick={() => setGpsNeeded((v) => !v)} className="underline text-teal-700 font-semibold">
+                {gpsNeeded ? "Hide coordinates" : "Enter manual coordinates"}
+              </button>
+            </div>
             {gpsNeeded && (
               <div className="grid grid-cols-2 gap-2">
                 <input type="number" step="any" className="input text-xs" placeholder="Latitude (e.g. 18.52)" value={sosLat} onChange={(e) => setSosLat(e.target.value)} />
@@ -439,7 +493,7 @@ export default function MemberHealthWorkspace({
               </div>
             )}
             <button type="button" onClick={handleTriggerSos} disabled={sosBusy} className="btn-danger text-xs w-full py-2 font-bold">
-              {sosBusy ? "Broadcasting SOS…" : `Confirm & Broadcast SOS for ${profile.full_name}`}
+              {sosBusy ? "Creating Emergency Workspace…" : `Confirm & Open Emergency Dashboard for ${profile.full_name}`}
             </button>
           </div>
         )}

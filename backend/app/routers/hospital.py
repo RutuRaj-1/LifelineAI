@@ -729,6 +729,7 @@ def accept_incoming_referral(
         referral_id=referral_id,
         responding_user=user,
         notes=body.notes,
+        allocated_resource_type=body.allocated_resource_type,
     )
     return referral_request_dict(accepted, role="hospital", detail=True)
 

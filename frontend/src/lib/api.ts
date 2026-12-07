@@ -338,6 +338,8 @@ export interface ReferralPatientSummary {
   priority?: number | null;
   symptoms?: string | null;
   specialty?: string | null;
+  sharing_status?: string | null;
+  shared_categories?: string[];
   clinical_facts?: Array<{
     fact_type: string;
     fact_value: string;
@@ -351,9 +353,17 @@ export interface ReferralItem {
   hospital_id: number;
   hospital_name?: string | null;
   hospital_city?: string | null;
+  hospital_address?: string | null;
   hospital_phone?: string | null;
+  hospital_emergency_phone?: string | null;
+  hospital_lat?: number | null;
+  hospital_lng?: number | null;
   request_reference: string;
   request_round: number;
+  request_origin?: "PATIENT_PREARRIVAL" | "CAREGIVER_PREARRIVAL" | "CLINICIAN_REFERRAL" | "INTER_HOSPITAL_TRANSFER" | string;
+  initiated_by_user_id?: number | null;
+  is_general_intake?: boolean;
+  sharing_grant_id?: number | null;
   status: "DRAFT" | "SENT" | "REVIEWING" | "CLARIFICATION_REQUIRED" | "ACCEPTED" | "DECLINED" | "CANCELLED" | "EXPIRED" | string;
   requested_resource_type?: string | null;
   priority?: number | null;
@@ -366,6 +376,7 @@ export interface ReferralItem {
   clarification_notes?: string | null;
   responses: ReferralResponseItem[];
   patient_summary?: ReferralPatientSummary | null;
+  shared_packet?: Record<string, any> | null;
   active_reservation_id?: number | null;
   active_reservation_status?: string | null;
   physical_allocation?: ResourceAllocationItem | null;
@@ -446,8 +457,11 @@ export const referralApi = {
   review: (referralId: number) =>
     api.post<ReferralItem>(`/hospital/referrals/${referralId}/review`),
 
-  accept: (referralId: number, notes?: string) =>
-    api.post<ReferralItem>(`/hospital/referrals/${referralId}/accept`, { notes }),
+  accept: (referralId: number, notes?: string, allocatedResourceType?: string) =>
+    api.post<ReferralItem>(`/hospital/referrals/${referralId}/accept`, {
+      notes,
+      allocated_resource_type: allocatedResourceType || undefined,
+    }),
 
   decline: (referralId: number, reason_code: string, notes?: string) =>
     api.post<ReferralItem>(`/hospital/referrals/${referralId}/decline`, { reason_code, notes }),
@@ -484,8 +498,140 @@ export interface IncidentReportItem {
   parent_report_id?: number | null;
   idempotency_key?: string | null;
   audio_storage_url?: string | null;
+  audio_download_path?: string | null;
+  audio_mime_type?: string | null;
+  audio_duration_seconds?: number | null;
+  transcribed_text?: string | null;
   transcription_status?: string | null;
+  transcription_provenance?: string | null;
   created_at: string;
+}
+
+export interface EmergencySharingGrantItem {
+  id: number;
+  emergency_case_id: number;
+  patient_id: number;
+  recipient_hospital_id: number;
+  recipient_hospital_name?: string | null;
+  granted_by_user_id?: number | null;
+  granted_by_name?: string | null;
+  approved_categories: string[];
+  approved_report_ids: number[];
+  purpose?: string | null;
+  grant_status: "ACTIVE" | "REVOKED" | "EXPIRED" | string;
+  granted_at: string;
+  expires_at?: string | null;
+  revoked_at?: string | null;
+  revoked_by_user_id?: number | null;
+  revocation_reason?: string | null;
+}
+
+export interface DiscoveredHospitalItem {
+  hospital_id: number;
+  hospital_name: string;
+  hospital_type: string;
+  city?: string | null;
+  address?: string | null;
+  phone?: string | null;
+  emergency_phone?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  distance_km?: number | null;
+  distance_type: "STRAIGHT_LINE_DISTANCE" | "UNAVAILABLE" | string;
+  readiness_status: "FRESH" | "STALE" | "UNKNOWN" | "LIMITED_OR_UNAVAILABLE" | string;
+  active_departments: string[];
+  verified_capabilities: Array<{ code: string; name: string; category: string }>;
+  resource_summaries: Array<{
+    resource_type: string;
+    usable_capacity: number;
+    operational_status: string;
+    freshness_status: string;
+    last_verified_at?: string | null;
+  }>;
+  latest_request_id?: number | null;
+  latest_request_status?: string | null;
+}
+
+export interface EmergencyHospitalDiscoveryResponse {
+  emergency_case_id: number;
+  has_patient_coordinates: boolean;
+  patient_lat?: number | null;
+  patient_lng?: number | null;
+  location_source?: string | null;
+  total: number;
+  hospitals: DiscoveredHospitalItem[];
+  disclaimer: string;
+}
+
+export interface TravelEstimateResponse {
+  emergency_case_id: number;
+  hospital_id?: number | null;
+  hospital_name?: string | null;
+  patient_lat?: number | null;
+  patient_lng?: number | null;
+  hospital_lat?: number | null;
+  hospital_lng?: number | null;
+  available: boolean;
+  distance_type: "ROUTE_DISTANCE" | "STRAIGHT_LINE_DISTANCE" | "UNAVAILABLE" | string;
+  eta_source: "LIVE_TRAFFIC_API" | "ROUTING_API" | "UNAVAILABLE" | string;
+  straight_line_km?: number | null;
+  route_distance_km?: number | null;
+  eta_minutes?: number | null;
+  notice: string;
+}
+
+export interface EmergencyWorkspaceResponse {
+  emergency_case: CaseDetail;
+  initiated_by_user_id?: number | null;
+  location_source?: string | null;
+  patient_context: {
+    patient_id: number;
+    full_name?: string | null;
+    granted_scopes: string[];
+    dob?: string | null;
+    gender?: string | null;
+    blood_group?: string | null;
+    contact_phone?: string | null;
+    known_allergies?: string | null;
+    known_conditions?: string | null;
+    current_medications?: string | null;
+    allergies: Array<{ id: number; value: string; source: string }>;
+    conditions: Array<{ id: number; value: string; source: string }>;
+    medications: Array<{ id: number; medication_name: string; dosage?: string | null; frequency?: string | null }>;
+    reports: Array<{ id: number; title: string; report_type: string; report_date?: string | null }>;
+  };
+  incidents: IncidentReportItem[];
+  location_updates: Array<{
+    id: number;
+    lat: number;
+    lng: number;
+    accuracy_meters?: number | null;
+    location_source: string;
+    subject_type: string;
+    location_note?: string | null;
+    recorded_at: string;
+    reported_by_name?: string | null;
+  }>;
+  sharing_grants: EmergencySharingGrantItem[];
+  prearrival_requests: ReferralItem[];
+  confirmed_receiving_hospital?: {
+    hospital_id: number;
+    name: string;
+    address?: string | null;
+    city?: string | null;
+    phone?: string | null;
+    emergency_phone?: string | null;
+    lat?: number | null;
+    lng?: number | null;
+    accepted_referral_reference?: string | null;
+    reserved_resource_type?: string | null;
+    assigned_doctor_name?: string | null;
+    encounter_status?: string | null;
+    ward_bed_label?: string | null;
+  } | null;
+  milestones: Array<{ key: string; label: string; done: boolean }>;
+  activity_timeline: Array<{ id: number; event: string; detail: string; actor?: string | null; created_at: string }>;
+  non_replacement_notice: string;
 }
 
 export interface ClinicalHandoverItem {
@@ -522,8 +668,8 @@ export const emergencyOrchApi = {
   triggerSos: (data: {
     emergency_type: string;
     symptoms?: string;
-    lat: number;
-    lng: number;
+    lat?: number | null;
+    lng?: number | null;
     patient_id?: number;
     household_id?: number;
     origin_type?: string;
@@ -531,6 +677,82 @@ export const emergencyOrchApi = {
     location_accuracy_meters?: number;
     idempotency_key?: string;
   }) => api.post<CaseDetail>("/emergency/sos", data),
+
+  getWorkspace: (caseId: number) =>
+    api.get<EmergencyWorkspaceResponse>(`/emergency/${caseId}/workspace`),
+
+  updateLocation: (
+    caseId: number,
+    data: {
+      lat: number;
+      lng: number;
+      location_source?: string;
+      location_accuracy_meters?: number;
+      subject_type?: string;
+      location_note?: string;
+    }
+  ) => api.patch<{ ok: boolean; lat: number; lng: number; source: string; accuracy_meters?: number | null }>(`/emergency/${caseId}/location`, data),
+
+  discoverHospitals: (
+    caseId: number,
+    params?: { radius_km?: number; city?: string; capability?: string; resource_type?: string; limit?: number }
+  ) => {
+    const sp = new URLSearchParams();
+    if (params?.radius_km) sp.append("radius_km", String(params.radius_km));
+    if (params?.city) sp.append("city", params.city);
+    if (params?.capability) sp.append("capability", params.capability);
+    if (params?.resource_type) sp.append("resource_type", params.resource_type);
+    if (params?.limit) sp.append("limit", String(params.limit));
+    const qs = sp.toString();
+    return api.get<EmergencyHospitalDiscoveryResponse>(`/emergency/${caseId}/hospital-discovery${qs ? `?${qs}` : ""}`);
+  },
+
+  getTravelEstimate: (caseId: number, hospitalId?: number) => {
+    const qs = hospitalId ? `?hospital_id=${hospitalId}` : "";
+    return api.get<TravelEstimateResponse>(`/emergency/${caseId}/travel-estimate${qs}`);
+  },
+
+  uploadAudioIncident: (caseId: number, formData: FormData) =>
+    api.postForm<IncidentReportItem>(`/emergency/${caseId}/incidents/audio`, formData),
+
+  getInformationSharing: (caseId: number) =>
+    api.get<{ emergency_case_id: number; grants: EmergencySharingGrantItem[] }>(`/emergency/${caseId}/information-sharing`),
+
+  createInformationSharing: (
+    caseId: number,
+    data: {
+      recipient_hospital_id: number;
+      approved_categories: string[];
+      approved_report_ids?: number[];
+      purpose?: string;
+      expires_in_minutes?: number;
+    }
+  ) => api.post<EmergencySharingGrantItem>(`/emergency/${caseId}/information-sharing`, data),
+
+  revokeInformationSharing: (caseId: number, grantId: number, reason?: string) =>
+    api.post<EmergencySharingGrantItem>(`/emergency/${caseId}/information-sharing/${grantId}/revoke`, { reason }),
+
+  sendPreArrivalRequests: (
+    caseId: number,
+    data: {
+      hospital_ids: number[];
+      requested_resource_type?: string;
+      is_general_intake?: boolean;
+      notes?: string;
+      response_timeout_minutes?: number;
+      share_with_requested_hospitals?: boolean;
+      approved_categories?: string[];
+      approved_report_ids?: number[];
+      sharing_expires_in_minutes?: number;
+      idempotency_key?: string;
+    }
+  ) => api.post<{ emergency_case_id: number; count: number; requests: ReferralItem[] }>(`/emergency/${caseId}/prearrival-requests`, data),
+
+  cancelPreArrivalRequest: (caseId: number, referralId: number, reason?: string) =>
+    api.post<ReferralItem>(`/emergency/${caseId}/prearrival-requests/${referralId}/cancel`, { reason }),
+
+  clarifyPreArrivalRequest: (caseId: number, referralId: number, answer: string) =>
+    api.post<ReferralItem>(`/emergency/${caseId}/prearrival-requests/${referralId}/clarify`, { answer }),
 
   submitIncident: (
     caseId: number,

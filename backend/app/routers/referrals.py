@@ -131,17 +131,17 @@ def broadcast_case_referrals(
 @router.get("/emergencies/{emergency_id}/referrals")
 def list_case_referrals(
     emergency_id: int,
-    user: User = Depends(require_roles("doctor", "admin", "hospital", "patient")),
+    user: User = Depends(require_roles("doctor", "admin", "hospital", "patient", "family")),
     db: Session = Depends(get_db),
 ):
     """
-    Lists all referral requests and response decisions across rounds for a specific emergency case.
-    Role-aware: Patients see status without internal hospital capacity notes.
+    Lists all referral/pre-arrival requests and response decisions across rounds for a specific emergency case.
+    Role-aware: Patients and authorized caregivers see status without internal hospital capacity notes.
     """
     case = db.get(EmergencyCase, emergency_id)
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
-    if user.role != "admin" and not can_access_case(db, user, case):
+    if user.role != "admin" and not can_access_case(db, user, case, patient_scope="EMERGENCY_STATUS_READ"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to view referrals for this emergency case.")
 
     # Automatically check expired
@@ -158,7 +158,7 @@ def list_case_referrals(
         "emergency_case_id": case.id,
         "referral_round": case.referral_round,
         "total": len(referrals),
-        "referrals": [referral_request_dict(r, role=user.role, detail=(user.role != "patient")) for r in referrals],
+        "referrals": [referral_request_dict(r, role=user.role, detail=(user.role not in ("patient", "family"))) for r in referrals],
     }
 
 

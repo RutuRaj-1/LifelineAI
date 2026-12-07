@@ -595,6 +595,7 @@ class ReferralBroadcastIn(BaseModel):
 
 class ReferralAcceptIn(BaseModel):
     notes: str | None = None
+    allocated_resource_type: str | None = Field(default=None, max_length=40)
 
 
 class ReferralDeclineIn(BaseModel):
@@ -693,12 +694,12 @@ class ReferralEligibilityOut(BaseModel):
 class SOSInitiateIn(BaseModel):
     emergency_type: str = Field(..., description="Emergency type, e.g. stroke, cardiac, trauma, etc.")
     symptoms: str | None = None
-    lat: float = Field(..., ge=-90.0, le=90.0)
-    lng: float = Field(..., ge=-180.0, le=180.0)
+    lat: float | None = Field(default=None, ge=-90.0, le=90.0)
+    lng: float | None = Field(default=None, ge=-180.0, le=180.0)
     origin_type: str = "PATIENT_SOS"
     patient_id: int | None = None
     household_id: int | None = None
-    location_source: str = "DEVICE_GPS"
+    location_source: str = "UNAVAILABLE"
     location_accuracy_meters: float | None = None
     idempotency_key: str | None = None
 
@@ -706,8 +707,47 @@ class SOSInitiateIn(BaseModel):
 class EmergencyLocationUpdateIn(BaseModel):
     lat: float = Field(..., ge=-90.0, le=90.0)
     lng: float = Field(..., ge=-180.0, le=180.0)
-    location_source: str = "DEVICE_GPS"
+    location_source: str = "PATIENT_DEVICE"
     location_accuracy_meters: float | None = None
+    subject_type: str = "PATIENT"
+    location_note: str | None = Field(default=None, max_length=300)
+
+
+class EmergencySharingGrantCreateIn(BaseModel):
+    recipient_hospital_id: int
+    approved_categories: list[str] = Field(
+        default_factory=lambda: [
+            "PATIENT_IDENTITY_CONTACT",
+            "EMERGENCY_INCIDENT",
+            "ALLERGIES",
+            "CONDITIONS",
+            "MEDICATIONS",
+        ]
+    )
+    approved_report_ids: list[int] = Field(default_factory=list)
+    purpose: str | None = Field(default="Emergency pre-arrival hospital coordination", max_length=500)
+    expires_in_minutes: int | None = Field(default=360, ge=5, le=10080)
+
+
+class EmergencySharingGrantRevokeIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class PreArrivalRequestCreateIn(BaseModel):
+    hospital_ids: list[int] = Field(min_length=1, max_length=10)
+    requested_resource_type: str | None = Field(default="GENERAL_EMERGENCY", max_length=40)
+    is_general_intake: bool = True
+    notes: str | None = Field(default=None, max_length=2000)
+    response_timeout_minutes: int = Field(default=20, ge=5, le=1440)
+    share_with_requested_hospitals: bool = False
+    approved_categories: list[str] = Field(default_factory=list)
+    approved_report_ids: list[int] = Field(default_factory=list)
+    sharing_expires_in_minutes: int | None = Field(default=360, ge=5, le=10080)
+    idempotency_key: str | None = Field(default=None, max_length=100)
+
+
+class PreArrivalCancelIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class EmergencyIncidentReportIn(BaseModel):

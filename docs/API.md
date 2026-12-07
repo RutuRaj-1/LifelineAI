@@ -70,7 +70,14 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 | GET | `/emergency/active` | patient, family | Current active case, or `null` |
 | GET | `/emergency/{id}` | case-access checked | Full case (family view omits symptoms/AI summary) |
 | GET | `/emergency/{id}/timeline` | case-access checked | Ordered activity log |
-| PATCH/PUT | `/emergency/{id}/location` | case-access checked | Explicit patient/clinician GPS ping |
+| PATCH/PUT | `/emergency/{id}/location` | patient, family, clinician, admin | Explicit GPS or manual location ping with subject/source audit (`EmergencyLocationUpdate`) |
+| GET | `/emergency/{id}/workspace` | patient, family (`EMERGENCY_STATUS_READ`) | Unified emergency dashboard state (scope-gated context, incidents, sharing, milestones, EMS notice) |
+| GET | `/emergency/{id}/hospital-discovery` | patient, family, clinician, admin | Nearby `VERIFIED` + `ACTIVE` hospitals with real distance (when coords exist) & readiness |
+| GET | `/emergency/{id}/travel-estimate` | patient, family, clinician, admin | Honest `ROUTE_DISTANCE` / `STRAIGHT_LINE_DISTANCE` / `UNAVAILABLE` distance & ETA (`?hospital_id=`) |
+| POST/GET | `/emergency/{id}/incidents/audio`, `/{inc_id}/audio` | `INCIDENT_REPORT_CREATE` / share grant | Private voice incident upload & playback with honest transcription provenance |
+| GET/POST | `/emergency/{id}/information-sharing`, `/{grant_id}/revoke` | `EMERGENCY_INFORMATION_SHARE` | Recipient-hospital category/report sharing grants & immediate revocation |
+| POST | `/emergency/{id}/prearrival-requests`, `/{rid}/cancel`, `/{rid}/clarify` | `EMERGENCY_TRIGGER` / caregiver | Patient/caregiver pre-arrival requests (`GENERAL_EMERGENCY` supported), clarify reply & cancel |
+| GET | `/emergency/{id}/referrals` | patient, family, clinician, hospital, admin | Role-aware referral / pre-arrival request status timeline |
 | POST | `/emergency/{id}/status` | case-access checked | Enforces canonical emergency state transition matrix |
 | POST | `/emergency/{id}/arrival` | receiving hospital | Confirms physical patient arrival & consumes reservation hold atomically |
 | POST | `/emergency/{id}/checklist` | doctor, hospital (case-scoped) | `{ index, done }` |

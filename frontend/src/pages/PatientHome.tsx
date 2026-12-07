@@ -1,10 +1,12 @@
 import { useEffect, useState, useCallback } from "react";
+import { useNavigate, useParams } from "react-router-dom";
 import {
   api,
   ApiError,
   CaseDetail,
   ClinicalFact,
   EmergencyType,
+  EmergencyWorkspaceResponse,
   emergencyOrchApi,
   HealthTimelineEvent,
   HealthVaultOverview,
@@ -18,6 +20,7 @@ import {
   MedicationReconciliationItem,
   FollowUpPlanItem,
 } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { useEmergencyEvents } from "../lib/ws";
 import { TYPE_LABEL, priorityLabel, timeAgo } from "../lib/format";
 import StatusStepper from "../components/StatusStepper";
@@ -25,27 +28,50 @@ import EtaCard from "../components/EtaCard";
 import SummaryCard from "../components/SummaryCard";
 import ChecklistCard from "../components/ChecklistCard";
 import Banner from "../components/Banner";
+import EmergencyWorkspaceHeader from "../components/emergency/EmergencyWorkspaceHeader";
+import IncidentReportingPanel from "../components/emergency/IncidentReportingPanel";
+import HospitalCoordinationPanel from "../components/emergency/HospitalCoordinationPanel";
+import ReceivingTravelTimelinePanel from "../components/emergency/ReceivingTravelTimelinePanel";
 
 type Tab = "sos" | "vault" | "facts" | "timeline" | "reports" | "continuity" | "profile";
 const TYPES: EmergencyType[] = ["stroke", "cardiac", "trauma", "diabetic", "accident", "other"];
 
 export default function PatientHome() {
+  const { caseId } = useParams<{ caseId?: string }>();
+  const { me } = useAuth();
   const [tab, setTab] = useState<Tab>("vault");
   const [active, setActive] = useState<CaseDetail | null | undefined>(undefined);
 
   const refresh = useCallback(() => {
+    if (caseId) return;
     api.get<CaseDetail | null>("/emergency/active")
       .then(setActive)
       .catch(() => setActive(null));
-  }, []);
+  }, [caseId]);
 
   useEffect(refresh, [refresh]);
   useEmergencyEvents(() => refresh());
 
+  if (caseId) {
+    const parsed = Number(caseId);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return (
+        <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+          <Banner>Invalid emergency case ID.</Banner>
+        </div>
+      );
+    }
+    return (
+      <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+        <EmergencyWorkspacePage caseId={parsed} userRole={me?.role || "patient"} />
+      </div>
+    );
+  }
+
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
       {active ? (
-        <ActiveEmergency c={active} onChange={refresh} />
+        <EmergencyWorkspacePage caseId={active.id} userRole={me?.role || "patient"} />
       ) : (
         <>
           {/* Header navigation bar */}
@@ -97,6 +123,60 @@ export default function PatientHome() {
           {tab === "sos" && <SosPanel onCreated={refresh} />}
         </>
       )}
+    </div>
+  );
+}
+
+function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole: string }) {
+  const [workspace, setWorkspace] = useState<EmergencyWorkspaceResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadWorkspace = useCallback(() => {
+    emergencyOrchApi
+      .getWorkspace(caseId)
+      .then((res) => {
+        setWorkspace(res);
+        setError(null);
+      })
+      .catch((err) => setError(err instanceof ApiError ? err.message : "Could not load emergency workspace"))
+      .finally(() => setLoading(false));
+  }, [caseId]);
+
+  useEffect(() => {
+    setLoading(true);
+    loadWorkspace();
+  }, [loadWorkspace]);
+
+  useEmergencyEvents((msg) => {
+    const cid = msg?.case_id ?? msg?.data?.emergency_case_id;
+    if (!cid || Number(cid) === caseId) {
+      loadWorkspace();
+    }
+  });
+
+  if (loading && !workspace) {
+    return <div className="card p-8 text-center text-sm text-navy-900/50">Loading Patient Emergency Workspace…</div>;
+  }
+  if (error && !workspace) {
+    return <Banner>{error}</Banner>;
+  }
+  if (!workspace) return null;
+
+  return (
+    <div className="space-y-6">
+      {error && <Banner>{error}</Banner>}
+      <EmergencyWorkspaceHeader workspace={workspace} userRole={userRole} onRefresh={loadWorkspace} />
+      <ReceivingTravelTimelinePanel workspace={workspace} />
+      <div className="grid gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-5 space-y-5">
+          <IncidentReportingPanel workspace={workspace} onRefresh={loadWorkspace} />
+          <SummaryCard s={workspace.emergency_case.ai_summary} />
+        </div>
+        <div className="lg:col-span-7">
+          <HospitalCoordinationPanel workspace={workspace} onRefresh={loadWorkspace} />
+        </div>
+      </div>
     </div>
   );
 }
@@ -827,6 +907,7 @@ function ProfilePanel() {
 
 // --- Tab 6: SOS Trigger Panel ---
 function SosPanel({ onCreated }: { onCreated: () => void }) {
+  const navigate = useNavigate();
   const [type, setType] = useState<EmergencyType>("stroke");
   const [symptoms, setSymptoms] = useState("");
   const [manualLat, setManualLat] = useState("");
@@ -838,20 +919,36 @@ function SosPanel({ onCreated }: { onCreated: () => void }) {
   function trigger() {
     setBusy(true);
     setError(null);
-    const submitSos = (lat: number, lng: number, source: string, accuracy?: number) =>
+    const submitSos = (lat?: number | null, lng?: number | null, source = "UNAVAILABLE", accuracy?: number) =>
       emergencyOrchApi
         .triggerSos({
           emergency_type: type,
           symptoms: symptoms.trim() || undefined,
-          lat,
-          lng,
+          lat: lat ?? undefined,
+          lng: lng ?? undefined,
           origin_type: "PATIENT_APP",
           location_source: source,
           location_accuracy_meters: accuracy,
           idempotency_key: crypto.randomUUID(),
         })
-        .then(onCreated)
-        .catch((e) => setError(e instanceof ApiError ? e.message : "Could not trigger SOS"))
+        .then((created) => {
+          onCreated();
+          navigate(`/patient/emergency/${created.id}`);
+        })
+        .catch(async (e) => {
+          if (e instanceof ApiError && e.status === 409) {
+            try {
+              const active = await api.get<CaseDetail | null>("/emergency/active");
+              if (active?.id) {
+                navigate(`/patient/emergency/${active.id}`);
+                return;
+              }
+            } catch {
+              // ignore recovery error
+            }
+          }
+          setError(e instanceof ApiError ? e.message : "Could not trigger SOS");
+        })
         .finally(() => setBusy(false));
 
     const parsedLat = Number(manualLat);
@@ -870,28 +967,44 @@ function SosPanel({ onCreated }: { onCreated: () => void }) {
     }
 
     if (!navigator.geolocation) {
-      setGpsUnavailable(true);
-      setError("Device GPS location is unavailable in this browser. Please enter valid latitude and longitude coordinates manually.");
-      setBusy(false);
-      return;
+      return submitSos(null, null, "UNAVAILABLE");
     }
 
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        submitSos(null, null, "UNAVAILABLE");
+      }
+    }, 1500);
+
     navigator.geolocation.getCurrentPosition(
-      (pos) => submitSos(pos.coords.latitude, pos.coords.longitude, "BROWSER_GEOLOCATION", pos.coords.accuracy),
-      () => {
-        setGpsUnavailable(true);
-        setError("Location permission denied or unavailable. Please allow GPS access or enter manual coordinates below.");
-        setBusy(false);
+      (pos) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          submitSos(pos.coords.latitude, pos.coords.longitude, "PATIENT_DEVICE", pos.coords.accuracy);
+        }
       },
-      { timeout: 4000 }
+      () => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          submitSos(null, null, "UNAVAILABLE");
+        }
+      },
+      { timeout: 1400 }
     );
   }
 
   return (
     <div className="card p-6">
+      <div className="mb-3 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+        LifeLine AI does not dispatch ambulances or replace Emergency Medical Services. Call local emergency services immediately for life-threatening emergencies.
+      </div>
       <h2 className="font-display text-lg font-semibold text-navy-900">Trigger Emergency SOS</h2>
       <p className="mt-1 text-sm text-navy-900/60">
-        Captures your verified GPS coordinates and initiates pre-arrival emergency coordination.
+        Immediately creates your Emergency Workspace so you can describe symptoms, discover verified hospitals, and send pre-arrival requests.
       </p>
 
       {error && <div className="mt-3"><Banner>{error}</Banner></div>}
@@ -919,6 +1032,13 @@ function SosPanel({ onCreated }: { onCreated: () => void }) {
         value={symptoms}
         onChange={(e) => setSymptoms(e.target.value)}
       />
+
+      <div className="mt-2 flex items-center justify-between text-xs text-navy-900/60">
+        <span>GPS will be attached automatically if quickly available, or added later on the Emergency Dashboard.</span>
+        <button type="button" onClick={() => setGpsUnavailable((v) => !v)} className="underline text-teal-700 font-semibold">
+          {gpsUnavailable ? "Hide manual coordinates" : "Enter manual coordinates"}
+        </button>
+      </div>
 
       {gpsUnavailable && (
         <div className="mt-3 grid grid-cols-2 gap-3 rounded-lg border border-amber-200 bg-amber-50/40 p-3">
@@ -948,7 +1068,7 @@ function SosPanel({ onCreated }: { onCreated: () => void }) {
       )}
 
       <button onClick={trigger} disabled={busy} className="btn-danger mt-4 w-full py-3 text-base font-bold shadow-md">
-        {busy ? "Broadcasting Emergency SOS…" : "🆘  TRIGGER EMERGENCY SOS NOW"}
+        {busy ? "Opening Emergency Workspace…" : "🆘  TRIGGER EMERGENCY SOS NOW"}
       </button>
     </div>
   );
