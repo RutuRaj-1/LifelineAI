@@ -2,8 +2,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from ..sqlalchemy_compat import or_
+from ..db import FirestoreSession as Session
 
 from ..db import get_db
 from ..models import (

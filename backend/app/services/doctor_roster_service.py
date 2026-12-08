@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import logging
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ..models import (
     Doctor,
@@ -161,7 +161,7 @@ def _check_shift_overlap(
         if ex_s and ex_e and s_utc < ex_e and e_utc > ex_s:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
-                f"Conflicting active shift (#{existing.id}) overlaps with {s_utc.isoformat()} – {e_utc.isoformat()}.",
+                f"Conflicting active shift (#{existing.id}) overlaps with {s_utc.isoformat()} â€“ {e_utc.isoformat()}.",
             )
 
 

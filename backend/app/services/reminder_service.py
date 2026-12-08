@@ -16,8 +16,8 @@ import logging
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException, status
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from ..sqlalchemy_compat import IntegrityError
+from ..db import FirestoreSession as Session
 
 from ..db import SessionLocal
 from ..events import hub

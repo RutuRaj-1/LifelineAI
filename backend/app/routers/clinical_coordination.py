@@ -3,7 +3,7 @@ Doctor Roster & Shifts, Operational Availability & Location, Clinical Assignment
 Clinician-Authored Assessments, Specialist Consultations, Junior-to-Senior Escalation & Transfer Auth.
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ..db import get_db
 from ..models import (

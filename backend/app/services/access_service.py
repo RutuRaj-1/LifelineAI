@@ -14,8 +14,8 @@ Invariants:
 """
 from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException, status
-from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from ..sqlalchemy_compat import or_
+from ..db import FirestoreSession as Session
 
 from ..models import (
     AccessAuditEvent,

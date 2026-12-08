@@ -6,7 +6,7 @@ Zero automatic vault leakage without an active sharing grant.
 """
 from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ..models import (
     ActivityLog,

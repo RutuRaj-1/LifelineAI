@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from . import models  # noqa: F401 - registers models on Base.metadata
 from .config import get_settings
-from .db import Base, check_db_health, engine
+from .db import check_db_health
 from .security import current_user
 from .services import maps
 from .routers import (
@@ -41,12 +41,6 @@ async def lifespan(_: FastAPI):
 
     from .services import reminder_service
     from .services.runner import bind_loop, recover_interrupted_tasks, unbind_loop
-
-    # In development/test environments, auto-create tables if running without migrations
-    if settings.app_env in ("development", "test"):
-        Base.metadata.create_all(bind=engine)
-    else:
-        logging.getLogger("uvicorn.info").info("Production mode: schema managed via Alembic migrations.")
 
     bind_loop(asyncio.get_running_loop())
     worker_task = None
@@ -115,6 +109,8 @@ def health():
         "service": "lifeline-ai-backend",
         "version": app.version,
         "database": "connected" if db_ok else "unreachable",
+        "database_provider": "firestore",
+        "firebase_mode": cur.firebase_mode,
         "storage": "ready" if storage_ok else "unavailable",
         "capabilities": {
             "ai_provider": (

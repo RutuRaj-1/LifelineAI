@@ -4,7 +4,7 @@ import hashlib
 import logging
 from pathlib import Path
 
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ai.chunking import chunk_pages
 from ai.embeddings import get_embedder

@@ -9,7 +9,7 @@ Exposes strictly authorized endpoints for:
 - Personally planned appointments & FollowUpPlan linkage
 """
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ..db import get_db
 from ..models import User

@@ -5,8 +5,8 @@ import logging
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from ..sqlalchemy_compat import IntegrityError
+from ..db import FirestoreSession as Session
 
 from ..models import (
     EmergencyCase,

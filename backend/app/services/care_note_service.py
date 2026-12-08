@@ -6,8 +6,8 @@ or verified clinical facts.
 """
 from datetime import datetime, timezone
 from fastapi import HTTPException, status
-from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from ..sqlalchemy_compat import or_
+from ..db import FirestoreSession as Session
 
 from ..events import hub
 from ..models import CareNote, HouseholdAccountMembership, Patient, User

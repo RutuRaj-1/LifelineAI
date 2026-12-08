@@ -6,7 +6,7 @@ clinician-verified dosage instructions.
 """
 from datetime import datetime, timezone
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ..events import hub
 from ..models import (

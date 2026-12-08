@@ -4,7 +4,7 @@ import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.orm import Session
+from .db import FirestoreSession as Session
 
 from .config import get_settings
 from .db import get_db

@@ -10,9 +10,9 @@ Core Principles:
 from datetime import datetime, timedelta, timezone
 import logging
 import uuid
-from sqlalchemy import func
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from ..sqlalchemy_compat import func
+from ..sqlalchemy_compat import IntegrityError
+from ..db import FirestoreSession as Session
 from fastapi import HTTPException, status
 
 from ..events import hub
@@ -532,7 +532,7 @@ def accept_referral(
         )
         db.add(log)
 
-        # Single atomic commit — enforced by uq_case_single_active_accepted
+        # Single atomic commit â€” enforced by uq_case_single_active_accepted
         db.commit()
     except HTTPException:
         db.rollback()

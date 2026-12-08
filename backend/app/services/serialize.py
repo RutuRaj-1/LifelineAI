@@ -1,6 +1,6 @@
 from datetime import date, datetime, timezone
 
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ..models import (
     ClinicalAssessment,
@@ -81,10 +81,9 @@ def patient_dict(p: Patient) -> dict:
 
 
 def report_dict(r: MedicalReport, with_text: bool = False) -> dict:
-    from sqlalchemy.orm import object_session
 
     chunk_count = 0
-    sess = object_session(r)
+    sess = getattr(r, "_session", None)
     if sess is not None and r.id is not None:
         chunk_count = (
             sess.query(MedicalDocumentChunk)
@@ -362,9 +361,8 @@ def case_dict(c: EmergencyCase, role: str, detail: bool = False) -> dict:
         })
         out["checklist"] = c.checklist or []
         if role in ("hospital", "doctor", "admin"):
-            from sqlalchemy.orm import object_session
 
-            sess = object_session(c)
+            sess = getattr(c, "_session", None)
             if sess is not None and c.id is not None:
                 enc = (
                     sess.query(PatientEncounter)
@@ -444,9 +442,8 @@ def referral_request_dict(r: ReferralRequest, role: str = "hospital", detail: bo
     out["active_reservation_status"] = active_resv.reservation_status if active_resv else None
     out["physical_allocation"] = None
     if active_resv is not None:
-        from sqlalchemy.orm import object_session
 
-        sess = object_session(r)
+        sess = getattr(r, "_session", None)
         if sess is not None:
             alloc = (
                 sess.query(ResourceAllocation)
@@ -463,10 +460,9 @@ def referral_request_dict(r: ReferralRequest, role: str = "hospital", detail: bo
     request_origin = getattr(r, "request_origin", "CLINICIAN_REFERRAL")
     is_prearrival = request_origin in ("PATIENT_PREARRIVAL", "CAREGIVER_PREARRIVAL")
     if patient and is_prearrival and role == "hospital" and case is not None:
-        from sqlalchemy.orm import object_session
         from . import emergency_sharing_service
 
-        sess = object_session(r)
+        sess = getattr(r, "_session", None)
         shared_packet = emergency_sharing_service.build_hospital_shared_packet(sess, case, r.hospital_id) if sess is not None else None
         out["shared_packet"] = shared_packet
         out["patient_summary"] = {

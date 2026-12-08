@@ -7,6 +7,7 @@ def test_default_settings():
     assert s.app_env in ("development", "test")
     assert len(s.jwt_secret.encode("utf-8")) >= 32
     assert s.jwt_algorithm == "HS256"
+    assert s.database_provider == "firestore"
 
 
 def test_production_rejects_default_dev_secret():

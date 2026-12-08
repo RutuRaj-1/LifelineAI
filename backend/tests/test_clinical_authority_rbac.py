@@ -225,7 +225,7 @@ def test_admin_cannot_approve_or_reject_clinical_handover(client: TestClient, cl
         json={"approval_notes": "Doctor verified telemetry and baseline ECG"},
         headers=_auth_header(f["tokens"]["doctor"]),
     )
-    assert res_doc.status_code == 200
+    assert res_doc.status_code == 200, res_doc.json()
     assert res_doc.json()["status"] == "APPROVED"
 
 

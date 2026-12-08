@@ -12,8 +12,8 @@ Calculates usable capacity based on:
 """
 from datetime import datetime, timedelta, timezone
 import logging
-from sqlalchemy import func, or_
-from sqlalchemy.orm import Session
+from ..sqlalchemy_compat import func, or_
+from ..db import FirestoreSession as Session
 from fastapi import HTTPException, status
 
 from ..events import hub

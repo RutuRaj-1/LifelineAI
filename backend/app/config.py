@@ -1,4 +1,5 @@
 import logging
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -15,7 +16,11 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=(".env", str(ROOT / ".env")), extra="ignore")
 
     app_env: str = "development"
-    database_url: str = f"sqlite:///{ROOT / 'backend' / 'lifeline.db'}"
+    database_provider: str = "firestore"
+    firebase_mode: str = "emulator"
+    firebase_project_id: str = "demo-lifeline-ai"
+    firestore_emulator_host: str = "127.0.0.1:8081"
+    firebase_credentials_path: str = ""
     redis_url: str = ""
     jwt_secret: str = DEFAULT_DEV_JWT_SECRET
     jwt_algorithm: str = "HS256"
@@ -42,15 +47,23 @@ class Settings(BaseSettings):
     google_maps_api_key: str = ""
     storage_backend: str = "local"  # local | firebase
     upload_dir: str = str(ROOT / "backend" / "uploads")
-    firebase_project_id: str = "lifeline-ai-cdabc"
     firebase_storage_bucket: str = "lifeline-ai-cdabc.firebasestorage.app"
-    firebase_credentials_path: str = ""
     twilio_account_sid: str = ""  # SMS is mocked (logged) unless all three are set AND SMS_LIVE=true
     twilio_auth_token: str = ""
     twilio_from_number: str = ""
 
     @model_validator(mode="after")
     def validate_jwt_and_security(self) -> "Settings":
+        if self.database_provider != "firestore":
+            raise ValueError("DATABASE_PROVIDER must be firestore")
+        mode = self.firebase_mode.lower()
+        if mode not in {"emulator", "live"}:
+            raise ValueError("FIREBASE_MODE must be emulator or live")
+        if mode == "live" and self.firestore_emulator_host:
+            # Live mode may retain this setting in .env, but it must not leak into SDK startup.
+            os.environ.pop("FIRESTORE_EMULATOR_HOST", None)
+        if mode == "emulator" and not self.firestore_emulator_host:
+            raise ValueError("FIRESTORE_EMULATOR_HOST is required in emulator mode")
         provider = self.llm_provider.strip().lower()
         if provider not in {"ollama", "openai", "deterministic"}:
             raise ValueError("LLM_PROVIDER must be one of: ollama, openai, deterministic")

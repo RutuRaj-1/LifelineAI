@@ -2,7 +2,7 @@
 import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ai.agents import DoctorAgent
 from ai.summarizer import build_brief

@@ -10,7 +10,7 @@ import argparse
 import getpass
 import re
 import sys
-from sqlalchemy.orm import Session
+from .db import FirestoreSession as Session
 
 from .db import SessionLocal
 from .models import AccessAuditEvent, User

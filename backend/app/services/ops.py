@@ -1,7 +1,7 @@
 """Synchronous domain operations shared by the REST routers, the pipeline and the travel simulator."""
 from datetime import datetime, timezone
 
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ..models import (STATUS_FLOW, ActivityLog, Doctor, EmergencyCase, HospitalResource, Notification, Patient, User)
 from . import notifier

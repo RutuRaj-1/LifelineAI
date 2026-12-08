@@ -8,7 +8,7 @@ Enables authorized clinicians to:
 """
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ..db import get_db
 from ..models import EmergencyCase, ReferralRequest, User

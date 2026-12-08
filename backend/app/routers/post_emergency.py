@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import os
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ..db import get_db
 from ..models import (

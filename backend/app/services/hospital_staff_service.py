@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ..models import (
     Doctor,

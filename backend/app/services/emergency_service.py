@@ -7,9 +7,9 @@ Core Principle: "Move Information Before the Patient, Not After."
 """
 from datetime import datetime, timezone
 import logging
-from sqlalchemy import func
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from ..sqlalchemy_compat import func
+from ..sqlalchemy_compat import IntegrityError
+from ..db import FirestoreSession as Session
 from fastapi import HTTPException, status
 
 from ..events import hub

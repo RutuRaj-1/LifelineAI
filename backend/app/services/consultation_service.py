@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 import logging
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ..models import (
     ClinicalAssessment,
@@ -341,7 +341,7 @@ def get_consultation_handover_context(db: Session, *, consultation_id: int, acto
                 "version": ai_draft_handover.version,
                 "status": ai_draft_handover.status,
                 "handover_data": ai_draft_handover.handover_data,
-                "notice": "Unapproved AI-synthesized draft — verify independently; not a clinician diagnosis.",
+                "notice": "Unapproved AI-synthesized draft â€” verify independently; not a clinician diagnosis.",
             }
             if ai_draft_handover
             else None

@@ -7,7 +7,10 @@ ROOT = Path(__file__).resolve().parents[2]
 TEST_UPLOAD_DIR = ROOT / "backend" / ".test_uploads"
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
-os.environ.setdefault("DATABASE_URL", f"sqlite:///{ROOT / 'backend' / 'test.db'}")
+os.environ.setdefault("DATABASE_PROVIDER", "firestore")
+os.environ.setdefault("FIREBASE_MODE", "emulator")
+os.environ.setdefault("FIREBASE_PROJECT_ID", "demo-lifeline-ai")
+os.environ.setdefault("FIRESTORE_EMULATOR_HOST", "127.0.0.1:8081")
 os.environ.setdefault("UPLOAD_DIR", str(TEST_UPLOAD_DIR))
 os.environ.setdefault("JWT_SECRET", "lifeline-test-secret-key-min-32-chars-long-abc123-secure")
 os.environ["GEOAPIFY_API_KEY"] = ""
@@ -17,7 +20,7 @@ import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.config import get_settings  # noqa: E402
-from app.db import Base, engine  # noqa: E402
+from app.infrastructure.firebase.client import get_firestore_client  # noqa: E402
 from app.main import app  # noqa: E402
 
 get_settings.cache_clear()
@@ -25,24 +28,17 @@ get_settings.cache_clear()
 
 @pytest.fixture(scope="session", autouse=True)
 def _schema():
-    engine.dispose()
-    db_file = ROOT / "backend" / "test.db"
-    if db_file.exists():
-        try:
-            db_file.unlink()
-        except Exception:
-            pass
     if TEST_UPLOAD_DIR.exists():
         shutil.rmtree(TEST_UPLOAD_DIR, ignore_errors=True)
     TEST_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    Base.metadata.create_all(bind=engine)
+    try:
+        client, _, _ = get_firestore_client()
+        for collection in client.collections():
+            for document in collection.stream():
+                document.reference.delete()
+    except Exception as exc:
+        pytest.fail(f"Firestore emulator is required for backend tests: {exc}")
     yield
-    engine.dispose()
-    if db_file.exists():
-        try:
-            db_file.unlink()
-        except Exception:
-            pass
     if TEST_UPLOAD_DIR.exists():
         shutil.rmtree(TEST_UPLOAD_DIR, ignore_errors=True)
 

@@ -129,7 +129,7 @@ Family members and bystanders receive live transit updates, hospital destination
 |---|---|---|
 | **Frontend** | React 18, TypeScript, Tailwind CSS, Vite | Responsive, accessible SPA with Lucide icons and role-based routing |
 | **Backend API** | FastAPI (Python 3.14 / 3.11+), Starlette | High-performance asynchronous REST endpoints with OpenAPI documentation |
-| **Database** | SQLite (Dev) / PostgreSQL (Prod), SQLAlchemy 2.0 | Fully relational schema with declarative mappings, check constraints, and CASCADE rules |
+| **Database** | Firebase Cloud Firestore | Sole authoritative operational database; emulator/live modes; transaction guards |
 | **Schema Migrations** | Alembic | Complete, reversible migration chain (`001 -> 014 -> head`) |
 | **Authentication** | JWT (HS256 256-bit), Passlib (Bcrypt) | Role-Based Access Control (`patient`, `doctor`, `hospital`, `family`, `admin`) |
 | **Realtime & Cloud** | Native WebSockets & **Firebase / Cloud Firestore** | Dual-channel real-time sync for edge telemetry, hospital availability, and live status streaming |
@@ -137,13 +137,15 @@ Family members and bystanders receive live transit updates, hospital destination
 | **AI / NLP** | LangGraph, FAISS, Tesseract OCR | Evidence citation, multi-agent coordination, and deterministic offline mode |
 | **Runtime Architecture** | **100% Native Runtime (Zero Docker)** | Clean, lightweight native system footprint with zero container dependencies |
 
-### Native PostgreSQL + Ollama runtime
+### Native Firestore + Ollama runtime
 
-The local development default is Ollama with deterministic fallback. PostgreSQL can be configured as the application database at `lifeline_db`, with `lifeline_test_db` reserved for isolated concurrency tests:
+The local development default is the Firestore emulator plus Ollama with deterministic fallback:
 
 ```powershell
-DATABASE_URL=postgresql+psycopg://lifeline_app:REPLACE_PASSWORD@127.0.0.1:5432/lifeline_db
-POSTGRES_TEST_URL=postgresql+psycopg://lifeline_app:REPLACE_PASSWORD@127.0.0.1:5432/lifeline_test_db
+DATABASE_PROVIDER=firestore
+FIREBASE_MODE=emulator
+FIREBASE_PROJECT_ID=demo-lifeline-ai
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8081
 LLM_PROVIDER=ollama
 OLLAMA_BASE_URL=http://127.0.0.1:11434
 OLLAMA_MODEL=qwen2.5:1.5b

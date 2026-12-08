@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException, status
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from ..sqlalchemy_compat import IntegrityError
+from ..db import FirestoreSession as Session
 
 from ..events import hub
 from ..models import Appointment, FollowUpPlan, Hospital, MedicalReport, Patient, User

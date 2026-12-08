@@ -13,8 +13,8 @@ Strict AI Boundary:
 """
 from datetime import datetime, timezone
 import logging
-from sqlalchemy import func
-from sqlalchemy.orm import Session
+from ..sqlalchemy_compat import func
+from ..db import FirestoreSession as Session
 from fastapi import HTTPException, status
 
 from ..models import (
@@ -192,7 +192,7 @@ def generate_clinical_handover(
         )
     if case.location_accuracy_meters and case.location_accuracy_meters > 100:
         missing_warnings.append(
-            f"UNCERTAIN LOCATION ACCURACY: Current incident GPS accuracy radius is ±{case.location_accuracy_meters:.0f}m."
+            f"UNCERTAIN LOCATION ACCURACY: Current incident GPS accuracy radius is Â±{case.location_accuracy_meters:.0f}m."
         )
 
     # 5. Build Complete Handover Payload
@@ -266,7 +266,6 @@ def generate_clinical_handover(
     db.add(log)
     db.commit()
     db.refresh(handover)
-
     broadcast_emergency_event(
         "HANDOVER_GENERATED",
         case,

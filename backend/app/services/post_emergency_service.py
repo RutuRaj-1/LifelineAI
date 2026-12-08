@@ -14,9 +14,9 @@ import logging
 import re
 
 from fastapi import HTTPException, status
-from sqlalchemy import func
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from ..sqlalchemy_compat import func
+from ..sqlalchemy_compat import IntegrityError
+from ..db import FirestoreSession as Session
 
 from ..events import hub
 from ..models import (
@@ -831,7 +831,7 @@ def generate_discharge_summary_draft(
     for a in assessments:
         if a.clinician_findings or a.presenting_complaint:
             label = "Clinician-Signed Assessment" if a.assessment_status == "SIGNED" else f"Assessment ({a.assessment_status})"
-            course_lines.append(f"[{label}]: {a.presenting_complaint or ''} — {a.clinician_findings or ''}".strip())
+            course_lines.append(f"[{label}]: {a.presenting_complaint or ''} â€” {a.clinician_findings or ''}".strip())
     if incidents and not course_lines:
         course_lines.append("Field/Initial Incident: " + "; ".join(i.reported_text[:180] for i in incidents[:3]))
 

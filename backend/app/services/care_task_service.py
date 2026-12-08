@@ -5,7 +5,7 @@ actor attribution, and minimal permission-checked task notifications.
 """
 from datetime import datetime, timezone
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from ..db import FirestoreSession as Session
 
 from ..events import hub
 from ..models import CareTask, HouseholdAccountMembership, Notification, Patient, User
