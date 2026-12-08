@@ -1317,6 +1317,16 @@ def revoke_access_grant(
     db.commit()
     db.refresh(grant)
 
+    from .ai_orchestrator_service import cancel_or_invalidate_for_revocation
+
+    cancel_or_invalidate_for_revocation(
+        db,
+        patient_id=grant.patient_id,
+        user_id=grant.grantee_user_id,
+        reason=f"PatientAccessGrant #{grant.id} ({grant.scope}) revoked",
+    )
+    db.commit()
+
     _broadcast_household_event(
         "CAREGIVER_ACCESS_REVOKED",
         0,

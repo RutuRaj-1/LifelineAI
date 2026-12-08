@@ -221,11 +221,11 @@ pytest backend/tests -v
 ```
 
 ```
-101 passed across 22 isolated test modules (backend/test.db & backend/.test_uploads/)
+117 passed across 25 isolated test modules (backend/test.db & backend/.test_uploads/)
 ```
 
-- **Frontend Compilation:** `npm run build` runs with strict TypeScript checking (`tsc -b && vite build`) with **0 errors** (64 modules).
-- **Migration Reversibility:** Verified reversible upgrade and downgrade across full Alembic chain (`001 -> 011 -> 010 -> 009 -> 001 -> base -> head`).
+- **Frontend Compilation:** `npm run build` runs with strict TypeScript checking (`tsc -b && vite build`) with **0 errors** (69 modules).
+- **Migration Reversibility:** Verified reversible upgrade and downgrade across full Alembic chain (`001 -> 013 -> ... -> base -> head`).
 
 ---
 
@@ -247,7 +247,7 @@ LifeLineAI/
 ├── PROJECT.md                       # Comprehensive platform architecture & phase documentation
 ├── README.md                        # Master project documentation & event submission
 ├── alembic.ini                      # Database migration configuration
-├── alembic/                         # Reversible schema revisions (001 through 011)
+├── alembic/                         # Reversible schema revisions (001 through 013)
 │   └── versions/
 ├── backend/
 │   ├── app/
@@ -258,7 +258,7 @@ LifeLineAI/
 │   │   ├── security.py              # JWT authentication, sub-role RBAC & clinical credential dependencies
 │   │   ├── routers/                 # Modular API controllers (Patient, Onboarding, Staff, Admin, Doctor, Hospital, Inventory, Encounters, Clinical Coordination)
 │   │   └── services/                # Business logic, institutional access, inventory/bed allocation, encounters, movement, roster, availability, assignments & consultations
-│   ├── tests/                       # 22 test suites covering 101 unit & integration tests
+│   ├── tests/                       # 25 test suites covering 117 unit, integration & security tests
 │   └── requirements.txt             # Python dependencies
 ├── frontend/
 │   ├── src/

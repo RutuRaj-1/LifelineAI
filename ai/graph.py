@@ -1,53 +1,157 @@
-"""LangGraph orchestration of the six agents (sequential fallback if langgraph is not installed)."""
+"""Event-driven conditional LangGraph orchestration across the Six-Agent architecture (Prompt 09).
+
+Workflow paths:
+- PATH_A_SOS: EmergencyAgent -> MedicalAgent -> SummaryAgent (-> NotificationAgent if authorized recipients)
+- PATH_B_INCIDENT: EmergencyAgent -> MedicalAgent -> SummaryAgent
+- PATH_C_HOSPITAL_DISCOVERY: HospitalAgent (read-only readiness explanation)
+- PATH_E_DOCTOR_REVIEW: EmergencyAgent -> MedicalAgent -> SummaryAgent -> DoctorAgent
+- PATH_F_CONSULTATION: EmergencyAgent -> MedicalAgent -> SummaryAgent -> DoctorAgent
+"""
 from __future__ import annotations
 
 from typing import Any, TypedDict
 
-from .agents import EmergencyAgent, MedicalAgent, Services, SummaryAgent
+from .agents import (
+    DoctorAgent,
+    EmergencyAgent,
+    HospitalAgent,
+    MedicalAgent,
+    NotificationAgent,
+    Services,
+    SummaryAgent,
+)
 from .rag import RagPipeline
 
 
 class PipelineState(TypedDict, total=False):
-    case_id: int
+    workflow_path: str
+    task_id: int | None
+    case_id: int | None
     patient_id: int
+    consultation_request_id: int | None
+    recipient_hospital_id: int | None
+    hospital_id: int | None
+    requesting_user_id: int | None
+    purpose: str
+    draft_type: str
     emergency_type: str
     symptoms: str
-    lat: float
-    lng: float
-    priority: int
-    hospital: dict
+    lat: float | None
+    lng: float | None
+    incident_context: dict
+    evidence_bundle: dict
     documents: list
     brief: dict
-    specialty: str
-    checklist: list
-    doctor: dict
-    reservation: dict
+    structured_synthesis: dict
+    draft: dict
+    doctor_packet: dict
+    hospital_readiness: dict
+    emit_notifications: bool
+    notify_recipients: list[int]
+    notify_event_type: str
+    notify_title: str
+    notify_body: str
+    notify_idempotency_key: str | None
+    agent_trace: list
     error: str
 
 
+def _route_after_emergency(s: PipelineState) -> str:
+    if s.get("error"):
+        return "__end__"
+    path = s.get("workflow_path") or "PATH_A_SOS"
+    if path == "PATH_C_HOSPITAL_DISCOVERY":
+        return "hospital_agent"
+    return "medical_agent"
+
+
+def _route_after_summary(s: PipelineState) -> str:
+    path = s.get("workflow_path") or "PATH_A_SOS"
+    if path in ("PATH_E_DOCTOR_REVIEW", "PATH_F_CONSULTATION"):
+        return "doctor_agent"
+    if s.get("emit_notifications"):
+        return "notification_agent"
+    return "__end__"
+
+
+def _route_after_doctor(s: PipelineState) -> str:
+    if s.get("emit_notifications"):
+        return "notification_agent"
+    return "__end__"
+
+
 def build_pipeline(svc: Services, rag: RagPipeline, api_key: str = "", model: str = ""):
-    """Information-only emergency intelligence pipeline.
+    """Conditional, event-driven multi-agent orchestration (information-only)."""
+    emergency = EmergencyAgent()
+    medical = MedicalAgent()
+    summary = SummaryAgent(rag, api_key, model)
+    doctor = DoctorAgent()
+    hospital = HospitalAgent()
+    notifier = NotificationAgent()
 
-    Retrieves consented medical records and generates an evidence-backed draft summary
-    without mutating hospital assignment, doctor assignment, reservations, or case state.
-    """
-    emergency, medical, summary = EmergencyAgent(), MedicalAgent(), SummaryAgent(rag, api_key, model)
+    async def n_emergency(s):
+        return await emergency.run(s, svc)
 
-    async def n_emergency(s): return await emergency.run(s, svc)
-    async def n_medical(s): return await medical.run(s, svc)
-    async def n_summary(s): return await summary.run(s, svc)
+    async def n_medical(s):
+        return await medical.run(s, svc)
 
-    order = [("emergency_agent", n_emergency), ("medical_agent", n_medical), ("summary_agent", n_summary)]
+    async def n_summary(s):
+        return await summary.run(s, svc)
+
+    async def n_doctor(s):
+        return await doctor.run(s, svc)
+
+    async def n_hospital(s):
+        return await hospital.run(s, svc)
+
+    async def n_notify(s):
+        return await notifier.run(s, svc)
+
+    def _entry_router(s: PipelineState) -> str:
+        path = s.get("workflow_path") or "PATH_A_SOS"
+        if path == "PATH_C_HOSPITAL_DISCOVERY":
+            return "hospital_agent"
+        if path in ("PATH_E_DOCTOR_REVIEW", "PATH_F_CONSULTATION") and not s.get("case_id"):
+            return "medical_agent"
+        return "emergency_agent"
+
     try:
         from langgraph.graph import END, StateGraph
 
         g = StateGraph(PipelineState)
-        for name, fn in order:
-            g.add_node(name, fn)
-        g.set_entry_point(order[0][0])
-        g.add_conditional_edges("emergency_agent", lambda s: END if s.get("error") else "medical_agent")
+        g.add_node("emergency_agent", n_emergency)
+        g.add_node("medical_agent", n_medical)
+        g.add_node("summary_agent", n_summary)
+        g.add_node("doctor_agent", n_doctor)
+        g.add_node("hospital_agent", n_hospital)
+        g.add_node("notification_agent", n_notify)
+
+        g.set_conditional_entry_point(
+            _entry_router,
+            {
+                "hospital_agent": "hospital_agent",
+                "medical_agent": "medical_agent",
+                "emergency_agent": "emergency_agent",
+            },
+        )
+        g.add_conditional_edges(
+            "emergency_agent",
+            _route_after_emergency,
+            {"__end__": END, "hospital_agent": "hospital_agent", "medical_agent": "medical_agent"},
+        )
         g.add_edge("medical_agent", "summary_agent")
-        g.add_edge("summary_agent", END)
+        g.add_conditional_edges(
+            "summary_agent",
+            _route_after_summary,
+            {"doctor_agent": "doctor_agent", "notification_agent": "notification_agent", "__end__": END},
+        )
+        g.add_conditional_edges(
+            "doctor_agent",
+            _route_after_doctor,
+            {"notification_agent": "notification_agent", "__end__": END},
+        )
+        g.add_edge("hospital_agent", END)
+        g.add_edge("notification_agent", END)
         graph = g.compile()
 
         class LangGraphRunner:
@@ -58,14 +162,24 @@ def build_pipeline(svc: Services, rag: RagPipeline, api_key: str = "", model: st
 
         return LangGraphRunner()
     except ImportError:
-        class SequentialRunner:
-            engine = "sequential"
+        class SequentialFallbackRunner:
+            engine = "conditional_sequential"
 
             async def run(self, state: dict) -> dict[str, Any]:
-                for _, fn in order:
-                    state = {**state, **(await fn(state))}
+                step = _entry_router(state)
+                if step == "hospital_agent":
+                    return {**state, **(await n_hospital(state))}
+                if step == "emergency_agent":
+                    state = {**state, **(await n_emergency(state))}
                     if state.get("error"):
-                        break
+                        return state
+                state = {**state, **(await n_medical(state))}
+                state = {**state, **(await n_summary(state))}
+                nxt = _route_after_summary(state)
+                if nxt == "doctor_agent":
+                    state = {**state, **(await n_doctor(state))}
+                if state.get("emit_notifications"):
+                    state = {**state, **(await n_notify(state))}
                 return state
 
-        return SequentialRunner()
+        return SequentialFallbackRunner()

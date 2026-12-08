@@ -12,6 +12,7 @@ from ..models import (
     DoctorCredential,
     EmergencyCase,
     EmergencyCaseAccessGrant,
+    Hospital,
     PatientEncounter,
     SpecialistConsultationRequest,
     User,
@@ -139,10 +140,11 @@ def get_my_doctor_credentials(
         .order_by(DoctorCredential.created_at.desc())
         .all()
     )
+    hosp = db.get(Hospital, d.hospital_id) if d.hospital_id else None
     return {
         "doctor": doctor_dict(d),
         "membership_status": membership.membership_status if membership else None,
-        "hospital_name": d.hospital.name if d.hospital else None,
+        "hospital_name": hosp.name if hosp else None,
         "credentials": [doctor_credential_dict(c) for c in creds],
     }
 

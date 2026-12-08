@@ -27,6 +27,7 @@ import SummaryCard from "../components/SummaryCard";
 import ChecklistCard from "../components/ChecklistCard";
 import Banner from "../components/Banner";
 import DoctorClinicalWorkspacePanel from "../components/doctor/DoctorClinicalWorkspacePanel";
+import AiMedicalIntelligencePanel from "../components/doctor/AiMedicalIntelligencePanel";
 import {
   EmergencyStatusBadge,
   ReferralStatusBadge,
@@ -667,9 +668,13 @@ export default function DoctorDashboard() {
                 <div>
                   <span className="font-bold text-navy-900/60 uppercase text-[10px]">Incident Location</span>
                   <p className="mt-0.5 text-navy-900">
-                    Lat: {selected.lat.toFixed(4)}, Lng: {selected.lng.toFixed(4)}
+                    {selected.lat != null && selected.lng != null
+                      ? `Lat: ${selected.lat.toFixed(4)}, Lng: ${selected.lng.toFixed(4)}`
+                      : "Location pending / unavailable"}
                   </p>
-                  <p className="text-[10px] text-navy-900/50">GPS Coordinates verified</p>
+                  <p className="text-[10px] text-navy-900/50">
+                    {selected.lat != null && selected.lng != null ? "GPS Coordinates verified" : "Awaiting GPS update"}
+                  </p>
                 </div>
                 <div>
                   <span className="font-bold text-navy-900/60 uppercase text-[10px]">Confirmed Destination & Encounter Location</span>
@@ -705,7 +710,7 @@ export default function DoctorDashboard() {
                 { id: "intake", label: `Live Intake & Field Reports (${incidents.length})` },
                 { id: "handover", label: `Clinical Handover ${handover ? `(v${handover.version})` : ""}` },
                 { id: "referrals", label: `Referral Dispatch (${caseReferrals.length})` },
-                { id: "summary", label: "Patient Health Vault & Checklist" },
+                { id: "summary", label: "AI Medical Intelligence & Health Vault" },
                 { id: "continuity", label: `Post-Emergency & Continuity ${outcome ? `(${outcome.disposition})` : ""}` },
               ].map((t) => (
                 <button
@@ -1171,9 +1176,13 @@ export default function DoctorDashboard() {
               </div>
             )}
 
-            {/* Tab 4: Health Vault & Checklist */}
+            {/* Tab 4: AI Medical Intelligence Workspace & Checklist */}
             {activeTab === "summary" && (
               <div className="space-y-5">
+                <AiMedicalIntelligencePanel
+                  caseId={selected.id}
+                  onOpenHandoverTab={() => setActiveTab("handover")}
+                />
                 <SummaryCard s={selected.ai_summary} />
                 {!!selected.checklist?.length && (
                   <ChecklistCard items={selected.checklist} onToggle={toggleChecklist} />

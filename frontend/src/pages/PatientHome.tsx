@@ -1,8 +1,10 @@
 import { useEffect, useState, useCallback } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
+  aiIntelApi,
   api,
   ApiError,
+  CaseAiContextResponse,
   CaseDetail,
   ClinicalFact,
   EmergencyType,
@@ -10,6 +12,7 @@ import {
   emergencyOrchApi,
   HealthTimelineEvent,
   HealthVaultOverview,
+  householdApi,
   IncidentReportItem,
   PatientProfile,
   ReportSummary,
@@ -129,6 +132,8 @@ export default function PatientHome() {
 
 function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole: string }) {
   const [workspace, setWorkspace] = useState<EmergencyWorkspaceResponse | null>(null);
+  const [aiCtx, setAiCtx] = useState<CaseAiContextResponse | null>(null);
+  const [refreshingAi, setRefreshingAi] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -141,7 +146,24 @@ function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole
       })
       .catch((err) => setError(err instanceof ApiError ? err.message : "Could not load emergency workspace"))
       .finally(() => setLoading(false));
+    aiIntelApi
+      .getCaseAiContext(caseId)
+      .then(setAiCtx)
+      .catch(() => {});
   }, [caseId]);
+
+  async function handleRefreshAiContext() {
+    setRefreshingAi(true);
+    try {
+      await aiIntelApi.generateContext({ emergency_case_id: caseId, operation_type: "CASE_SUMMARY", run_async: false });
+      const updated = await aiIntelApi.getCaseAiContext(caseId);
+      setAiCtx(updated);
+    } catch {
+      // Ignore transient errors cleanly
+    } finally {
+      setRefreshingAi(false);
+    }
+  }
 
   useEffect(() => {
     setLoading(true);
@@ -171,6 +193,36 @@ function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-5 space-y-5">
           <IncidentReportingPanel workspace={workspace} onRefresh={loadWorkspace} />
+          <div className="card p-4 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-bold text-navy-900">AI Medical Context Readiness</h3>
+                <p className="text-[11px] text-navy-900/55">
+                  Status: <strong>{aiCtx?.latest_task?.task_status || "PENDING"}</strong>
+                  {aiCtx?.current_draft ? ` · v${aiCtx.current_draft.version} (${aiCtx.current_draft.generation_mode})` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleRefreshAiContext}
+                disabled={refreshingAi}
+                className="btn-secondary text-[11px]"
+              >
+                {refreshingAi ? "Synthesizing…" : "Refresh Context"}
+              </button>
+            </div>
+            {(aiCtx?.current_draft?.structured_content?.section_e_missing_and_conflicting || aiCtx?.current_draft?.missing_and_conflicting || []).length > 0 && (
+              <div className="rounded bg-amber-50 border border-amber-200 p-2.5 space-y-1">
+                <p className="font-semibold text-amber-900 text-[11px]">Information Gaps Noted:</p>
+                {(aiCtx?.current_draft?.structured_content?.section_e_missing_and_conflicting || aiCtx?.current_draft?.missing_and_conflicting || []).map((m, idx) => (
+                  <p key={idx} className="text-[11px] text-amber-900">• {m.detail}</p>
+                ))}
+              </div>
+            )}
+            <p className="text-[10px] text-navy-900/50">
+              AI context preparation supports clinician handover without making medical or dispatch decisions.
+            </p>
+          </div>
           <SummaryCard s={workspace.emergency_case.ai_summary} />
         </div>
         <div className="lg:col-span-7">
@@ -729,16 +781,30 @@ function ReportsPanel() {
                 <p className="font-medium text-navy-900">{r.title}</p>
                 <p className="text-xs text-navy-900/50">
                   {r.report_type} · {r.report_date || "Date unspecified"} · Uploaded: {r.uploaded_at?.slice(0, 10)}
+                  {r.extraction_method && r.extraction_method !== "NONE" ? ` · ${r.extraction_method}` : ""}
+                  {typeof r.chunk_count === "number" ? ` · ${r.chunk_count} chunk(s)` : ""}
                 </p>
+                {r.processing_error && (
+                  <p className="text-[11px] text-coral-700 mt-0.5">{r.processing_error}</p>
+                )}
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2">
                 <span
                   className={`pill text-xs ${
-                    r.ocr_status === "ok" ? "bg-teal-500/10 text-teal-700" : "bg-amber-500/10 text-amber-700"
+                    (r.processing_status || r.ocr_status) === "PROCESSED" || r.ocr_status === "ok"
+                      ? "bg-teal-500/10 text-teal-700"
+                      : "bg-amber-500/10 text-amber-700"
                   }`}
                 >
-                  OCR: {r.ocr_status}
+                  {r.processing_status || `OCR: ${r.ocr_status}`}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => householdApi.retryReportProcessing(r.id).then(load).catch(() => {})}
+                  className="btn-secondary text-xs px-2 py-1"
+                >
+                  Retry OCR
+                </button>
                 <button
                   onClick={() => openReportDetail(r.id)}
                   className="btn-secondary text-xs px-2.5 py-1"

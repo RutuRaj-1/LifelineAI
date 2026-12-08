@@ -1,5 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
+  AiContextDraftInfo,
+  aiIntelApi,
   api,
   ApiError,
   ClinicalAssessmentItem,
@@ -38,6 +40,8 @@ export default function DoctorClinicalWorkspacePanel({ credStatus, onRefreshPare
   const [assessments, setAssessments] = useState<ClinicalAssessmentItem[]>([]);
   const [encConsultations, setEncConsultations] = useState<SpecialistConsultationItem[]>([]);
   const [transferAuths, setTransferAuths] = useState<ClinicalTransferAuthItem[]>([]);
+  const [consultAiDraft, setConsultAiDraft] = useState<{ consultId: number; draft: AiContextDraftInfo | null } | null>(null);
+  const [consultAiBusyId, setConsultAiBusyId] = useState<number | null>(null);
 
   // Operational availability state
   const [availForm, setAvailForm] = useState({
@@ -662,6 +666,22 @@ export default function DoctorClinicalWorkspacePanel({ credStatus, onRefreshPare
                     >
                       Inspect Clinical Handover
                     </button>
+                    <button
+                      type="button"
+                      disabled={consultAiBusyId === c.id}
+                      onClick={async () => {
+                        setConsultAiBusyId(c.id);
+                        try {
+                          const res = await aiIntelApi.generateConsultationAiPacket(c.id);
+                          setConsultAiDraft({ consultId: c.id, draft: res.draft });
+                        } finally {
+                          setConsultAiBusyId(null);
+                        }
+                      }}
+                      className="rounded border border-teal-300 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100"
+                    >
+                      {consultAiBusyId === c.id ? "Preparing Packet…" : "⚡ Prepare AI Consult Packet"}
+                    </button>
                     {c.request_status === "ASSIGNED" && (
                       <button
                         type="button"
@@ -770,6 +790,53 @@ export default function DoctorClinicalWorkspacePanel({ credStatus, onRefreshPare
               <div className="rounded bg-amber-50 p-2.5 border border-amber-200">
                 <p className="font-semibold text-amber-900">{handoverPreview.ai_draft_handover.notice}</p>
               </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Consultation AI Packet Modal */}
+      {consultAiDraft && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-900/40 p-4">
+          <div className="card w-full max-w-2xl max-h-[85vh] overflow-y-auto p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between border-b border-navy-900/10 pb-2">
+              <h3 className="font-display text-base font-bold text-navy-900">
+                AI Specialist Consultation Packet (Consult #{consultAiDraft.consultId})
+              </h3>
+              <button type="button" onClick={() => setConsultAiDraft(null)} className="text-sm font-bold">✕</button>
+            </div>
+            {consultAiDraft.draft ? (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-navy-900/60">
+                  Draft v{consultAiDraft.draft.version} · {consultAiDraft.draft.generation_mode} · {consultAiDraft.draft.validation_status}
+                </p>
+                <div className="rounded border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-950">
+                  {consultAiDraft.draft.structured_content?.disclaimer || "Information-only clinical packet; specialist physician review required."}
+                </div>
+                {consultAiDraft.draft.structured_content?.section_a_current_emergency && (
+                  <div className="rounded border border-navy-900/10 p-2">
+                    <span className="text-[10px] font-bold uppercase text-teal-800">CURRENT INCIDENT</span>
+                    <p className="mt-0.5 text-navy-900">
+                      {consultAiDraft.draft.structured_content.section_a_current_emergency.emergency_type || "Emergency"} —{" "}
+                      {consultAiDraft.draft.structured_content.section_a_current_emergency.initial_symptoms || "No initial symptoms"}
+                    </p>
+                  </div>
+                )}
+                {(consultAiDraft.draft.structured_content?.section_d_medications_and_allergies?.allergies || []).map((st, idx) => (
+                  <div key={`alg-${idx}`} className="rounded border border-coral-200 bg-coral-50/40 p-2">
+                    <span className="text-[10px] font-bold uppercase text-coral-800">{st.evidence_category}</span>
+                    <p className="mt-0.5 text-navy-900">{st.statement}</p>
+                  </div>
+                ))}
+                {(consultAiDraft.draft.structured_content?.section_d_medications_and_allergies?.medications || []).map((st, idx) => (
+                  <div key={`med-${idx}`} className="rounded border border-navy-900/10 p-2">
+                    <span className="text-[10px] font-bold uppercase text-indigo-800">{st.evidence_category}</span>
+                    <p className="mt-0.5 text-navy-900">{st.statement}</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="italic text-navy-900/60">No structured draft generated.</p>
             )}
           </div>
         </div>

@@ -281,6 +281,13 @@ class MedicalReport(Base):
     storage_url: Mapped[str | None] = mapped_column(String(500))
     extracted_text: Mapped[str | None] = mapped_column(Text)
     ocr_status: Mapped[str] = mapped_column(String(30), default="ok")
+    processing_status: Mapped[str] = mapped_column(String(24), default="UPLOADED", index=True)  # UPLOADED | PROCESSING | PROCESSED | FAILED | UNSUPPORTED
+    extraction_method: Mapped[str | None] = mapped_column(String(40))  # TEXT_READ | PDF_TEXT | TESSERACT_OCR | DOCTR_OCR | NONE
+    page_count: Mapped[int | None] = mapped_column(Integer)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    processing_error: Mapped[str | None] = mapped_column(Text)
+    content_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    source_version: Mapped[int] = mapped_column(Integer, default=1)
     report_date: Mapped[str | None] = mapped_column(String(10))
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
@@ -1947,3 +1954,90 @@ class EmergencyLocationUpdate(Base):
 
     emergency_case: Mapped["EmergencyCase"] = relationship()
     reported_by: Mapped["User | None"] = relationship(foreign_keys=[reported_by_user_id])
+
+
+class MedicalDocumentChunk(Base):
+    """Patient-isolated chunk & embedding metadata indexed from authorized medical reports."""
+    __tablename__ = "medical_document_chunks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    medical_report_id: Mapped[int] = mapped_column(ForeignKey("medical_reports.id", ondelete="CASCADE"), index=True)
+    chunk_index: Mapped[int] = mapped_column(Integer)
+    chunk_text: Mapped[str] = mapped_column(Text)
+    page_number: Mapped[int | None] = mapped_column(Integer)
+    source_version: Mapped[int] = mapped_column(Integer, default=1)
+    extraction_method: Mapped[str | None] = mapped_column(String(40))
+    embedding_model: Mapped[str | None] = mapped_column(String(80))
+    embedding_vector: Mapped[list | None] = mapped_column(JSON)
+    token_count: Mapped[int | None] = mapped_column(Integer)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    indexed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+    patient: Mapped["Patient"] = relationship()
+    medical_report: Mapped["MedicalReport"] = relationship()
+
+
+class AiIntelligenceTask(Base):
+    """Tracked asynchronous or on-demand AI intelligence job decoupled from operational EmergencyCase.status."""
+    __tablename__ = "ai_intelligence_tasks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_case_id: Mapped[int | None] = mapped_column(ForeignKey("emergency_cases.id", ondelete="SET NULL"), index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    consultation_request_id: Mapped[int | None] = mapped_column(
+        ForeignKey("specialist_consultation_requests.id", ondelete="SET NULL"), index=True
+    )
+    requested_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    operation_type: Mapped[str] = mapped_column(String(40), default="SOS_CONTEXT")  # SOS_CONTEXT | INCIDENT_REFRESH | CASE_SUMMARY | CONSULTATION_PACKET | HANDOVER_DRAFT | DOCUMENT_PROCESS
+    workflow_path: Mapped[str] = mapped_column(String(40), default="PATH_A_SOS")  # PATH_A_SOS | PATH_B_INCIDENT | PATH_E_DOCTOR_REVIEW | PATH_F_CONSULTATION | ON_DEMAND
+    purpose: Mapped[str | None] = mapped_column(String(255))
+    recipient_hospital_id: Mapped[int | None] = mapped_column(ForeignKey("hospitals.id", ondelete="SET NULL"))
+    task_status: Mapped[str] = mapped_column(String(24), default="QUEUED", index=True)  # QUEUED | RUNNING | COMPLETED | FAILED | CANCELLED
+    generation_mode: Mapped[str] = mapped_column(String(32), default="DETERMINISTIC_FALLBACK")  # CONFIGURED_LLM | DETERMINISTIC_FALLBACK | UNAVAILABLE
+    validation_status: Mapped[str] = mapped_column(String(24), default="PENDING")  # PENDING | VALID | FLAGGED | REJECTED
+    source_version_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    error_code: Mapped[str | None] = mapped_column(String(60))
+    error_detail: Mapped[str | None] = mapped_column(Text)
+    idempotency_key: Mapped[str | None] = mapped_column(String(100), unique=True, index=True)
+    output_draft_id: Mapped[int | None] = mapped_column(Integer)
+    agent_trace: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    emergency_case: Mapped["EmergencyCase | None"] = relationship()
+    patient: Mapped["Patient"] = relationship()
+    requested_by: Mapped["User | None"] = relationship(foreign_keys=[requested_by_user_id])
+
+
+class AiContextDraft(Base):
+    """Versioned, evidence-grounded, non-diagnostic AI medical context draft."""
+    __tablename__ = "ai_context_drafts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    emergency_case_id: Mapped[int | None] = mapped_column(ForeignKey("emergency_cases.id", ondelete="SET NULL"), index=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    consultation_request_id: Mapped[int | None] = mapped_column(
+        ForeignKey("specialist_consultation_requests.id", ondelete="SET NULL"), index=True
+    )
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("ai_intelligence_tasks.id", ondelete="SET NULL"), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    draft_type: Mapped[str] = mapped_column(String(40), default="EMERGENCY_CONTEXT")  # EMERGENCY_CONTEXT | HANDOVER_BRIEF | CONSULTATION_PACKET | HOSPITAL_PREARRIVAL
+    generation_mode: Mapped[str] = mapped_column(String(32), default="DETERMINISTIC_FALLBACK")
+    validation_status: Mapped[str] = mapped_column(String(24), default="VALID")  # VALID | FLAGGED | REJECTED
+    structured_content: Mapped[dict] = mapped_column(JSON, default=dict)
+    evidence_references: Mapped[list] = mapped_column(JSON, default=list)
+    source_version_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    invalidated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    invalidation_reason: Mapped[str | None] = mapped_column(Text)
+    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+    emergency_case: Mapped["EmergencyCase | None"] = relationship()
+    patient: Mapped["Patient"] = relationship()
+    task: Mapped["AiIntelligenceTask | None"] = relationship(foreign_keys=[task_id])
+    created_by: Mapped["User | None"] = relationship(foreign_keys=[created_by_user_id])

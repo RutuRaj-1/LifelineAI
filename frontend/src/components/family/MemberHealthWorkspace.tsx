@@ -262,6 +262,18 @@ export default function MemberHealthWorkspace({
     }
   }
 
+  async function handleRetryReportProcessing(reportId: number) {
+    setError(null);
+    setOkMsg(null);
+    try {
+      const updated = await householdApi.retryReportProcessing(reportId);
+      setOkMsg(`Document re-processed (${updated.processing_status || updated.ocr_status}, ${updated.chunk_count ?? 0} chunks).`);
+      loadMemberData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to re-process document");
+    }
+  }
+
   async function handleApproveCaregiver(req: CaregiverRelationshipItem) {
     try {
       await householdApi.approveCaregiverRequest(req.id, { granted_scopes: req.requested_scopes });
@@ -622,19 +634,49 @@ export default function MemberHealthWorkspace({
                 {scopes.has("MEDICAL_REPORT_READ") ? (
                   <>
                     {reports.map((r) => (
-                      <div key={r.id} className="rounded border border-navy-900/10 p-2.5 flex justify-between items-center">
-                        <div>
-                          <p className="font-semibold text-navy-900">{r.title}</p>
-                          <p className="text-[11px] text-navy-900/55">{r.report_type} · OCR: {r.ocr_status}</p>
+                      <div key={r.id} className="rounded border border-navy-900/10 p-2.5 space-y-1.5">
+                        <div className="flex justify-between items-start gap-2">
+                          <div>
+                            <p className="font-semibold text-navy-900">{r.title}</p>
+                            <p className="text-[11px] text-navy-900/55">
+                              {r.report_type} · Status:{" "}
+                              <strong className={
+                                r.processing_status === "PROCESSED" ? "text-teal-700" :
+                                r.processing_status === "FAILED" || r.processing_status === "UNSUPPORTED" ? "text-coral-700" :
+                                "text-amber-700"
+                              }>
+                                {r.processing_status || r.ocr_status}
+                              </strong>
+                              {r.extraction_method && r.extraction_method !== "NONE" ? ` · ${r.extraction_method}` : ""}
+                              {r.page_count ? ` · ${r.page_count}p` : ""}
+                              {typeof r.chunk_count === "number" ? ` · ${r.chunk_count} indexed chunk${r.chunk_count === 1 ? "" : "s"}` : ""}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {scopes.has("MEDICAL_REPORT_UPLOAD") && (
+                              <button
+                                type="button"
+                                onClick={() => handleRetryReportProcessing(r.id)}
+                                className="rounded border border-navy-900/15 px-2 py-0.5 text-[10px] font-semibold text-navy-900/80 hover:bg-navy-900/5"
+                              >
+                                Retry OCR
+                              </button>
+                            )}
+                            <a
+                              href={`/api/report/${r.id}/file`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-teal-700 font-semibold hover:underline"
+                            >
+                              View
+                            </a>
+                          </div>
                         </div>
-                        <a
-                          href={`/api/report/${r.id}/file`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-teal-700 font-semibold hover:underline"
-                        >
-                          View
-                        </a>
+                        {r.processing_error && (
+                          <p className="text-[11px] text-coral-700 bg-coral-50/60 rounded px-2 py-1">
+                            Extraction note: {r.processing_error}
+                          </p>
+                        )}
                       </div>
                     ))}
                     {!reports.length && <p className="text-navy-900/50 italic">No medical documents uploaded yet.</p>}

@@ -110,7 +110,23 @@ export interface PatientProfile {
   is_self_owner?: boolean;
   is_representative_manager?: boolean;
 }
-export interface ReportSummary { id: number; patient_id: number; title: string; report_type: string; report_date?: string; ocr_status: string; original_filename?: string; uploaded_at: string; }
+export interface ReportSummary {
+  id: number;
+  patient_id: number;
+  title: string;
+  report_type: string;
+  report_date?: string;
+  ocr_status: string;
+  processing_status?: string;
+  extraction_method?: string;
+  page_count?: number | null;
+  processed_at?: string | null;
+  processing_error?: string | null;
+  source_version?: number;
+  chunk_count?: number;
+  original_filename?: string;
+  uploaded_at: string;
+}
 export interface DoctorSummary {
   id: number;
   user_id: number;
@@ -1172,6 +1188,12 @@ export const householdApi = {
   createFact: (patientId: number, data: { fact_type: string; fact_value: string; notes?: string }) =>
     api.post<ClinicalFact>(`/patient/clinical-facts?patient_id=${patientId}`, data),
   getReports: (patientId: number) => api.get<ReportSummary[]>(`/patient/medical-reports?patient_id=${patientId}`),
+  getReportProcessing: (reportId: number) =>
+    api.get<{ report_id: number; processing_status: string; extraction_method: string; page_count?: number; processing_error?: string; chunk_count: number }>(
+      `/patient/medical-reports/${reportId}/processing`
+    ),
+  retryReportProcessing: (reportId: number) =>
+    api.post<ReportSummary & { extracted_text?: string }>(`/patient/medical-reports/${reportId}/retry-processing`, {}),
   uploadReport: (patientId: number, form: FormData) => {
     form.set("patient_id", String(patientId));
     return api.postForm<ReportSummary>("/report/upload", form);
@@ -2262,4 +2284,234 @@ export const clinicalCoordinationApi = {
   revokeTransferAuthorization: (authorizationId: number, reason: string) =>
     api.post<ClinicalTransferAuthItem>(`/transfer-authorizations/${authorizationId}/revoke`, { reason }),
 };
+
+// ==============================================================================
+// Development Series 2.0 — Prompt 09: Six-Agent AI Medical Intelligence API
+// ==============================================================================
+
+export interface AiTaskInfo {
+  id: number;
+  emergency_case_id?: number | null;
+  patient_id?: number | null;
+  consultation_request_id?: number | null;
+  operation_type: string;
+  workflow_path: string;
+  purpose?: string | null;
+  recipient_hospital_id?: number | null;
+  task_status: "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+  generation_mode: string;
+  validation_status: string;
+  error_code?: string | null;
+  error_detail?: string | null;
+  output_draft_id?: number | null;
+  agent_trace?: { agent: string; status: string; notes?: string }[];
+  created_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface EvidenceSourceRef {
+  source_ref_id: string;
+  patient_id: number;
+  source_type: string;
+  source_id: number;
+  title: string;
+  source_date?: string | null;
+  page_number?: number | null;
+  source_version?: number;
+  verification_category: string;
+  excerpt?: string;
+}
+
+export interface EvidenceStatement {
+  statement: string;
+  source_ref_ids: string[];
+  evidence_category: string;
+  evidence_status: string;
+  source_date?: string | null;
+  source_version?: number | null;
+}
+
+export interface MissingConflictingItem {
+  category: string;
+  detail: string;
+  requires_confirmation?: boolean;
+}
+
+export interface StructuredSummaryContent {
+  section_a_current_emergency: {
+    emergency_case_id?: number;
+    emergency_type?: string;
+    initial_symptoms?: string;
+    incident_updates?: {
+      source_ref_id?: string;
+      reporter_type?: string;
+      report_type?: string;
+      statement?: string;
+      verification_category?: string;
+      received_at?: string;
+    }[];
+    missing_information?: string[];
+  };
+  section_b_previous_emergencies: EvidenceStatement[];
+  section_c_longitudinal_history: EvidenceStatement[];
+  section_d_medications_and_allergies: {
+    allergies: EvidenceStatement[];
+    medications: EvidenceStatement[];
+    reconciled_medications: EvidenceStatement[];
+  };
+  section_e_missing_and_conflicting: MissingConflictingItem[];
+  section_f_evidence_references: EvidenceSourceRef[];
+  disclaimer: string;
+}
+
+export interface AiContextDraftInfo {
+  id: number;
+  emergency_case_id?: number | null;
+  patient_id?: number | null;
+  consultation_request_id?: number | null;
+  task_id?: number | null;
+  version: number;
+  draft_type: string;
+  generation_mode: string;
+  validation_status: string;
+  is_current: boolean;
+  created_at?: string | null;
+  structured_content?: StructuredSummaryContent;
+  evidence_references?: EvidenceSourceRef[];
+  redacted_for_caregiver?: boolean;
+  missing_and_conflicting?: MissingConflictingItem[];
+  disclaimer?: string;
+}
+
+export interface CaseAiContextResponse {
+  emergency_case_id: number;
+  latest_task: AiTaskInfo | null;
+  current_draft: AiContextDraftInfo | null;
+  legacy_summary?: Record<string, unknown> | null;
+}
+
+export interface EvidenceInspectionResponse {
+  source_type: string;
+  source_id: number;
+  title: string;
+  date?: string | null;
+  processing_status?: string | null;
+  extraction_method?: string | null;
+  page_count?: number | null;
+  verification_category?: string | null;
+  clinical_status?: string | null;
+  content: string;
+  download_path?: string | null;
+  provenance?: string[];
+}
+
+export interface HospitalAiReadinessResponse {
+  found: boolean;
+  hospital_id: number;
+  hospital_name?: string;
+  is_verified_and_active?: boolean;
+  verification_status?: string;
+  operational_status?: string;
+  readiness_summary?: string;
+  resources: {
+    resource_type: string;
+    usable_capacity: number;
+    operational_status: string;
+    freshness_status: string;
+    last_verified_at?: string | null;
+  }[];
+  doctors_available_or_on_call?: number;
+  physical_units_unallocated?: number;
+  read_only_notice?: string;
+}
+
+export interface HospitalPrearrivalPacketResponse {
+  emergency_case_id: number;
+  recipient_hospital_id: number;
+  recipient_hospital_name: string;
+  sharing_grant?: Record<string, unknown> | null;
+  is_accepting_hospital: boolean;
+  readiness_posture: HospitalAiReadinessResponse;
+  latest_task: AiTaskInfo | null;
+  current_draft: AiContextDraftInfo | null;
+}
+
+export interface DoctorAiWorkspaceResponse {
+  emergency_case_id: number;
+  case_status: string;
+  patient: {
+    id: number;
+    full_name?: string | null;
+    age?: number | null;
+    gender?: string | null;
+    blood_group?: string | null;
+  };
+  ai_context: CaseAiContextResponse;
+  previous_episodes: {
+    id: number;
+    emergency_type: string;
+    status: string;
+    symptoms?: string | null;
+    created_at?: string | null;
+  }[];
+  active_allergies: { id: number; value: string; clinical_status: string }[];
+  medications: {
+    id: number;
+    medication_name: string;
+    dosage?: string | null;
+    frequency?: string | null;
+    is_currently_active: boolean;
+    verification_status: string;
+    prescription_date?: string | null;
+  }[];
+  clinician_assessments: ClinicalAssessmentItem[];
+  handovers: {
+    id: number;
+    version: number;
+    status: string;
+    is_current_approved: boolean;
+    approved_at?: string | null;
+    rejection_reason?: string | null;
+    handover_data: Record<string, unknown>;
+  }[];
+}
+
+export const aiIntelApi = {
+  generateContext: (data: {
+    emergency_case_id?: number;
+    patient_id?: number;
+    consultation_request_id?: number;
+    operation_type?: string;
+    recipient_hospital_id?: number;
+    purpose?: string;
+    run_async?: boolean;
+    idempotency_key?: string;
+  }) => api.post<{ task: AiTaskInfo; draft: AiContextDraftInfo | null }>("/ai/context/generate", data),
+
+  getTask: (taskId: number) => api.get<AiTaskInfo>(`/ai/tasks/${taskId}`),
+  cancelTask: (taskId: number, reason?: string) =>
+    api.post<AiTaskInfo>(`/ai/tasks/${taskId}/cancel`, { reason }),
+
+  getCaseAiContext: (caseId: number) =>
+    api.get<CaseAiContextResponse>(`/emergency/${caseId}/ai-context`),
+  getCaseAiHistory: (caseId: number) =>
+    api.get<{ emergency_case_id: number; drafts: AiContextDraftInfo[]; tasks: AiTaskInfo[] }>(
+      `/emergency/${caseId}/ai-context/history`
+    ),
+  inspectEvidence: (caseId: number, sourceType: string, sourceId: number) =>
+    api.get<EvidenceInspectionResponse>(`/emergency/${caseId}/ai-evidence/${encodeURIComponent(sourceType)}/${sourceId}`),
+
+  getHospitalReadiness: (caseId?: number) => {
+    const q = caseId ? `?case_id=${caseId}` : "";
+    return api.get<HospitalAiReadinessResponse>(`/hospital/ai-readiness${q}`);
+  },
+  getHospitalPrearrivalPacket: (caseId: number) =>
+    api.get<HospitalPrearrivalPacketResponse>(`/hospital/cases/${caseId}/ai-prearrival-packet`),
+
+  getDoctorAiWorkspace: (caseId: number) =>
+    api.get<DoctorAiWorkspaceResponse>(`/doctor/cases/${caseId}/ai-workspace`),
+  generateConsultationAiPacket: (consultationId: number) =>
+    api.post<{ task: AiTaskInfo; draft: AiContextDraftInfo | null }>(`/consultations/${consultationId}/ai-packet`, {}),
+};
+
 

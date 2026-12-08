@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  aiIntelApi,
   api,
+  ApiError,
   CaseDetail,
   ClinicalHandoverItem,
   DoctorSummary,
   emergencyOrchApi,
+  HospitalAiReadinessResponse,
   HospitalCapability,
   HospitalDepartment,
+  HospitalPrearrivalPacketResponse,
   HospitalProfile,
   OperationalResource,
   referralApi,
@@ -118,6 +122,9 @@ export default function HospitalDashboard() {
 
   // Handover review & acknowledgement state
   const [viewHandoverCaseId, setViewHandoverCaseId] = useState<number | null>(null);
+  const [hospReadiness, setHospReadiness] = useState<HospitalAiReadinessResponse | null>(null);
+  const [aiPrearrivalPacket, setAiPrearrivalPacket] = useState<HospitalPrearrivalPacketResponse | null>(null);
+  const [aiPrearrivalError, setAiPrearrivalError] = useState<string | null>(null);
   const [handoverDetail, setHandoverDetail] = useState<ClinicalHandoverItem | null>(null);
   const [handoverAckRemarks, setHandoverAckRemarks] = useState<string>("");
   const [acknowledging, setAcknowledging] = useState<boolean>(false);
@@ -229,6 +236,7 @@ export default function HospitalDashboard() {
         console.error("Failed to load incoming referrals:", err);
       })
       .finally(() => setLoadingReferrals(false));
+    aiIntelApi.getHospitalReadiness().then(setHospReadiness).catch(() => {});
   }, [referralFilter]);
 
   async function handleAcceptReferral() {
@@ -1092,11 +1100,36 @@ export default function HospitalDashboard() {
                 <option value="ACCEPTED">Accepted ({incomingReferrals.filter(r => r.status === "ACCEPTED").length})</option>
                 <option value="DECLINED">Declined ({incomingReferrals.filter(r => r.status === "DECLINED").length})</option>
               </select>
-              <button onClick={loadIncomingReferrals} className="btn-secondary text-xs">
+              <button
+                onClick={() => {
+                  loadIncomingReferrals();
+                  aiIntelApi.getHospitalReadiness().then(setHospReadiness).catch(() => {});
+                }}
+                className="btn-secondary text-xs"
+              >
                 🔄 Refresh
               </button>
             </div>
           </div>
+
+          {hospReadiness && (
+            <div className="rounded-lg bg-navy-900/[0.03] border border-navy-900/10 p-3 text-xs space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-navy-900">HospitalAgent Read-Only Readiness Summary</span>
+                <span className="text-[11px] text-navy-900/60">
+                  {hospReadiness.verification_status} · {hospReadiness.operational_status} · {hospReadiness.readiness_summary}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(hospReadiness.resources || []).map((rs) => (
+                  <span key={rs.resource_type} className="rounded bg-white border border-navy-900/10 px-2 py-0.5 text-[11px]">
+                    {rs.resource_type}: <strong>{rs.usable_capacity}</strong> ({rs.operational_status}, {rs.freshness_status})
+                  </span>
+                ))}
+              </div>
+              <p className="text-[10px] text-navy-900/55">{hospReadiness.read_only_notice}</p>
+            </div>
+          )}
 
           <div className="rounded-lg bg-teal-50 p-3.5 text-xs text-teal-900 border border-teal-200">
             <strong>Referral Coordination Policy:</strong> Recommending a hospital does not commit it.
@@ -1196,17 +1229,36 @@ export default function HospitalDashboard() {
 
                   {/* Action Buttons */}
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-navy-900/5">
-                    <button
-                      onClick={() => {
-                        setSelectedReferral(r);
-                        if (r.status === "SENT") {
-                          referralApi.review(r.id).then(() => loadIncomingReferrals()).catch(() => {});
-                        }
-                      }}
-                      className="text-xs font-medium text-teal-700 hover:text-teal-900 hover:underline"
-                    >
-                      📜 View Handover Details & Audit Trail ({r.responses?.length || 0})
-                    </button>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        onClick={() => {
+                          setSelectedReferral(r);
+                          if (r.status === "SENT") {
+                            referralApi.review(r.id).then(() => loadIncomingReferrals()).catch(() => {});
+                          }
+                        }}
+                        className="text-xs font-medium text-teal-700 hover:text-teal-900 hover:underline"
+                      >
+                        📜 View Handover Details & Audit Trail ({r.responses?.length || 0})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setAiPrearrivalError(null);
+                          try {
+                            const pkt = await aiIntelApi.getHospitalPrearrivalPacket(r.emergency_case_id);
+                            setAiPrearrivalPacket(pkt);
+                          } catch (err) {
+                            setAiPrearrivalError(
+                              err instanceof ApiError ? err.message : "Pre-arrival AI packet unavailable without active grant"
+                            );
+                          }
+                        }}
+                        className="rounded border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-900 hover:bg-indigo-100"
+                      >
+                        🤖 AI Pre-Arrival Packet
+                      </button>
+                    </div>
 
                     {(r.status === "SENT" || r.status === "REVIEWING" || r.status === "CLARIFICATION_REQUIRED") && (
                       <div className="flex flex-wrap gap-2">
@@ -2878,6 +2930,76 @@ export default function HospitalDashboard() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Scoped AI Pre-Arrival Packet Modal (Hospital Dashboard) */}
+      {(aiPrearrivalPacket || aiPrearrivalError) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/60 p-4">
+          <div className="card max-h-[85vh] w-full max-w-2xl overflow-y-auto p-5 space-y-3 text-xs">
+            <div className="flex items-start justify-between border-b border-navy-900/10 pb-2">
+              <div>
+                <h3 className="font-display text-base font-bold text-navy-900">
+                  {aiPrearrivalPacket
+                    ? `Scoped Pre-Arrival AI Packet — Case #${aiPrearrivalPacket.emergency_case_id}`
+                    : "Pre-Arrival AI Packet Notice"}
+                </h3>
+                {aiPrearrivalPacket && (
+                  <p className="text-[11px] text-navy-900/60">
+                    {aiPrearrivalPacket.recipient_hospital_name} ·{" "}
+                    {aiPrearrivalPacket.is_accepting_hospital ? "Accepting Hospital" : "Candidate Hospital (Grant-Scoped)"}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAiPrearrivalPacket(null);
+                  setAiPrearrivalError(null);
+                }}
+                className="btn-secondary text-xs"
+              >
+                ✕ Close
+              </button>
+            </div>
+            {aiPrearrivalError ? (
+              <div className="rounded border border-rose-200 bg-rose-50 p-3 text-rose-900">{aiPrearrivalError}</div>
+            ) : aiPrearrivalPacket ? (
+              <div className="space-y-3">
+                <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950">
+                  {aiPrearrivalPacket.current_draft?.structured_content?.disclaimer ||
+                    "Information-only pre-arrival synthesis scoped by explicit patient/representative grant; operational capacity and acceptance decisions remain with hospital staff."}
+                </div>
+                {aiPrearrivalPacket.current_draft?.structured_content?.section_a_current_emergency && (
+                  <div className="rounded border border-navy-900/10 p-2.5">
+                    <span className="text-[10px] font-bold uppercase text-teal-800">CURRENT INCIDENT</span>
+                    <p className="mt-0.5 text-navy-900">
+                      {aiPrearrivalPacket.current_draft.structured_content.section_a_current_emergency.emergency_type || "Emergency"}:{" "}
+                      {aiPrearrivalPacket.current_draft.structured_content.section_a_current_emergency.initial_symptoms || "No symptoms listed"}
+                    </p>
+                  </div>
+                )}
+                {(aiPrearrivalPacket.current_draft?.structured_content?.section_d_medications_and_allergies?.allergies || []).map((st, idx) => (
+                  <div key={`a-${idx}`} className="rounded border border-coral-200 bg-coral-50/40 p-2.5">
+                    <span className="text-[10px] font-bold uppercase text-coral-800">{st.evidence_category}</span>
+                    <p className="mt-0.5 text-navy-900">{st.statement}</p>
+                  </div>
+                ))}
+                {(aiPrearrivalPacket.current_draft?.structured_content?.section_d_medications_and_allergies?.medications || []).map((st, idx) => (
+                  <div key={`m-${idx}`} className="rounded border border-navy-900/10 p-2.5">
+                    <span className="text-[10px] font-bold uppercase text-coral-800">{st.evidence_category}</span>
+                    <p className="mt-0.5 text-navy-900">{st.statement}</p>
+                  </div>
+                ))}
+                {(aiPrearrivalPacket.current_draft?.structured_content?.section_c_longitudinal_history || []).map((st, idx) => (
+                  <div key={`h-${idx}`} className="rounded border border-navy-900/10 p-2.5">
+                    <span className="text-[10px] font-bold uppercase text-indigo-800">{st.evidence_category}</span>
+                    <p className="mt-0.5 text-navy-900">{st.statement}</p>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
         </div>
       )}
     </div>

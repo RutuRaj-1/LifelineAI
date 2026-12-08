@@ -18,7 +18,9 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 | GET/POST/PATCH/DELETE | `/patient/clinical-facts` | patient, family | `?patient_id=` (`CLINICAL_FACT_READ` / `CLINICAL_FACT_MANAGE`; caregiver edits record `FAMILY_REPORTED` unverified provenance) |
 | GET | `/patient/{id}` | scoped / clinical | Requires `PROFILE_READ` grant or active emergency clinical access |
 | PUT | `/patient/{id}` | patient, family | Requires `PROFILE_EDIT` scope |
-| POST | `/report/upload` | patient, family | multipart: `file`, `title`, `report_type`, `report_date?`, `patient_id?` (requires `MEDICAL_REPORT_UPLOAD`) |
+| POST | `/report/upload` | patient, family | multipart: `file`, `title`, `report_type`, `report_date?`, `patient_id?` (`MEDICAL_REPORT_UPLOAD`); runs OCR (`TEXT_READ`, `PDF_TEXT`, `TESSERACT_OCR`/`DOCTR_OCR`) + SHA-256 dedup + `MedicalDocumentChunk` indexing |
+| GET | `/patient/medical-reports/{id}/processing` | medical report read | Inspect `processing_status`, `extraction_method`, `page_count`, `chunk_count`, `source_version`, `processing_error` |
+| POST | `/patient/medical-reports/{id}/retry-processing` | medical report manage | Authorized retry re-extracting and re-indexing document chunks |
 | GET | `/report/patient/{id}` | scoped / clinical | Requires `MEDICAL_REPORT_READ` scope or clinical emergency access |
 | GET | `/report/{id}` | scoped / clinical | Metadata + extracted text (`MEDICAL_REPORT_READ`) |
 | GET | `/report/{id}/file` | scoped / clinical | Original file (`MEDICAL_REPORT_READ`, or signed URL on Firebase) |
@@ -130,11 +132,21 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 | GET/POST | `/admin/onboarding-applications/*`, `/hospitals/{id}/suspend`, `/restore` | `admin` | Start review, request clarification, approve, reject, suspend, or restore hospitals |
 | GET/POST | `/admin/doctor-credentials/*`, `/verification-events` | `admin` | Verify/reject/suspend physician credentials & inspect immutable audit log |
 
-## AI
+## AI (Six-Agent Evidence-Grounded Intelligence)
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| POST | `/ai/summary` | consent-checked, not family | Read-only: `{ patient_id, reported? }` → evidence-backed draft brief |
-| POST | `/ai/recommend` | case-access checked, not family | Read-only: `{ case_id }` or `{ emergency_type }` → non-binding specialty + checklist |
+| POST | `/ai/summary` | consent-checked, not family | Backward-compatible patient-isolated RAG summary (`{ patient_id, reported? }`) |
+| POST | `/ai/recommend` | case-access checked, not family | Read-only non-binding specialty recommendation (`{ case_id }` or `{ emergency_type }`) |
+| POST | `/ai/context/generate` | scoped patient/caregiver/doctor/hospital (not admin) | Orchestrate Six-Agent synthesis (`CASE_SUMMARY`, `INCIDENT_REFRESH`, `HANDOVER_DRAFT`, `CONSULTATION_PACKET`, `HOSPITAL_PREARRIVAL`) returning `AiIntelligenceTask` + versioned `AiContextDraft` (Sections A–F) |
+| GET | `/ai/tasks/{task_id}` | scoped requester / patient / case | Track `QUEUED \| RUNNING \| COMPLETED \| FAILED \| CANCELLED`, `generation_mode`, `validation_status`, `agent_trace` |
+| POST | `/ai/tasks/{task_id}/cancel` | requester / consent manager | Cancel queued/running AI intelligence task |
+| GET | `/emergency/{case_id}/ai-context` | case/patient/grant scoped (not admin) | Latest `AiIntelligenceTask` + current `AiContextDraft` (restricted family sees gap notice only; candidate hospital restricted to active `HOSPITAL_PREARRIVAL` grant packet) |
+| GET | `/emergency/{case_id}/ai-context/history` | clinical case access / report read | Versioned `AiContextDraft` and `AiIntelligenceTask` history |
+| GET | `/emergency/{case_id}/ai-evidence/{source_type}/{source_id}` | scoped case/grant/report access | Clickable source evidence inspection (`MEDICAL_REPORT`, `CLINICAL_FACT`, `INCIDENT_REPORT`, `PRESCRIPTION`, `DISCHARGE_SUMMARY`) |
+| GET | `/hospital/ai-readiness` | hospital `REFERRAL_REVIEW` | Read-only `HospitalAgent` readiness summary across operational resources |
+| GET | `/hospital/cases/{case_id}/ai-prearrival-packet` | hospital `REFERRAL_REVIEW` + active grant or acceptance | Scoped pre-arrival AI packet strictly filtered by `approved_categories` & `approved_report_ids` |
+| GET | `/doctor/cases/{case_id}/ai-workspace` | authorized doctor (`can_access_case`) | Comprehensive AI Medical Intelligence Workspace merging Sections A–F, active allergies, medications, prior episodes, `ClinicalAssessment` & `ClinicalHandover` gate |
+| POST | `/consultations/{consultation_id}/ai-packet` | participating doctor (`requesting_doctor` or `assigned_doctor`) | `DoctorAgent` consultation handover AI draft |
 
 ## Notifications
 | Method | Path | Auth | Notes |

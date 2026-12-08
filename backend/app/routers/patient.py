@@ -25,7 +25,7 @@ from ..models import (
 )
 from ..schemas import PatientClinicalFactUpdate, PatientSelfFactCreate, PatientUpdate
 from ..security import can_access_patient, current_user, require_roles
-from ..services import access_service, prescription_service, storage
+from ..services import access_service, document_ingestion_service, prescription_service, storage
 from ..services.serialize import fact_dict, patient_dict, report_dict
 
 router = APIRouter(tags=["Patient & Reports"])
@@ -889,21 +889,45 @@ def upload_report(
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "File too large (max 10 MB)")
     path, ref = storage.save_report_file(p.id, file.filename or "report", data)
-    text, status = extract_text(path)  # OCR / text extraction
     r = MedicalReport(
         patient_id=p.id,
         title=title.strip()[:200],
         report_type=report_type,
         original_filename=file.filename,
         storage_url=ref,
-        extracted_text=text,
-        ocr_status=status,
+        ocr_status="pending",
+        processing_status="UPLOADED",
         report_date=report_date,
+        source_version=1,
     )
     db.add(r)
-    db.commit()
-    db.refresh(r)
+    db.flush()
+    document_ingestion_service.process_report_document(db, r, file_path=path, actor_user=user)
     return report_dict(r)
+
+
+@router.get("/patient/medical-reports/{report_id}/processing")
+def get_report_processing_status(
+    report_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    r = _report_for(db, user, report_id)
+    return report_dict(r, with_text=False)
+
+
+@router.post("/patient/medical-reports/{report_id}/retry-processing")
+def retry_report_processing_endpoint(
+    report_id: int,
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    r = db.get(MedicalReport, report_id)
+    if not r:
+        raise HTTPException(404, "Report not found")
+    access_service.require_patient_scope(db, user, r.patient_id, "MEDICAL_REPORT_UPLOAD")
+    updated = document_ingestion_service.retry_report_processing(db, r, actor_user=user)
+    return report_dict(updated, with_text=True)
 
 
 @router.get("/report/patient/{patient_id}")

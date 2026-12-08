@@ -28,6 +28,7 @@ from ..models import (
     HospitalVerificationEvent,
     HospitalWard,
     InstitutionalVerificationDocument,
+    MedicalDocumentChunk,
     MedicalReport,
     Patient,
     PatientClinicalFact,
@@ -80,6 +81,16 @@ def patient_dict(p: Patient) -> dict:
 
 
 def report_dict(r: MedicalReport, with_text: bool = False) -> dict:
+    from sqlalchemy.orm import object_session
+
+    chunk_count = 0
+    sess = object_session(r)
+    if sess is not None and r.id is not None:
+        chunk_count = (
+            sess.query(MedicalDocumentChunk)
+            .filter(MedicalDocumentChunk.medical_report_id == r.id, MedicalDocumentChunk.is_active == True)  # noqa: E712
+            .count()
+        )
     d = {
         "id": r.id,
         "patient_id": r.patient_id,
@@ -87,6 +98,13 @@ def report_dict(r: MedicalReport, with_text: bool = False) -> dict:
         "report_type": r.report_type,
         "report_date": r.report_date,
         "ocr_status": r.ocr_status,
+        "processing_status": getattr(r, "processing_status", "PROCESSED" if r.ocr_status == "ok" else "FAILED"),
+        "extraction_method": getattr(r, "extraction_method", None),
+        "page_count": getattr(r, "page_count", None),
+        "processed_at": r.processed_at.isoformat() if getattr(r, "processed_at", None) else None,
+        "processing_error": getattr(r, "processing_error", None),
+        "source_version": getattr(r, "source_version", 1),
+        "chunk_count": chunk_count,
         "original_filename": r.original_filename,
         "uploaded_at": r.uploaded_at.isoformat() if r.uploaded_at else None,
     }

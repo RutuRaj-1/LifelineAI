@@ -254,6 +254,15 @@ def revoke_sharing_grant(
     )
     db.commit()
     db.refresh(grant)
+    from .ai_orchestrator_service import cancel_or_invalidate_for_revocation
+
+    cancel_or_invalidate_for_revocation(
+        db,
+        case_id=case.id,
+        recipient_hospital_id=grant.recipient_hospital_id,
+        reason=grant.revocation_reason or "Pre-arrival sharing grant revoked",
+    )
+    db.commit()
     return grant
 
 
@@ -407,7 +416,7 @@ def build_hospital_shared_packet(
                     "medication_name": rx.medication_name,
                     "dosage": rx.dosage,
                     "frequency": rx.frequency,
-                    "provenance_source": rx.provenance_source,
+                    "provenance_source": getattr(rx, "source_type", "PATIENT_REPORTED"),
                     "verification_status": rx.verification_status,
                 }
                 for rx in active_rxs

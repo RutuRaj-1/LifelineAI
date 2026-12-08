@@ -1761,3 +1761,23 @@ class ClinicalTransferAuthRevokeIn(BaseModel):
     reason: str = Field(..., min_length=2, max_length=500)
 
 
+# ==============================================================================
+# Prompt 09: Six-Agent Evidence-Grounded AI Intelligence Schemas
+# ==============================================================================
+
+class AiContextGenerateIn(BaseModel):
+    emergency_case_id: int | None = None
+    patient_id: int | None = None
+    consultation_request_id: int | None = None
+    operation_type: str = "CASE_SUMMARY"  # CASE_SUMMARY | INCIDENT_REFRESH | CONSULTATION_PACKET | HANDOVER_DRAFT
+    recipient_hospital_id: int | None = None
+    purpose: str | None = Field(default="Clinical care coordination", max_length=255)
+    run_async: bool = False
+    idempotency_key: str | None = Field(default=None, max_length=100)
+
+
+class AiTaskCancelIn(BaseModel):
+    reason: str | None = Field(default="Cancelled by requester", max_length=500)
+
+
+

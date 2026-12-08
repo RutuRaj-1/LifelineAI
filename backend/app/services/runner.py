@@ -1,4 +1,6 @@
+"""Asynchronous Six-Agent AI Task Runner & Safe Lifecycle Manager (Prompt 09)."""
 import asyncio
+from datetime import datetime, timezone
 import logging
 
 from ai.embeddings import get_embedder
@@ -8,9 +10,9 @@ from ai.rag import RagPipeline
 from ..cache import cache_get, cache_set
 from ..config import get_settings
 from ..db import SessionLocal
-from ..models import EmergencyCase
+from ..models import AiIntelligenceTask, EmergencyCase, User
+from . import access_service, emergency_sharing_service, ops
 from .pipeline_services import DbServices, _in_db
-from . import ops
 
 log = logging.getLogger("lifeline.pipeline")
 _tasks: set[asyncio.Task] = set()
@@ -18,27 +20,43 @@ _pipeline = None
 _loop: asyncio.AbstractEventLoop | None = None
 
 
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def bind_loop(loop: asyncio.AbstractEventLoop) -> None:
-    """Called once from FastAPI's startup event, where a running loop is guaranteed to exist."""
+    """Called from FastAPI lifespan startup."""
     global _loop
     _loop = loop
 
 
+def unbind_loop() -> None:
+    """Clears the bound loop cleanly on lifespan shutdown so subsequent TestClients never reuse closed loops."""
+    global _loop
+    _loop = None
+    for t in list(_tasks):
+        if not t.done():
+            t.cancel()
+    _tasks.clear()
+
+
 def spawn(coro) -> None:
-    """Schedule a coroutine onto the app's event loop. Safe to call both from async request handlers
-    (already on that loop) and from FastAPI's sync (threadpool) request handlers (no running loop)."""
+    """Schedule a coroutine onto the active event loop safely, avoiding closed-loop failures."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         loop = None
-    if loop is _loop and loop is not None:
+    if loop is _loop and loop is not None and not loop.is_closed():
         t = loop.create_task(coro)
         _tasks.add(t)
         t.add_done_callback(_tasks.discard)
-    elif _loop is not None:
+    elif _loop is not None and not _loop.is_closed():
         asyncio.run_coroutine_threadsafe(coro, _loop)
-    else:  # pragma: no cover - only if called before startup
-        asyncio.get_event_loop().run_until_complete(coro)
+    else:  # pragma: no cover - no active bound loop (direct CLI / sync context)
+        try:
+            asyncio.run(coro)
+        except Exception:  # noqa: BLE001
+            log.debug("Could not execute background coroutine without bound loop")
 
 
 def get_rag() -> RagPipeline:
@@ -54,35 +72,137 @@ def get_pipeline():
     return _pipeline
 
 
-async def run_pipeline(case_id: int) -> None:
-    """Runs information-only AI retrieval & summarization non-blockingly after SOS creation.
-    Failures log an event without obstructing emergency coordination or synthesizing fake outputs."""
-    def load(db):
+def reset_pipeline_cache() -> None:
+    global _pipeline
+    _pipeline = None
+
+
+async def execute_ai_task(task_id: int) -> None:
+    """Executes a persisted AiIntelligenceTask with timeout/retry, access revalidation, and truthful fallback."""
+
+    def load_and_start(db):
+        t = db.get(AiIntelligenceTask, task_id)
+        if not t or t.task_status in ("CANCELLED", "COMPLETED"):
+            return None
+        c = db.get(EmergencyCase, t.emergency_case_id) if t.emergency_case_id else None
+        # Revalidate requester access before running (including grant-scoped candidate hospitals)!
+        if t.requested_by_user_id and c:
+            u = db.get(User, t.requested_by_user_id)
+            if not u:
+                ok_req = False
+            elif u.role == "admin":
+                ok_req = True
+            elif u.role == "hospital" and t.recipient_hospital_id and c.hospital_id != t.recipient_hospital_id:
+                ok_req = (
+                    u.hospital_id == t.recipient_hospital_id
+                    and emergency_sharing_service.get_active_hospital_grant(db, c.id, t.recipient_hospital_id) is not None
+                )
+            else:
+                ok_req = access_service.can_access_case(db, u, c)
+            if not ok_req:
+                t.task_status = "CANCELLED"
+                t.error_code = "ACCESS_REVOKED"
+                t.error_detail = "Authorization revoked prior to task execution."
+                t.completed_at = utc_now()
+                return None
+
+        t.task_status = "RUNNING"
+        t.attempt_count = (t.attempt_count or 0) + 1
+        t.started_at = t.started_at or utc_now()
+        return {
+            "task_id": t.id,
+            "workflow_path": t.workflow_path,
+            "case_id": t.emergency_case_id,
+            "patient_id": t.patient_id,
+            "consultation_request_id": t.consultation_request_id,
+            "recipient_hospital_id": t.recipient_hospital_id,
+            "requesting_user_id": t.requested_by_user_id,
+            "purpose": t.purpose or t.operation_type,
+            "draft_type": "CONSULTATION_PACKET" if t.consultation_request_id else ("HOSPITAL_PREARRIVAL" if t.recipient_hospital_id else "EMERGENCY_CONTEXT"),
+            "emergency_type": c.emergency_type if c else "other",
+            "symptoms": c.symptoms if c else "",
+            "lat": c.current_lat if c else None,
+            "lng": c.current_lng if c else None,
+            "agent_trace": [],
+        }
+
+    try:
+        state = await _in_db(load_and_start)
+        if not state:
+            return
+        final_state = await asyncio.wait_for(get_pipeline().run(state), timeout=45.0)
+        if isinstance(final_state, dict) and final_state.get("agent_trace"):
+            def sync_final_trace(db):
+                t = db.get(AiIntelligenceTask, task_id)
+                if t and t.task_status == "COMPLETED":
+                    t.agent_trace = list(final_state["agent_trace"])
+            await _in_db(sync_final_trace)
+    except Exception as exc:  # noqa: BLE001 - SOS/clinical flow remains unblocked; mark task FAILED honestly
+        log.exception("AI task %s failed (%s)", task_id, type(exc).__name__)
+
+        def mark_failed(db):
+            t = db.get(AiIntelligenceTask, task_id)
+            if t and t.task_status not in ("COMPLETED", "CANCELLED"):
+                t.task_status = "FAILED"
+                t.error_code = type(exc).__name__[:60]
+                t.error_detail = str(exc)[:400]
+                t.completed_at = utc_now()
+            if t and t.emergency_case_id:
+                ops.log_event(
+                    db,
+                    t.emergency_case_id,
+                    "AI_PIPELINE_FAILED",
+                    f"{type(exc).__name__}: AI task failed safely without blocking emergency coordination.",
+                    "ai_info",
+                )
+
+        try:
+            await _in_db(mark_failed)
+        except Exception:  # noqa: BLE001
+            log.warning("Could not persist FAILED state for AI task %s", task_id)
+
+
+def enqueue_case_intelligence(
+    case_id: int,
+    *,
+    workflow_path: str = "PATH_A_SOS",
+    operation_type: str = "SOS_CONTEXT",
+    requesting_user_id: int | None = None,
+    idempotency_key: str | None = None,
+) -> int | None:
+    """Creates an AiIntelligenceTask cleanly in QUEUED state and schedules execution non-blockingly."""
+    task_id: int | None = None
+    with SessionLocal() as db:
         c = db.get(EmergencyCase, case_id)
         if not c:
             return None
-        return {"case_id": c.id, "patient_id": c.patient_id, "emergency_type": c.emergency_type,
-                "symptoms": c.symptoms, "lat": c.lat, "lng": c.lng}
-    try:
-        state = await _in_db(load)
-        if not state:
-            return
-        await get_pipeline().run(state)
-    except Exception as exc:  # noqa: BLE001
-        log.exception("information-only AI pipeline failed for case %s", case_id)
-        try:
-            await _in_db(
-                lambda db: ops.log_event(
-                    db,
-                    case_id,
-                    "AI_PIPELINE_FAILED",
-                    f"{type(exc).__name__}: {exc}. Emergency coordination remains active.",
-                    "ai_info",
-                )
-            )
-        except Exception:  # noqa: BLE001
-            log.warning("Could not persist AI_PIPELINE_FAILED log for case %s", case_id)
+        if idempotency_key:
+            existing = db.query(AiIntelligenceTask).filter(AiIntelligenceTask.idempotency_key == idempotency_key).first()
+            if existing:
+                return existing.id
+        t = AiIntelligenceTask(
+            emergency_case_id=c.id,
+            patient_id=c.patient_id,
+            requested_by_user_id=requesting_user_id,
+            operation_type=operation_type,
+            workflow_path=workflow_path,
+            purpose=f"Background {operation_type}",
+            task_status="QUEUED",
+            generation_mode="CONFIGURED_LLM" if get_settings().openai_api_key else "DETERMINISTIC_FALLBACK",
+            validation_status="PENDING",
+            idempotency_key=idempotency_key,
+            created_at=utc_now(),
+        )
+        db.add(t)
+        db.commit()
+        db.refresh(t)
+        task_id = t.id
+
+    if task_id is not None:
+        spawn(execute_ai_task(task_id))
+    return task_id
 
 
 def start_case(case_id: int) -> None:
-    spawn(run_pipeline(case_id))
+    """Non-blocking SOS background intelligence hook (PATH_A_SOS)."""
+    enqueue_case_intelligence(case_id, workflow_path="PATH_A_SOS", operation_type="SOS_CONTEXT")

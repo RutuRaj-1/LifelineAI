@@ -425,6 +425,12 @@ def submit_incident_report(
         case,
         extra={"incident_report_id": rep.id, "reporter_type": rep.reporter_type},
     )
+    runner.enqueue_case_intelligence(
+        case.id,
+        workflow_path="PATH_B_INCIDENT",
+        operation_type="INCIDENT_REFRESH",
+        requesting_user_id=user.id,
+    )
     return rep, True
 
 
@@ -600,6 +606,12 @@ def submit_audio_incident_report(
     db.commit()
     db.refresh(rep)
     broadcast_emergency_event("INCIDENT_REPORT_ADDED", case, extra={"incident_id": rep.id})
+    runner.enqueue_case_intelligence(
+        case.id,
+        workflow_path="PATH_B_INCIDENT",
+        operation_type="INCIDENT_REFRESH",
+        requesting_user_id=user.id,
+    )
     return rep
 
 

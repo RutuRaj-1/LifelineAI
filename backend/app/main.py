@@ -38,7 +38,7 @@ async def lifespan(_: FastAPI):
     import asyncio
 
     from .services import reminder_service
-    from .services.runner import bind_loop
+    from .services.runner import bind_loop, unbind_loop
 
     # In development/test environments, auto-create tables if running without migrations
     if settings.app_env in ("development", "test"):
@@ -53,6 +53,7 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
+        unbind_loop()
         if worker_task is not None:
             worker_task.cancel()
             try:
@@ -98,6 +99,7 @@ for r in (
     institution_onboarding.router,
     admin.router,
     ai_routes.router,
+    ai_routes.domain_router,
     notifications.router,
     referrals.router,
     post_emergency.router,

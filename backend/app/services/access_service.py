@@ -669,4 +669,13 @@ def revoke_clinician_case_access(
         )
         db.commit()
         db.refresh(grant)
+        from .ai_orchestrator_service import cancel_or_invalidate_for_revocation
+
+        cancel_or_invalidate_for_revocation(
+            db,
+            case_id=case.id,
+            user_id=grant.doctor_user_id,
+            reason=f"Clinician case access #{grant.id} revoked",
+        )
+        db.commit()
     return grant
