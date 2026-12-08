@@ -141,9 +141,18 @@ def test_alembic_upgrade_and_downgrade_full_chain():
         assert {"hospital_id", "encounter_reference", "encounter_type", "encounter_status", "identity_status"}.issubset(enc_cols)
         alloc_cols = {c["name"] for c in insp2.get_columns("resource_allocations")}
         assert {"physical_resource_unit_id", "patient_encounter_id", "resource_reservation_id", "allocation_status"}.issubset(alloc_cols)
+        assert {"encounter_id", "admitted_department", "transferred_to_facility", "idempotency_key"}.issubset(outcome_cols)
+        assert {"encounter_id", "source_ai_draft_id", "generation_mode"}.issubset(discharge_cols)
+        assert {"previous_prescription_id", "promoted_prescription_id", "ambiguous_match_flagged"}.issubset(med_cols)
+        assert {"encounter_id", "coordinating_party", "timeframe_text"}.issubset(fu_cols)
         engine2.dispose()
 
-        # 2b. Verify clean 011 -> 010 -> 009 downgrade and back to head
+        # 2b. Verify clean 014 -> 013 -> 011 -> 010 -> 009 downgrade and back to head
+        command.downgrade(cfg, "013_evidence_grounded_ai_intelligence")
+        engine_013 = create_engine(db_url)
+        assert "admitted_department" not in {c["name"] for c in inspect(engine_013).get_columns("emergency_outcomes")}
+        engine_013.dispose()
+
         command.downgrade(cfg, "010_physical_resources_and_patient_encounters")
         engine2a = create_engine(db_url)
         tables_010 = set(inspect(engine2a).get_table_names())

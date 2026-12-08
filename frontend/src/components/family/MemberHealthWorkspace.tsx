@@ -10,6 +10,7 @@ import {
   CaseDetail,
   ClinicalFact,
   ConsentRecordItem,
+  DischargeSummary,
   EmergencyHistoryItem,
   emergencyOrchApi,
   EmergencyType,
@@ -19,10 +20,12 @@ import {
   HealthVaultOverview,
   householdApi,
   HouseholdAccountMembershipItem,
+  MedicationReconciliationItem,
   MedicationReminderScheduleItem,
   MemberOverviewResponse,
   PatientAccessGrantItem,
   PatientProfile,
+  postEmergencyApi,
   PrescriptionRecordItem,
   ReminderOccurrenceItem,
   ReportSummary,
@@ -115,7 +118,10 @@ export default function MemberHealthWorkspace({
   const [timeline, setTimeline] = useState<HealthTimelineEvent[]>([]);
   const [timelineCategory, setTimelineCategory] = useState("");
   const [emHistory, setEmHistory] = useState<EmergencyHistoryItem[]>([]);
+  const [dischargeSummaries, setDischargeSummaries] = useState<DischargeSummary[]>([]);
+  const [medReconciliations, setMedReconciliations] = useState<MedicationReconciliationItem[]>([]);
   const [followUps, setFollowUps] = useState<FollowUpPlanItem[]>([]);
+  const [creatingApptPlanId, setCreatingApptPlanId] = useState<number | null>(null);
   const [caregivers, setCaregivers] = useState<CaregiverRelationshipItem[]>([]);
   const [grants, setGrants] = useState<PatientAccessGrantItem[]>([]);
   const [consents, setConsents] = useState<ConsentRecordItem[]>([]);
@@ -155,7 +161,7 @@ export default function MemberHealthWorkspace({
 
       const s = new Set(ov?.granted_scopes || profile.granted_scopes || []);
 
-      const [vRes, fRes, rRes, rxRes, schRes, occRes, apRes, nRes, tRes, tlRes, ehRes, fuRes, cgRes, gRes, cRes] =
+      const [vRes, fRes, rRes, rxRes, schRes, occRes, apRes, nRes, tRes, tlRes, ehRes, dsRes, mrRes, fuRes, cgRes, gRes, cRes] =
         await Promise.all([
           s.has("PROFILE_READ") ? householdApi.getVault(profile.id).catch(() => null) : Promise.resolve(null),
           s.has("CLINICAL_FACT_READ") ? householdApi.getFacts(profile.id).catch(() => []) : Promise.resolve([]),
@@ -170,6 +176,8 @@ export default function MemberHealthWorkspace({
             ? householdApi.getTimeline(profile.id, timelineCategory || undefined).then((x) => x.events).catch(() => [])
             : Promise.resolve([]),
           s.has("CARE_CONTINUITY_READ") ? householdApi.getEmergencyHistory(profile.id).catch(() => []) : Promise.resolve([]),
+          s.has("CARE_CONTINUITY_READ") ? postEmergencyApi.getPatientDischargeSummaries(profile.id).catch(() => []) : Promise.resolve([]),
+          s.has("CARE_CONTINUITY_READ") ? postEmergencyApi.getPatientMedications(profile.id).catch(() => []) : Promise.resolve([]),
           s.has("CARE_CONTINUITY_READ") ? householdApi.getFollowUps(profile.id).catch(() => []) : Promise.resolve([]),
           householdApi.listCaregivers(profile.id).catch(() => []),
           householdApi.listAccessGrants(profile.id).catch(() => []),
@@ -188,6 +196,8 @@ export default function MemberHealthWorkspace({
       setTasks(tRes);
       setTimeline(tlRes);
       setEmHistory(ehRes);
+      setDischargeSummaries(dsRes);
+      setMedReconciliations(mrRes);
       setFollowUps(fuRes);
       setCaregivers(cgRes);
       setGrants(gRes);
@@ -759,13 +769,14 @@ export default function MemberHealthWorkspace({
             <div className="card p-5 space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-display text-base font-bold text-navy-900">Longitudinal Health Timeline</h3>
-                <select className="input text-xs w-48" value={timelineCategory} onChange={(e) => setTimelineCategory(e.target.value)}>
+                <select className="input text-xs w-56" value={timelineCategory} onChange={(e) => setTimelineCategory(e.target.value)}>
                   <option value="">All Authorized Categories</option>
-                  <option value="CLINICAL">Clinical & Verified Meds</option>
-                  <option value="PRESCRIPTION">Prescriptions</option>
-                  <option value="DOCUMENTS">Documents</option>
+                  <option value="ADMISSIONS_DISCHARGES">Outcomes, Admissions & Discharges</option>
+                  <option value="EMERGENCIES">Emergencies & Follow-Ups</option>
+                  <option value="MEDICATIONS">Verified Meds & Prescriptions</option>
+                  <option value="REPORTS">Discharge & Medical Reports</option>
+                  <option value="FOLLOW_UPS">Follow-Up Care Plans</option>
                   <option value="PERSONAL_CARE">Personal Notes, Visits & Reminders</option>
-                  <option value="EMERGENCY">Emergency & Follow-Up</option>
                 </select>
               </div>
               {timeline.map((ev) => (
@@ -783,26 +794,135 @@ export default function MemberHealthWorkspace({
           )}
 
           {tab === "continuity" && (
-            <div className="grid gap-5 md:grid-cols-2 text-xs">
-              <div className="card p-5 space-y-2.5">
-                <h3 className="font-display text-base font-bold text-navy-900">Emergency Encounter History ({emHistory.length})</h3>
-                {emHistory.map((h) => (
-                  <div key={h.case_id} className="rounded border border-navy-900/10 p-2.5">
-                    <p className="font-bold text-navy-900">Case #{h.case_id} · {h.emergency_type.toUpperCase()} ({h.status})</p>
-                    <p className="text-navy-900/65">{h.hospital_name || "Unassigned"}</p>
+            <div className="space-y-5 text-xs">
+              {schedules.some((s) => s.review_flagged) && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-amber-950">⚠ Medication Reminder Updates Required</p>
+                    <p className="text-amber-900/80">
+                      {schedules.filter((s) => s.review_flagged).map((s) => `${s.medication_name}: ${s.review_reason || "Updated at discharge"}`).join(" · ")}
+                    </p>
                   </div>
-                ))}
-                {!emHistory.length && <p className="text-navy-900/50 italic">No historical emergencies recorded.</p>}
+                  <button type="button" onClick={() => setTab("reminders")} className="btn-secondary text-xs">
+                    Review Reminders
+                  </button>
+                </div>
+              )}
+
+              <div className="grid gap-5 md:grid-cols-2">
+                <div className="card p-5 space-y-2.5">
+                  <h3 className="font-display text-base font-bold text-navy-900">Emergency Outcomes & Encounters ({emHistory.length})</h3>
+                  {emHistory.map((h) => (
+                    <div key={h.case_id} className="rounded border border-navy-900/10 p-3 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-bold text-navy-900">Case #{h.case_id} · {h.emergency_type.toUpperCase()}</p>
+                        <span className={`pill text-[10px] font-bold ${
+                          h.outcome?.disposition === "DISCHARGED"
+                            ? "bg-teal-100 text-teal-900"
+                            : h.outcome?.disposition === "ADMITTED"
+                            ? "bg-indigo-100 text-indigo-900"
+                            : "bg-navy-900/10 text-navy-900"
+                        }`}>
+                          {h.outcome ? `${h.outcome.disposition} (${h.outcome.verification_status})` : h.status}
+                        </span>
+                      </div>
+                      <p className="text-navy-900/65">{h.hospital_name || "Unassigned"}</p>
+                      {h.outcome?.disposition_notes && <p className="text-navy-900/80">{h.outcome.disposition_notes}</p>}
+                    </div>
+                  ))}
+                  {!emHistory.length && <p className="text-navy-900/50 italic">No historical emergencies recorded.</p>}
+                </div>
+
+                <div className="card p-5 space-y-2.5">
+                  <h3 className="font-display text-base font-bold text-navy-900">Approved Discharge Summaries ({dischargeSummaries.length})</h3>
+                  {dischargeSummaries.map((ds) => (
+                    <div key={ds.id} className="rounded border border-teal-200 bg-teal-50/40 p-3 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-teal-950">{ds.primary_diagnosis || "Clinician-Approved Summary"}</span>
+                        <span className="pill bg-teal-100 text-teal-900 text-[10px]">✓ Approved v{ds.version}</span>
+                      </div>
+                      <p className="text-navy-900/70">{ds.hospital_name || "Treating Hospital"} · Discharged {ds.discharge_date}</p>
+                      {ds.clinical_course && <p className="text-navy-900/80">{ds.clinical_course}</p>}
+                      {ds.precautions && ds.precautions.length > 0 && (
+                        <p className="text-rose-800 font-medium">Precautions: {ds.precautions.join("; ")}</p>
+                      )}
+                    </div>
+                  ))}
+                  {!dischargeSummaries.length && <p className="text-navy-900/50 italic">No approved discharge summaries yet.</p>}
+                </div>
               </div>
-              <div className="card p-5 space-y-2.5">
-                <h3 className="font-display text-base font-bold text-navy-900">Clinical Follow-Up Plans ({followUps.length})</h3>
-                {followUps.map((f) => (
-                  <div key={f.id} className="rounded border border-navy-900/10 p-2.5">
-                    <p className="font-bold text-navy-900">{f.specialty} ({f.status})</p>
-                    <p className="text-navy-900/75">{f.instructions}</p>
-                  </div>
-                ))}
-                {!followUps.length && <p className="text-navy-900/50 italic">No post-emergency follow-up plans recorded.</p>}
+
+              <div className="grid gap-5 md:grid-cols-2">
+                <div className="card p-5 space-y-2.5">
+                  <h3 className="font-display text-base font-bold text-navy-900">Verified Medication Reconciliations ({medReconciliations.length})</h3>
+                  {medReconciliations.map((m) => (
+                    <div key={m.id} className="rounded border border-navy-900/10 p-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-bold text-navy-900">{m.medication_name} {m.dosage || ""}</p>
+                        <p className="text-navy-900/65">{m.frequency || "As directed"} · {m.clinical_indication || m.clinical_reason || "Discharge verification"}</p>
+                      </div>
+                      <span className={`pill text-[10px] font-bold ${
+                        (m.action || m.reconciliation_status) === "STOP"
+                          ? "bg-rose-100 text-rose-800"
+                          : (m.action || m.reconciliation_status) === "CHANGE"
+                          ? "bg-purple-100 text-purple-800"
+                          : "bg-teal-100 text-teal-800"
+                      }`}>
+                        {m.action || m.reconciliation_status}
+                      </span>
+                    </div>
+                  ))}
+                  {!medReconciliations.length && <p className="text-navy-900/50 italic">No verified medication reconciliation records.</p>}
+                </div>
+
+                <div className="card p-5 space-y-2.5">
+                  <h3 className="font-display text-base font-bold text-navy-900">Clinical Follow-Up Plans ({followUps.length})</h3>
+                  {followUps.map((f) => {
+                    const alreadyLinked = appointments.some((a) => a.source_follow_up_plan_id === f.id && a.status !== "CANCELLED");
+                    return (
+                      <div key={f.id} className="rounded border border-navy-900/10 p-2.5 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-bold text-navy-900">{f.specialty} ({f.status})</p>
+                          <span className="pill bg-indigo-50 text-indigo-800 text-[10px]">{f.timeframe || f.timeframe_text || "Scheduled follow-up"}</span>
+                        </div>
+                        <p className="text-navy-900/75">{f.instructions}</p>
+                        {scopes.has("APPOINTMENT_MANAGE") && !alreadyLinked && f.status !== "COMPLETED" && (
+                          <button
+                            type="button"
+                            disabled={creatingApptPlanId === f.id}
+                            onClick={async () => {
+                              setCreatingApptPlanId(f.id);
+                              try {
+                                const dt = f.scheduled_date ? new Date(`${f.scheduled_date.slice(0, 10)}T09:00:00Z`) : new Date(Date.now() + 7 * 86400000);
+                                await familyCareApi.createAppointment(profile.id, {
+                                  household_id: householdId,
+                                  source_follow_up_plan_id: f.id,
+                                  specialty: f.specialty,
+                                  provider_name: f.provider_name || f.hospital_name || undefined,
+                                  location: f.hospital_name || undefined,
+                                  appointment_title: `Follow-up: ${f.specialty}`,
+                                  appointment_at: dt.toISOString(),
+                                  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+                                  notes: f.instructions,
+                                });
+                                await loadMemberData();
+                              } finally {
+                                setCreatingApptPlanId(null);
+                              }
+                            }}
+                            className="btn-secondary !py-1 !px-2 text-[11px]"
+                          >
+                            {creatingApptPlanId === f.id ? "Creating Appointment..." : "+ Create Personal Appointment"}
+                          </button>
+                        )}
+                        {alreadyLinked && (
+                          <p className="text-[11px] font-semibold text-teal-800">✓ Linked to Family Appointment</p>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {!followUps.length && <p className="text-navy-900/50 italic">No post-emergency follow-up plans recorded.</p>}
+                </div>
               </div>
             </div>
           )}

@@ -18,22 +18,13 @@ from .schemas import MANDATORY_DISCLAIMER, sanitize_untrusted_text
 from .summarizer import synthesize_structured_context
 
 EMERGENCY_TYPES = {"stroke", "cardiac", "trauma", "diabetic", "accident", "other"}
-SPECIALTY = {
-    "stroke": "Neurology",
-    "cardiac": "Cardiology",
-    "trauma": "Trauma Surgery",
-    "accident": "Trauma Surgery",
-    "diabetic": "Endocrinology",
-    "other": "Emergency Medicine",
-}
-PREP = {  # Non-binding administrative logistics checklist only - never treatment instructions
-    "stroke": ["Confirm last-known-well time with patient or caregiver", "Prepare neuroimaging reception check"],
-    "cardiac": ["Collect onset time and prior ECG documents", "Notify cardiology reception desk if doctor requests"],
-    "trauma": ["Verify mechanism of injury timeline", "Prepare trauma bay reception"],
-    "accident": ["Verify accident circumstances and allergies", "Prepare trauma reception"],
-    "diabetic": ["Collect recent glucose readings & insulin schedule", "Verify emergency contact details"],
-    "other": ["Verify current observations and documented allergies"],
-}
+# Hardcoded clinical specialty inference from emergency_type (e.g. "stroke" -> "Neurology") is intentionally
+# prohibited; specialty coordination originates strictly from treating-clinician or verified directory selections.
+PREP_LOGISTICS_GUARDRAIL = [
+    "Confirm symptom onset or last-known-well time with patient or caregiver if available",
+    "Verify documented allergies, active medications, and advance directives in Evidence Vault",
+    "Confirm treating physician clinical specialty selection and triage priority directly",
+]
 
 
 class Services(Protocol):
@@ -258,13 +249,28 @@ class DoctorAgent:
     agent_name = "DoctorAgent"
 
     @staticmethod
-    def recommend(etype: str, brief: dict | None) -> dict:
-        checklist = list(PREP.get(etype, PREP["other"]))
+    def recommend(
+        etype: str,
+        brief: dict | None,
+        *,
+        clinician_specialty: str | None = None,
+    ) -> dict:
+        """Read-only preparation guardrail. Never infers clinical specialty or treatment orders from emergency_type."""
+        checklist = list(PREP_LOGISTICS_GUARDRAIL)
         for a in (brief or {}).get("allergies", [])[:3]:
-            checklist.append(f"Flag documented allergy for physician review: {a['text']}")
+            if isinstance(a, dict) and a.get("text"):
+                checklist.append(f"Flag documented allergy for physician review: {a['text']}")
         for r in (brief or {}).get("critical_risks", [])[:3]:
-            checklist.append(f"Verify risk note with clinician: {r['text']}")
-        return {"specialty": SPECIALTY.get(etype, "Emergency Medicine"), "checklist": [{"item": c, "done": False} for c in checklist]}
+            if isinstance(r, dict) and r.get("text"):
+                checklist.append(f"Verify documented risk note with clinician: {r['text']}")
+        chosen_spec = clinician_specialty.strip() if isinstance(clinician_specialty, str) and clinician_specialty.strip() else None
+        return {
+            "specialty": chosen_spec,
+            "advisory_status": "CLINICIAN_SPECIFIED" if chosen_spec else "AWAITING_CLINICIAN_SPECIFICATION",
+            "checklist": [{"item": c, "done": False} for c in checklist],
+            "advisory_source": "NON_CLINICAL_PREPARATION_GUARDRAIL",
+            "disclaimer": MANDATORY_DISCLAIMER,
+        }
 
     async def run(self, s: dict[str, Any], svc: Services) -> dict[str, Any]:
         t0 = time.perf_counter()
@@ -273,7 +279,11 @@ class DoctorAgent:
             if s.get("case_id")
             else {}
         )
-        rec = self.recommend(s.get("emergency_type", "other"), s.get("brief"))
+        rec = self.recommend(
+            s.get("emergency_type", "other"),
+            s.get("brief"),
+            clinician_specialty=s.get("clinician_specialty"),
+        )
         packet = {
             "advisory_specialty": rec["specialty"],
             "advisory_checklist": rec["checklist"],

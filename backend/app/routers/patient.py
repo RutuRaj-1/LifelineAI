@@ -20,6 +20,7 @@ from ..models import (
     MedicationReminderOccurrence,
     Patient,
     PatientClinicalFact,
+    PatientEncounter,
     PrescriptionRecord,
     User,
 )
@@ -409,6 +410,63 @@ def get_health_timeline(
             "metadata": {"category": "EMERGENCY", "case_id": ec.id, "emergency_type": ec.emergency_type, "status": ec.status},
         })
 
+    # 3b. Outcomes & Hospital Admissions/Discharges/Transfers (EMERGENCY_STATUS_READ or CARE_CONTINUITY_READ)
+    if scopes & {"EMERGENCY_STATUS_READ", "CARE_CONTINUITY_READ"}:
+        outcomes = (
+            db.query(EmergencyOutcome)
+            .filter(
+                EmergencyOutcome.patient_id == p.id,
+                EmergencyOutcome.verification_status != "SUPERSEDED",
+            )
+            .all()
+        )
+        for oc in outcomes:
+            events.append({
+                "id": f"outcome-{oc.id}",
+                "event_type": "EMERGENCY_OUTCOME",
+                "title": f"Episode #{oc.emergency_case_id} Outcome: {oc.disposition}",
+                "description": (oc.disposition_notes or f"Recorded at {oc.hospital.name if oc.hospital else 'Hospital'}"),
+                "event_date": oc.outcome_at.date().isoformat() if oc.outcome_at else None,
+                "recorded_at": oc.outcome_at.isoformat() if oc.outcome_at else "",
+                "source_reference": f"Emergency Outcome v{oc.version} (Case #{oc.emergency_case_id})",
+                "provenance_source": "DOCTOR_VERIFIED" if oc.verification_status in ("VERIFIED", "CLINICIAN_VERIFIED") else "HOSPITAL_IMPORTED",
+                "verification_status": oc.verification_status,
+                "has_supporting_document": False,
+                "report_id": None,
+                "metadata": {
+                    "category": "ADMISSIONS_DISCHARGES",
+                    "case_id": oc.emergency_case_id,
+                    "disposition": oc.disposition,
+                },
+            })
+
+        encounters = (
+            db.query(PatientEncounter)
+            .filter(PatientEncounter.patient_id == p.id, PatientEncounter.encounter_status != "CANCELLED")
+            .all()
+        )
+        for enc in encounters:
+            ev_dt = enc.discharge_at or enc.closed_at or enc.arrival_at or enc.registered_at or enc.created_at
+            events.append({
+                "id": f"encounter-{enc.id}",
+                "event_type": "HOSPITAL_ENCOUNTER",
+                "title": f"Hospital Encounter ({enc.encounter_type}): {enc.encounter_status}",
+                "description": f"Ref {enc.encounter_reference} at {enc.hospital.name if enc.hospital else 'Hospital'}.",
+                "event_date": ev_dt.date().isoformat() if ev_dt else None,
+                "recorded_at": enc.created_at.isoformat() if enc.created_at else "",
+                "source_reference": f"Encounter {enc.encounter_reference}",
+                "provenance_source": "HOSPITAL_IMPORTED",
+                "verification_status": "VERIFIED" if enc.encounter_status in ("DISCHARGED", "TRANSFERRED", "COMPLETED") else "REVIEWED",
+                "has_supporting_document": False,
+                "report_id": None,
+                "metadata": {
+                    "category": "ADMISSIONS_DISCHARGES",
+                    "encounter_id": enc.id,
+                    "encounter_status": enc.encounter_status,
+                    "case_id": enc.emergency_case_id,
+                },
+            })
+
     # 4. Approved Discharge Summaries (CARE_CONTINUITY_READ)
     summaries = (
         db.query(DischargeSummary)
@@ -479,20 +537,36 @@ def get_health_timeline(
         if "CARE_CONTINUITY_READ" in scopes
         else []
     )
+    linked_fu_appts: dict[int, Appointment] = {}
+    if "APPOINTMENT_READ" in scopes:
+        for ap in db.query(Appointment).filter(Appointment.patient_id == p.id, Appointment.source_follow_up_plan_id.isnot(None)).all():
+            if ap.status != "CANCELLED":
+                linked_fu_appts[ap.source_follow_up_plan_id] = ap
+
     for fu in follow_ups:
+        linked_ap = linked_fu_appts.get(fu.id)
         events.append({
             "id": f"followup-{fu.id}",
             "event_type": "FOLLOW_UP_PLAN",
             "title": f"Follow-Up: {fu.specialty} ({fu.status})",
-            "description": f"Instructions: {fu.instructions}. Scheduled: {fu.scheduled_date or 'To be scheduled'}.",
-            "event_date": fu.scheduled_date or (fu.created_at.date().isoformat() if fu.created_at else None),
+            "description": (
+                f"Instructions: {fu.instructions}. Scheduled: {fu.scheduled_date or (linked_ap.appointment_at.date().isoformat() if linked_ap and linked_ap.appointment_at else 'To be scheduled')}."
+            ),
+            "event_date": fu.scheduled_date or (linked_ap.appointment_at.date().isoformat() if linked_ap and linked_ap.appointment_at else (fu.created_at.date().isoformat() if fu.created_at else None)),
             "recorded_at": fu.created_at.isoformat() if fu.created_at else "",
             "source_reference": f"Follow-Up Plan #{fu.id} (Case #{fu.emergency_case_id})",
             "provenance_source": "HOSPITAL_IMPORTED",
             "verification_status": "REVIEWED" if fu.verified_by_user_id else "UNVERIFIED",
             "has_supporting_document": False,
             "report_id": None,
-            "metadata": {"category": "EMERGENCY", "specialty": fu.specialty, "status": fu.status, "scheduled_date": fu.scheduled_date},
+            "metadata": {
+                "category": "EMERGENCY",
+                "sub_category": "FOLLOW_UP",
+                "specialty": fu.specialty,
+                "status": fu.status,
+                "scheduled_date": fu.scheduled_date,
+                "linked_appointment_id": linked_ap.id if linked_ap else None,
+            },
         })
 
     # 7. Prompt 04: Prescription Records (PRESCRIPTION_READ)
@@ -559,7 +633,12 @@ def get_health_timeline(
                 "verification_status": "PROVIDER_CONFIRMED" if ap.source_type == "PROVIDER_CONFIRMED" else "HOUSEHOLD_ENTERED",
                 "has_supporting_document": ap.linked_report_id is not None,
                 "report_id": ap.linked_report_id,
-                "metadata": {"category": "PERSONAL_CARE", "status": ap.status},
+                "metadata": {
+                    "category": "PERSONAL_CARE",
+                    "sub_category": "FOLLOW_UP",
+                    "status": ap.status,
+                    "source_follow_up_plan_id": ap.source_follow_up_plan_id,
+                },
             })
 
     # 10. Prompt 04: Reminder Acknowledgements (MEDICATION_REMINDER_READ)
@@ -590,9 +669,21 @@ def get_health_timeline(
                 "metadata": {"category": "PERSONAL_CARE", "status": occ.status, "acknowledgement_type": occ.acknowledgement_type},
             })
 
-    if category:
+    if category and category.strip().upper() != "ALL":
         cat_upper = category.strip().upper()
-        events = [e for e in events if (e.get("metadata") or {}).get("category") == cat_upper]
+        alias_map = {
+            "REPORTS": {"DOCUMENTS"},
+            "EMERGENCIES": {"EMERGENCY", "ADMISSIONS_DISCHARGES"},
+            "MEDICATIONS": {"CLINICAL", "PRESCRIPTION"},
+            "FOLLOW_UPS": {"FOLLOW_UP"},
+        }
+        accepted = alias_map.get(cat_upper, {cat_upper})
+        events = [
+            e
+            for e in events
+            if (e.get("metadata") or {}).get("category") in accepted
+            or (e.get("metadata") or {}).get("sub_category") in accepted
+        ]
 
     # Sort newest date first safely
     def sort_key(ev):
@@ -718,6 +809,9 @@ def get_patient_discharge_summaries(
             "discharge_condition": s.discharge_condition,
             "precautions": s.precautions or [],
             "summary_data": s.summary_data,
+            "follow_up_instructions": (s.summary_data or {}).get("follow_up_instructions"),
+            "non_diagnostic_disclaimer": (s.summary_data or {}).get("disclaimer"),
+            "is_current_approved": s.is_current_approved,
             "approved_at": s.approved_at,
             "approval_notes": s.approval_notes,
         }
@@ -735,7 +829,10 @@ def get_patient_medications(
     p = _resolve_target_patient(db, user, patient_id, "CARE_CONTINUITY_READ")
     meds = (
         db.query(MedicationReconciliation)
-        .filter(MedicationReconciliation.patient_id == p.id, MedicationReconciliation.verification_status == "CLINICIAN_VERIFIED")
+        .filter(
+            MedicationReconciliation.patient_id == p.id,
+            MedicationReconciliation.verification_status.in_(["VERIFIED", "CLINICIAN_VERIFIED"]),
+        )
         .order_by(MedicationReconciliation.created_at.desc())
         .all()
     )
@@ -749,8 +846,15 @@ def get_patient_medications(
             "route": m.route,
             "frequency": m.frequency,
             "reconciliation_status": m.reconciliation_status,
+            "action": m.reconciliation_status,
             "clinical_reason": m.clinical_reason,
+            "clinical_indication": m.clinical_reason,
+            "effective_date": m.effective_date,
+            "promoted_prescription_id": m.promoted_prescription_id,
+            "ambiguous_match_flagged": bool(m.ambiguous_match_flagged),
             "verification_status": m.verification_status,
+            "status": "VERIFIED",
+            "verification_notes": m.verification_notes,
             "verified_at": m.verified_at,
         }
         for m in meds
@@ -778,8 +882,12 @@ def get_patient_follow_ups(
             "hospital_name": f.hospital.name if f.hospital else None,
             "department_name": f.department.department_name if f.department else None,
             "specialty": f.specialty,
+            "provider_name": f.provider_name,
+            "timeframe_text": f.timeframe_text,
+            "timeframe": f.timeframe_text or "As directed",
             "scheduled_date": f.scheduled_date,
             "instructions": f.instructions,
+            "coordinating_party": f.coordinating_party,
             "status": f.status,
             "completion_notes": f.completion_notes,
             "completed_at": f.completed_at,

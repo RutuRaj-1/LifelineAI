@@ -163,7 +163,7 @@ export default function DoctorDashboard() {
       setOutcome(o);
       if (o) {
         setOutcomeDisposition(o.disposition);
-        setOutcomeNotes(o.disposition_notes);
+        setOutcomeNotes(o.disposition_notes || "");
         setOutcomeDept(o.admitted_department || "");
         setOutcomeFacility(o.transferred_to_facility || "");
       }
@@ -326,6 +326,21 @@ export default function DoctorDashboard() {
       refreshCases();
     } catch (err: any) {
       setErrorMessage(err.message || "Failed to record emergency outcome");
+    } finally {
+      setRecordingOutcome(false);
+    }
+  }
+
+  async function handleVerifyOutcome() {
+    if (!selected || !outcome) return;
+    setRecordingOutcome(true);
+    setErrorMessage(null);
+    try {
+      const verified = await postEmergencyApi.verifyOutcome(selected.id, outcome.id);
+      setOutcome(verified);
+      refreshCases();
+    } catch (err: any) {
+      setErrorMessage(err.message || "Failed to verify emergency outcome");
     } finally {
       setRecordingOutcome(false);
     }
@@ -1242,7 +1257,23 @@ export default function DoctorDashboard() {
                       <div className="pt-2 border-t border-navy-900/5">
                         <span className="font-bold text-navy-900/60 uppercase text-[10px]">Clinical Disposition Notes</span>
                         <p className="text-navy-900 mt-0.5 whitespace-pre-wrap">{outcome.disposition_notes}</p>
+                        {outcome.disposition === "ADMITTED" && (
+                          <p className="mt-1 text-[11px] font-medium text-indigo-800">
+                            🏥 Inpatient encounter remains active and allocated bed occupancy is preserved.
+                          </p>
+                        )}
                       </div>
+                      {(outcome.verification_status === "REVIEWED" || outcome.verification_status === "UNVERIFIED") && (
+                        <div className="pt-2 flex justify-end">
+                          <button
+                            onClick={handleVerifyOutcome}
+                            disabled={recordingOutcome}
+                            className="btn-primary text-xs"
+                          >
+                            ✓ Verify Physician Sign-Off
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <p className="text-xs text-navy-900/50 italic">
@@ -1359,11 +1390,19 @@ export default function DoctorDashboard() {
 
                   {dischargeSummary ? (
                     <div className="space-y-4 text-xs">
-                      {/* Non-Diagnostic Disclaimer Alert */}
+                      {/* Non-Diagnostic Disclaimer & AI Draft Provenance */}
                       <div className="rounded-lg bg-teal-50 border border-teal-200 p-3 text-teal-900 space-y-1">
-                        <span className="font-bold uppercase text-[10px] tracking-wider text-teal-800">
-                          Evidence-Grounded Clinical Governance
-                        </span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold uppercase text-[10px] tracking-wider text-teal-800">
+                            Evidence-Grounded Clinical Governance
+                          </span>
+                          {dischargeSummary.generation_mode && (
+                            <span className="pill bg-white/80 text-teal-900 text-[10px] border border-teal-200">
+                              {dischargeSummary.generation_mode}
+                              {dischargeSummary.source_ai_draft_id ? ` · Draft #${dischargeSummary.source_ai_draft_id}` : ""}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] leading-relaxed">{dischargeSummary.non_diagnostic_disclaimer}</p>
                       </div>
 
@@ -1526,31 +1565,40 @@ export default function DoctorDashboard() {
                         <tbody className="divide-y divide-navy-900/5">
                           {medRecs.map((m) => (
                             <tr key={m.id} className="hover:bg-navy-900/[0.01]">
-                              <td className="py-2.5 font-semibold text-navy-900">{m.medication_name}</td>
+                              <td className="py-2.5 font-semibold text-navy-900">
+                                {m.medication_name}
+                                {m.ambiguous_match_flagged && (
+                                  <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                    ⚠ Ambiguous Match
+                                  </span>
+                                )}
+                              </td>
                               <td className="py-2.5 text-navy-900/70">{m.dosage} ({m.frequency})</td>
                               <td className="py-2.5">
                                 <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                  m.action === "START"
+                                  (m.action || m.reconciliation_status) === "START"
                                     ? "bg-teal-100 text-teal-800"
-                                    : m.action === "STOP"
+                                    : (m.action || m.reconciliation_status) === "STOP"
                                     ? "bg-rose-100 text-rose-800"
-                                    : m.action === "CHANGE"
+                                    : (m.action || m.reconciliation_status) === "CHANGE"
                                     ? "bg-purple-100 text-purple-800"
                                     : "bg-blue-100 text-blue-800"
                                 }`}>
-                                  {m.action}
+                                  {m.action || m.reconciliation_status}
                                 </span>
                               </td>
-                              <td className="py-2.5 text-navy-900/60">{m.clinical_indication || "—"}</td>
+                              <td className="py-2.5 text-navy-900/60">{m.clinical_indication || m.clinical_reason || "—"}</td>
                               <td className="py-2.5">
                                 <span className={`text-[10px] font-semibold ${
-                                  m.status === "VERIFIED" ? "text-teal-700" : "text-amber-700"
+                                  (m.status === "VERIFIED" || m.verification_status === "CLINICIAN_VERIFIED" || m.verification_status === "VERIFIED")
+                                    ? "text-teal-700"
+                                    : "text-amber-700"
                                 }`}>
-                                  {m.status}
+                                  {m.verification_status || m.status}
                                 </span>
                               </td>
                               <td className="py-2.5 text-right space-x-1">
-                                {m.status === "PROPOSED" ? (
+                                {(m.status === "PROPOSED" || m.verification_status === "UNVERIFIED") ? (
                                   <>
                                     <button
                                       onClick={() => handleVerifyMedRec(m.id, true)}
@@ -1567,7 +1615,7 @@ export default function DoctorDashboard() {
                                   </>
                                 ) : (
                                   <span className="text-[10px] text-teal-800 font-medium">
-                                    ✓ Promoted
+                                    ✓ {m.promoted_prescription_id ? `Synced Rx #${m.promoted_prescription_id}` : "Promoted"}
                                   </span>
                                 )}
                               </td>

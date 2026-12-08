@@ -336,7 +336,7 @@ class DbServices:
                     )
                     if ds:
                         ref_id = f"DS-{ds.id}"
-                        stmt = f"Previous emergency #{pc.id} ({pc.emergency_type}, {ds.discharge_date}): Diagnosis documented at discharge: {sanitize_untrusted_text(ds.primary_diagnosis)} ({ds.discharge_condition})."
+                        stmt = f"Previous emergency #{pc.id} ({pc.emergency_type}, {ds.discharge_date}): Diagnosis documented at discharge: {sanitize_untrusted_text(ds.primary_diagnosis or 'See clinician notes')} ({ds.discharge_condition})."
                         source_refs[ref_id] = EvidenceSourceRef(
                             source_ref_id=ref_id,
                             patient_id=patient_id,
@@ -357,8 +357,8 @@ class DbServices:
                     elif outc:
                         ref_id = f"CASE-{pc.id}"
                         dt = pc.created_at.date().isoformat() if pc.created_at else None
-                        stmt = f"Prior emergency Case #{pc.id} ({pc.emergency_type}, {dt or 'date unknown'}): {outc.disposition} — {sanitize_untrusted_text(outc.disposition_notes[:180])}."
-                        vcat = "CLINICIAN_VERIFIED" if outc.verification_status == "VERIFIED" else "DOCUMENTED_RECORD"
+                        stmt = f"Prior emergency Case #{pc.id} ({pc.emergency_type}, {dt or 'date unknown'}): {outc.disposition} — {sanitize_untrusted_text((outc.disposition_notes or '')[:180])}."
+                        vcat = "CLINICIAN_VERIFIED" if outc.verification_status in ("VERIFIED", "CLINICIAN_VERIFIED") else "DOCUMENTED_RECORD"
                         source_refs[ref_id] = EvidenceSourceRef(
                             source_ref_id=ref_id,
                             patient_id=patient_id,
@@ -398,13 +398,48 @@ class DbServices:
                             "source_date": dt,
                         })
 
+                    # Also include clinician-signed assessments from prior episode if not superseded
+                    signed_assess = (
+                        db.query(ClinicalAssessment)
+                        .join(PatientEncounter, ClinicalAssessment.patient_encounter_id == PatientEncounter.id)
+                        .filter(
+                            PatientEncounter.emergency_case_id == pc.id,
+                            ClinicalAssessment.assessment_status == "SIGNED",
+                        )
+                        .order_by(ClinicalAssessment.signed_at.desc())
+                        .limit(2)
+                        .all()
+                    )
+                    for sa_row in signed_assess:
+                        if sa_row.clinician_findings:
+                            aref_id = f"ASSESS-{sa_row.id}"
+                            adt = sa_row.signed_at.date().isoformat() if sa_row.signed_at else None
+                            astmt = f"Prior Case #{pc.id} Signed Assessment: {sanitize_untrusted_text(sa_row.clinician_findings[:180])}"
+                            source_refs[aref_id] = EvidenceSourceRef(
+                                source_ref_id=aref_id,
+                                patient_id=patient_id,
+                                source_type="CLINICAL_ASSESSMENT",
+                                source_id=sa_row.id,
+                                title=f"Signed Assessment (Case #{pc.id})",
+                                source_date=adt,
+                                source_version=1,
+                                verification_category="CLINICIAN_VERIFIED",
+                                excerpt=astmt,
+                            )
+                            previous_emergencies.append({
+                                "statement": astmt,
+                                "source_ref_id": aref_id,
+                                "verification_category": "CLINICIAN_VERIFIED",
+                                "source_date": adt,
+                            })
+
             # D. Medications & Verified Reconciliations (Note: CareNotes strictly excluded!)
             if _cat_permitted("MEDICATIONS"):
                 mrecs = (
                     db.query(MedicationReconciliation)
                     .filter(
                         MedicationReconciliation.patient_id == patient_id,
-                        MedicationReconciliation.verification_status == "CLINICIAN_VERIFIED",
+                        MedicationReconciliation.verification_status.in_(["VERIFIED", "CLINICIAN_VERIFIED"]),
                     )
                     .order_by(MedicationReconciliation.created_at.desc())
                     .limit(15)
@@ -413,7 +448,12 @@ class DbServices:
                 for mr in mrecs:
                     ref_id = f"MREC-{mr.id}"
                     dt = mr.verified_at.date().isoformat() if mr.verified_at else (mr.created_at.date().isoformat() if mr.created_at else None)
-                    stmt = f"Reconciled medication: {sanitize_untrusted_text(mr.medication_name)} {mr.dosage or ''} ({mr.reconciliation_status})".strip()
+                    is_disc = mr.reconciliation_status == "STOP"
+                    stmt = (
+                        f"DISCONTINUED at Case #{mr.emergency_case_id} ({dt or 'date unknown'}): {sanitize_untrusted_text(mr.medication_name)} {mr.dosage or ''} (STOP — not an active medication)".strip()
+                        if is_disc
+                        else f"Reconciled medication: {sanitize_untrusted_text(mr.medication_name)} {mr.dosage or ''} ({mr.reconciliation_status})".strip()
+                    )
                     source_refs[ref_id] = EvidenceSourceRef(
                         source_ref_id=ref_id,
                         patient_id=patient_id,
@@ -431,6 +471,8 @@ class DbServices:
                         "verification_category": "CLINICIAN_VERIFIED",
                         "source_date": dt,
                         "is_reconciled": True,
+                        "is_discontinued": is_disc,
+                        "reconciliation_status": mr.reconciliation_status,
                     })
 
                 rxs = (

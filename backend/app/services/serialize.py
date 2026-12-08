@@ -377,7 +377,11 @@ def case_dict(c: EmergencyCase, role: str, detail: bool = False) -> dict:
                 )
                 out["encounter"] = encounter_dict(enc, detail=False) if enc else None
         if detail:
-            out["ai_summary"] = c.ai_summary
+            consent_ok = p is None or bool(getattr(p, "consent_ai_summary", True))
+            if role not in ("family", "admin") and consent_ok:
+                out["ai_summary"] = c.ai_summary
+            else:
+                out["ai_summary"] = None
     return out
 
 

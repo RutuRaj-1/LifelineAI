@@ -130,7 +130,7 @@ Family members and bystanders receive live transit updates, hospital destination
 | **Frontend** | React 18, TypeScript, Tailwind CSS, Vite | Responsive, accessible SPA with Lucide icons and role-based routing |
 | **Backend API** | FastAPI (Python 3.14 / 3.11+), Starlette | High-performance asynchronous REST endpoints with OpenAPI documentation |
 | **Database** | SQLite (Dev) / PostgreSQL (Prod), SQLAlchemy 2.0 | Fully relational schema with declarative mappings, check constraints, and CASCADE rules |
-| **Schema Migrations** | Alembic | Complete, reversible migration chain (`001 -> 012 -> head`) |
+| **Schema Migrations** | Alembic | Complete, reversible migration chain (`001 -> 014 -> head`) |
 | **Authentication** | JWT (HS256 256-bit), Passlib (Bcrypt) | Role-Based Access Control (`patient`, `doctor`, `hospital`, `family`, `admin`) |
 | **Realtime & Cloud** | Native WebSockets & **Firebase / Cloud Firestore** | Dual-channel real-time sync for edge telemetry, hospital availability, and live status streaming |
 | **Cloud Storage** | **Firebase Storage** (`lifeline-ai-cdabc.firebasestorage.app`) | Document storage with file-type whitelisting and size boundaries for medical records and discharge cards |
@@ -221,11 +221,11 @@ pytest backend/tests -v
 ```
 
 ```
-117 passed across 25 isolated test modules (backend/test.db & backend/.test_uploads/)
+122 passed across 28 isolated test modules (backend/test.db & backend/.test_uploads/)
 ```
 
 - **Frontend Compilation:** `npm run build` runs with strict TypeScript checking (`tsc -b && vite build`) with **0 errors** (69 modules).
-- **Migration Reversibility:** Verified reversible upgrade and downgrade across full Alembic chain (`001 -> 013 -> ... -> base -> head`).
+- **Migration Reversibility:** Verified reversible upgrade and downgrade across full Alembic chain (`001 -> 014 -> ... -> base -> head`).
 
 ---
 
@@ -247,7 +247,7 @@ LifeLineAI/
 ├── PROJECT.md                       # Comprehensive platform architecture & phase documentation
 ├── README.md                        # Master project documentation & event submission
 ├── alembic.ini                      # Database migration configuration
-├── alembic/                         # Reversible schema revisions (001 through 013)
+├── alembic/                         # Reversible schema revisions (001 through 014)
 │   └── versions/
 ├── backend/
 │   ├── app/
@@ -258,7 +258,7 @@ LifeLineAI/
 │   │   ├── security.py              # JWT authentication, sub-role RBAC & clinical credential dependencies
 │   │   ├── routers/                 # Modular API controllers (Patient, Onboarding, Staff, Admin, Doctor, Hospital, Inventory, Encounters, Clinical Coordination)
 │   │   └── services/                # Business logic, institutional access, inventory/bed allocation, encounters, movement, roster, availability, assignments & consultations
-│   ├── tests/                       # 25 test suites covering 117 unit, integration & security tests
+│   ├── tests/                       # 28 test suites covering 122 unit, integration & security tests
 │   └── requirements.txt             # Python dependencies
 ├── frontend/
 │   ├── src/

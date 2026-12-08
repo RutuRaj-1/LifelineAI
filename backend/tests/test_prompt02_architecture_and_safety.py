@@ -259,10 +259,10 @@ def test_legacy_agent_operational_methods_blocked():
     with pytest.raises(RuntimeError):
         asyncio.run(hosp_agent.reserve({"case_id": 1, "emergency_type": "cardiac"}, svc))
 
-    # DoctorAgent.run returns advisory dict only; never calls svc.assign_doctor
+    # DoctorAgent.run returns advisory packet only; never infers clinical specialty or assigns a doctor
     doc_out = asyncio.run(doc_agent.run({"emergency_type": "stroke", "brief": None}, svc))
     assert doc_out["doctor"] is None
-    assert doc_out["advisory_specialty"] == "Neurology"
+    assert doc_out["advisory_specialty"] is None
 
 
 def test_ai_recommend_is_read_only_and_hospital_reserve_blocks_unaccepted_case(client, p2_env):
@@ -280,7 +280,8 @@ def test_ai_recommend_is_read_only_and_hospital_reserve_blocks_unaccepted_case(c
 
     r_rec = client.post("/api/ai/recommend", json={"case_id": case_id}, headers=_auth(p2_env["t_doc_a"]))
     assert r_rec.status_code == 200
-    assert r_rec.json()["specialty"] == "Neurology"
+    assert r_rec.json()["specialty"] is None
+    assert r_rec.json()["advisory_status"] == "AWAITING_CLINICIAN_SPECIFICATION"
 
     # Recommend MUST NOT mutate case, hospital, doctor, or resource
     case_check = client.get(f"/api/emergency/{case_id}", headers=_auth(p2_env["t_pat1"])).json()

@@ -594,3 +594,37 @@ Verified directly on `main` prior to finalizing this specification:
   - Integrated four-dashboard UI: Family/Patient Health Vault OCR status + retry (`MemberHealthWorkspace.tsx`, `PatientHome.tsx`), Patient Emergency AI Context Readiness (`PatientHome.tsx`), Hospital Read-Only Readiness + Grant-Scoped AI Pre-Arrival Packet (`HospitalDashboard.tsx`), and Doctor AI Medical Intelligence Workspace with clickable evidence source inspector (`AiMedicalIntelligencePanel.tsx`, `DoctorDashboard.tsx`, `DoctorClinicalWorkspacePanel.tsx`).
 - **Verification Status:** Verified **117/117 backend tests passing** (including 12 new suites in `test_prompt09_ai_intelligence.py`, `test_prompt09_evidence_retrieval.py`, and `test_prompt09_ai_security.py` + `001..013` Alembic chain), **Playwright Chromium four-dashboard E2E verification passing** (`0` server 5xx, `0` page errors), `python -m compileall -q backend/app ai`, `tsc -b && vite build` (**69 modules**, **0 errors**), and clean `backend/lifeline.db` (**64 tables**, **0 business rows**).
 
+## 18. Development Series 2.0 — Prompt 10/11: Post-Emergency Care Continuity, Verified Clinical Outcomes, Medication Reconciliation, Follow-Up Care & Longitudinal Intelligence
+
+```mermaid
+flowchart LR
+    FAM["Family Dashboard<br/>Vault & Reminders"] -->|"SOS Trigger"| PAT["Patient Emergency<br/>Workspace"]
+    PAT -->|"Pre-Arrival Referral"| HOSP["Hospital Command<br/>Center"]
+    HOSP -->|"Encounter & Bed"| DOC["Doctor Clinical<br/>Workspace"]
+    DOC -->|"Outcome Verified:<br/>ADMITTED vs DISCHARGED"| SPLIT{"Disposition<br/>Separation"}
+    SPLIT -->|"ADMITTED"| BED["Inpatient Encounter ADMITTED<br/>Occupied Bed Preserved"]
+    SPLIT -->|"DISCHARGED / TRANSFERRED"| TURN["Bed Released -> CLEANING<br/>Turnaround Logged"]
+    TURN --> OCR["Prompt 09 OCR + Chunks<br/>12-Section AI Draft"]
+    BED --> OCR
+    OCR -->|"Physician Approval Gate"| APPR["Approved Discharge Summary<br/>Single Current + Fact Sync"]
+    APPR --> MED["Medication Reconciliation<br/>CONTINUE | START | STOP | CHANGE"]
+    MED -->|"STOP/CHANGE Pauses Obsolete<br/>Cancels Future Occurrences"| REM["Medication Reminder Sync<br/>Notifications w/o Auto-Timing"]
+    APPR --> FU["Follow-Up Plans -> Family<br/>Personal Appointments"]
+    REM --> TL["Longitudinal Timeline<br/>& Vault Update"]
+    FU --> TL
+    TL -->|"Episode 2 Evidence Retrieval<br/>Active vs Discontinued"| PAT
+```
+
+- **Database Extensions & Migration `014` (`models.py`, `alembic/versions/014_post_emergency_continuity_and_longitudinal_integration.py`):**
+  - Extended `medical_reports` (`emergency_case_id`, `patient_encounter_id`), `emergency_outcomes` (`encounter_id`, `admitted_department`, `transferred_to_facility`, `source_references`, `idempotency_key`), `discharge_summaries` (`encounter_id`, `source_ai_draft_id`, `generation_mode`, `source_version_snapshot`, `uq_case_current_approved_discharge`), `medication_reconciliations` (`encounter_id`, `previous_prescription_id`, `previous_fact_id`, `promoted_prescription_id`, `supersedes_reconciliation_id`, `effective_date`, `ambiguous_match_flagged`, `verification_notes`, `idempotency_key`), `follow_up_plans` (`encounter_id`, `provider_name`, `timeframe_text`, `coordinating_party`, `source_references`), and `medication_reminder_schedules` (`effective_date`, `sync_notice`, `source_reconciliation_id`).
+- **Outcome Separation, Clinical RBAC & Prompt 09 Guardrail Fixes (`post_emergency_service.py`, `post_emergency.py`, `ai/agents.py`, `serialize.py`):**
+  - Enforced strict physician-only sign-off (`require_doctor_clinical_authority` + `can_access_case`) blocking administrators, unassigned doctors, and cross-hospital staff; added explicit `POST /api/emergency/{case_id}/outcome/{outcome_id}/verify`.
+  - Separated emergency dispatch closure from inpatient encounter and bed occupancy (`ADMITTED` keeps `PatientEncounter.encounter_status = "ADMITTED"` and `ResourceAllocation.allocation_status = "OCCUPIED"` untouched; `DISCHARGED` / `TRANSFERRED` transitions encounter and releases occupied beds into `CLEANING` turnaround).
+  - Integrated Prompt 09 OCR + chunking ingestion into `POST /api/emergency/{case_id}/discharge-documents`, synthesized a structured **12-section evidence-grounded non-diagnostic** discharge summary draft, enforced a partial unique current approved summary invariant (`uq_case_current_approved_discharge`), and automatically invalidated dependent active `AiContextDraft` rows upon approval/verification.
+  - Resolved Prompt 09 follow-up audit findings: `DoctorAgent.recommend()` no longer autonomously infers clinical specialties from `emergency_type`, and `serialize.case_dict()` strips `ai_summary` for `admin` roles and revoked `consent_ai_summary` profiles.
+- **Medication Reconciliation -> Health Vault -> Reminder Sync & Longitudinal Timeline (`post_emergency_service.py`, `reminder_service.py`, `patient.py`, `pipeline_services.py`):**
+  - Promoted verified `CONTINUE` / `START` / `STOP` / `CHANGE` reconciliations atomically to `PatientClinicalFact`, `ClinicalProvenance`, and `PrescriptionRecord` (`ACTIVE` vs `STOPPED` / `REPLACED`), flagging ambiguous multi-drug matches instead of fuzzy auto-discontinuation.
+  - Synchronized `MedicationReminderSchedule`s (`PAUSED` + `review_flagged=True` on `STOP`/`CHANGE`), cancelled future `SCHEDULED`/`DUE` occurrences while keeping historical intake logs, revalidated active prescription/clinical-fact status & future `effective_date` in `process_due_reminders()`, and emitted deduplicated scoped notifications without inventing AI reminder hours.
+  - Unified verified Episode 1 outcomes, signed clinical assessments, approved discharge summaries, and active vs discontinued medication history into `/patient/health-timeline` and Episode 2 `DbServices.load_authorized_evidence()` while excluding private `CareNote`s and superseded/rejected drafts, integrated across all four dashboards.
+
+

@@ -131,6 +131,7 @@ export default function PatientHome() {
 }
 
 function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole: string }) {
+  const navigate = useNavigate();
   const [workspace, setWorkspace] = useState<EmergencyWorkspaceResponse | null>(null);
   const [aiCtx, setAiCtx] = useState<CaseAiContextResponse | null>(null);
   const [refreshingAi, setRefreshingAi] = useState(false);
@@ -185,9 +186,28 @@ function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole
   }
   if (!workspace) return null;
 
+  const isCompleted = workspace.emergency_case?.status === "COMPLETED";
+
   return (
     <div className="space-y-6">
       {error && <Banner>{error}</Banner>}
+      {isCompleted && (
+        <div className="rounded-xl border border-teal-300 bg-teal-50/90 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-bold text-teal-950">✓ Emergency Episode Concluded — Post-Emergency Continuity Active</p>
+            <p className="text-xs text-teal-900/80">
+              Active emergency dispatch has ended. Review verified hospital disposition, approved discharge summary, reconciled medications, and follow-up plans.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate("/family")}
+            className="btn-primary text-xs"
+          >
+            Open Family Continuity Dashboard →
+          </button>
+        </div>
+      )}
       <EmergencyWorkspaceHeader workspace={workspace} userRole={userRole} onRefresh={loadWorkspace} />
       <ReceivingTravelTimelinePanel workspace={workspace} />
       <div className="grid gap-6 lg:grid-cols-12">
@@ -1497,21 +1517,21 @@ function CareContinuityPanel() {
                     <td className="py-2.5 text-navy-900/70">{m.frequency}</td>
                     <td className="py-2.5">
                       <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                        m.action === "START"
+                        (m.action || m.reconciliation_status) === "START"
                           ? "bg-teal-100 text-teal-800"
-                          : m.action === "STOP"
+                          : (m.action || m.reconciliation_status) === "STOP"
                           ? "bg-rose-100 text-rose-800"
-                          : m.action === "CHANGE"
+                          : (m.action || m.reconciliation_status) === "CHANGE"
                           ? "bg-purple-100 text-purple-800"
                           : "bg-blue-100 text-blue-800"
                       }`}>
-                        {m.action}
+                        {m.action || m.reconciliation_status}
                       </span>
                     </td>
-                    <td className="py-2.5 text-navy-900/60">{m.clinical_indication || "—"}</td>
+                    <td className="py-2.5 text-navy-900/60">{m.clinical_indication || m.clinical_reason || "—"}</td>
                     <td className="py-2.5">
                       <span className="text-[10px] font-semibold text-teal-800">
-                        ✓ {m.status}
+                        ✓ {m.verification_status || m.status}
                       </span>
                     </td>
                   </tr>

@@ -525,4 +525,7 @@ def test_six_agent_safety_contracts_and_read_only_guards():
     assert callable(NotificationAgent.run)
     assert callable(EmergencyAgent.run)
     assert callable(SummaryAgent.run)
-    assert DoctorAgent.recommend("stroke", None)["specialty"] == "Neurology"
+    rec = DoctorAgent.recommend("stroke", None)
+    assert rec["specialty"] is None
+    assert rec["advisory_status"] == "AWAITING_CLINICIAN_SPECIFICATION"
+    assert DoctorAgent.recommend("stroke", None, clinician_specialty="Neurology")["specialty"] == "Neurology"

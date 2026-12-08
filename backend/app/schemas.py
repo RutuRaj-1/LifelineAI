@@ -862,29 +862,53 @@ DischargeCondition = Literal["STABLE", "AMBULATORY", "CRITICAL", "TRANSFERRED", 
 
 MedReconciliationStatus = Literal["CONTINUE", "START", "STOP", "CHANGE", "NOT_RECONCILED"]
 
-FollowUpStatus = Literal["PLANNED", "SCHEDULED", "COMPLETED", "CANCELLED", "MISSED", "RESCHEDULED"]
+FollowUpStatus = Literal[
+    "PLANNED",
+    "APPOINTMENT_REQUESTED",
+    "SCHEDULED",
+    "COMPLETED",
+    "CANCELLED",
+    "MISSED",
+    "RESCHEDULED",
+]
 
 
 class EmergencyOutcomeCreate(BaseModel):
     disposition: OutcomeDisposition
     disposition_notes: str | None = None
+    admitted_department: str | None = None
+    transferred_to_facility: str | None = None
+    encounter_id: int | None = None
     outcome_at: datetime | None = None
+    idempotency_key: str | None = None
+
+
+class EmergencyOutcomeVerifyIn(BaseModel):
+    approved: bool = True
+    verification_notes: str | None = None
 
 
 class EmergencyOutcomeAmend(BaseModel):
     disposition: OutcomeDisposition
     disposition_notes: str | None = None
+    admitted_department: str | None = None
+    transferred_to_facility: str | None = None
+    encounter_id: int | None = None
     amendment_reason: str = Field(..., min_length=3)
+    idempotency_key: str | None = None
 
 
 class EmergencyOutcomeOut(BaseModel):
     id: int
     emergency_case_id: int
+    encounter_id: int | None = None
     patient_id: int
     hospital_id: int
     hospital_name: str | None = None
     disposition: str
     disposition_notes: str | None = None
+    admitted_department: str | None = None
+    transferred_to_facility: str | None = None
     outcome_at: datetime
     verification_status: str
     recorded_by_user_id: int | None = None
@@ -895,6 +919,7 @@ class EmergencyOutcomeOut(BaseModel):
     version: int
     parent_outcome_id: int | None = None
     amendment_reason: str | None = None
+    source_references: list | None = None
     created_at: datetime
     updated_at: datetime
     model_config = ConfigDict(from_attributes=True)
@@ -902,11 +927,16 @@ class EmergencyOutcomeOut(BaseModel):
 
 class DischargeSummaryGenerateIn(BaseModel):
     primary_diagnosis: str | None = None
+    treatment_summary: str | None = None
     clinical_course: str | None = None
     discharge_condition: str = "STABLE"
+    follow_up_instructions: str | None = None
     precautions: list[str] = Field(default_factory=list)
+    dietary_restrictions: list[str] = Field(default_factory=list)
     secondary_diagnoses: list[str] = Field(default_factory=list)
     procedures_performed: list[str] = Field(default_factory=list)
+    source_report_id: int | None = None
+    encounter_id: int | None = None
     notes: str | None = None
 
 
@@ -921,10 +951,14 @@ class DischargeSummaryRejectIn(BaseModel):
 class DischargeSummaryOut(BaseModel):
     id: int
     emergency_case_id: int
+    encounter_id: int | None = None
     patient_id: int
     hospital_id: int
     hospital_name: str | None = None
     source_report_id: int | None = None
+    source_ai_draft_id: int | None = None
+    generation_mode: str | None = None
+    source_version_snapshot: dict | None = None
     version: int
     status: str
     admission_date: str | None = None
@@ -936,6 +970,12 @@ class DischargeSummaryOut(BaseModel):
     discharge_condition: str | None = None
     precautions: list[str] | None = None
     summary_data: dict
+    treatment_summary: str | None = None
+    follow_up_instructions: str | None = None
+    dietary_restrictions: list[str] | None = None
+    evidence_citations: list[dict] | None = None
+    missing_data_warnings: list[str] | None = None
+    non_diagnostic_disclaimer: str | None = None
     author_user_id: int | None = None
     author_name: str | None = None
     approved_by_user_id: int | None = None
@@ -955,31 +995,56 @@ class MedicationReconciliationCreate(BaseModel):
     dosage: str | None = None
     route: str | None = "ORAL"
     frequency: str | None = "ONCE_DAILY"
-    reconciliation_status: MedReconciliationStatus
-    source_type: str = "DISCHARGE_ORDER"
+    reconciliation_status: MedReconciliationStatus | None = None
+    action: MedReconciliationStatus | None = None
+    source_type: str | None = None
+    source: str | None = None
     clinical_reason: str | None = None
+    clinical_indication: str | None = None
+    discharge_summary_id: int | None = None
+    encounter_id: int | None = None
+    previous_prescription_id: int | None = None
+    previous_fact_id: int | None = None
+    effective_date: str | None = None
+    idempotency_key: str | None = None
 
 
 class MedicationReconciliationVerifyIn(BaseModel):
-    verification_status: Literal["VERIFIED", "REJECTED"] = "VERIFIED"
+    verification_status: Literal["VERIFIED", "CLINICIAN_VERIFIED", "REJECTED"] | None = None
+    approved: bool | None = None
     clinical_reason: str | None = None
+    verification_notes: str | None = None
+    previous_prescription_id: int | None = None
+    previous_fact_id: int | None = None
 
 
 class MedicationReconciliationOut(BaseModel):
     id: int
     emergency_case_id: int
+    encounter_id: int | None = None
     patient_id: int
     hospital_id: int
     hospital_name: str | None = None
     discharge_summary_id: int | None = None
+    previous_prescription_id: int | None = None
+    previous_fact_id: int | None = None
+    promoted_prescription_id: int | None = None
+    supersedes_reconciliation_id: int | None = None
     medication_name: str
     dosage: str | None = None
     route: str | None = None
     frequency: str | None = None
     reconciliation_status: str
+    action: str | None = None
     source_type: str
+    source: str | None = None
     clinical_reason: str | None = None
+    clinical_indication: str | None = None
+    effective_date: str | None = None
+    ambiguous_match_flagged: bool = False
     verification_status: str
+    status: str | None = None
+    verification_notes: str | None = None
     verified_by_user_id: int | None = None
     verified_by_name: str | None = None
     verified_at: datetime | None = None
@@ -992,8 +1057,13 @@ class MedicationReconciliationOut(BaseModel):
 class FollowUpPlanCreate(BaseModel):
     specialty: str = Field(..., min_length=2, max_length=80)
     department_id: int | None = None
+    encounter_id: int | None = None
+    provider_name: str | None = None
+    timeframe: str | None = None
     scheduled_date: str | None = None
     instructions: str = Field(..., min_length=2)
+    coordinating_party: Literal["HOSPITAL", "FAMILY", "SHARED"] = "SHARED"
+    discharge_summary_id: int | None = None
 
 
 class FollowUpPlanUpdateIn(BaseModel):
@@ -1005,14 +1075,21 @@ class FollowUpPlanUpdateIn(BaseModel):
 class FollowUpPlanOut(BaseModel):
     id: int
     emergency_case_id: int
+    encounter_id: int | None = None
     patient_id: int
     hospital_id: int
     hospital_name: str | None = None
     department_id: int | None = None
     department_name: str | None = None
+    discharge_summary_id: int | None = None
     specialty: str
+    provider_name: str | None = None
+    timeframe_text: str | None = None
+    timeframe: str | None = None
     scheduled_date: str | None = None
     instructions: str
+    coordinating_party: str = "SHARED"
+    source_references: list | None = None
     status: str
     created_by_user_id: int | None = None
     created_by_name: str | None = None

@@ -275,6 +275,8 @@ class MedicalReport(Base):
     __tablename__ = "medical_reports"
     id: Mapped[int] = mapped_column(primary_key=True)
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id"), index=True)
+    emergency_case_id: Mapped[int | None] = mapped_column(ForeignKey("emergency_cases.id", ondelete="SET NULL"), index=True)
+    patient_encounter_id: Mapped[int | None] = mapped_column(ForeignKey("patient_encounters.id", ondelete="SET NULL"), index=True)
     title: Mapped[str] = mapped_column(String(200))
     report_type: Mapped[str] = mapped_column(String(40))
     original_filename: Mapped[str | None] = mapped_column(String(255))
@@ -645,10 +647,13 @@ class EmergencyOutcome(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     emergency_case_id: Mapped[int] = mapped_column(ForeignKey("emergency_cases.id", ondelete="CASCADE"), index=True)
+    encounter_id: Mapped[int | None] = mapped_column(ForeignKey("patient_encounters.id", ondelete="SET NULL"), index=True)
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
     hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
     disposition: Mapped[str] = mapped_column(String(40), index=True)  # DISCHARGED | ADMITTED | TRANSFERRED | OBSERVATION | DECEASED | LEFT_AGAINST_ADVICE | OTHER
     disposition_notes: Mapped[str | None] = mapped_column(Text)
+    admitted_department: Mapped[str | None] = mapped_column(String(120))
+    transferred_to_facility: Mapped[str | None] = mapped_column(String(160))
     outcome_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     verification_status: Mapped[str] = mapped_column(String(30), default="UNVERIFIED", index=True)  # UNVERIFIED | REVIEWED | CLINICIAN_VERIFIED | AMENDED | SUPERSEDED
     recorded_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
@@ -657,10 +662,13 @@ class EmergencyOutcome(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     parent_outcome_id: Mapped[int | None] = mapped_column(ForeignKey("emergency_outcomes.id", ondelete="SET NULL"), index=True)
     amendment_reason: Mapped[str | None] = mapped_column(Text)
+    source_references: Mapped[list | None] = mapped_column(JSON, default=list)
+    idempotency_key: Mapped[str | None] = mapped_column(String(80), unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
     emergency_case: Mapped["EmergencyCase"] = relationship(back_populates="outcomes")
+    encounter: Mapped["PatientEncounter | None"] = relationship()
     patient: Mapped["Patient"] = relationship()
     hospital: Mapped["Hospital"] = relationship()
     recorded_by: Mapped["User | None"] = relationship(foreign_keys=[recorded_by_user_id])
@@ -672,13 +680,24 @@ class DischargeSummary(Base):
     __tablename__ = "discharge_summaries"
     __table_args__ = (
         UniqueConstraint("emergency_case_id", "version", name="uq_case_discharge_version"),
+        Index(
+            "uq_case_current_approved_discharge",
+            "emergency_case_id",
+            unique=True,
+            sqlite_where=text("is_current_approved = 1"),
+            postgresql_where=text("is_current_approved = true"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     emergency_case_id: Mapped[int] = mapped_column(ForeignKey("emergency_cases.id", ondelete="CASCADE"), index=True)
+    encounter_id: Mapped[int | None] = mapped_column(ForeignKey("patient_encounters.id", ondelete="SET NULL"), index=True)
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
     hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
     source_report_id: Mapped[int | None] = mapped_column(ForeignKey("medical_reports.id", ondelete="SET NULL"), index=True)
+    source_ai_draft_id: Mapped[int | None] = mapped_column(ForeignKey("ai_context_drafts.id", ondelete="SET NULL"), index=True)
+    generation_mode: Mapped[str | None] = mapped_column(String(32))
+    source_version_snapshot: Mapped[dict | None] = mapped_column(JSON)
     version: Mapped[int] = mapped_column(Integer, default=1)
     status: Mapped[str] = mapped_column(String(30), default="DRAFT", index=True)  # DRAFT | PENDING_REVIEW | APPROVED | REJECTED | SUPERSEDED | AMENDED
     admission_date: Mapped[str | None] = mapped_column(String(30))
@@ -702,11 +721,12 @@ class DischargeSummary(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
     emergency_case: Mapped["EmergencyCase"] = relationship(back_populates="discharge_summaries")
+    encounter: Mapped["PatientEncounter | None"] = relationship()
     patient: Mapped["Patient"] = relationship()
     hospital: Mapped["Hospital"] = relationship()
     source_report: Mapped["MedicalReport | None"] = relationship()
     author_user: Mapped["User | None"] = relationship(foreign_keys=[author_user_id])
-    approved_by: Mapped["User | None"] = relationship(foreign_keys=[approved_by_user_id])
+    approved_by: Mapped[User | None] = relationship(foreign_keys=[approved_by_user_id])
     parent_summary: Mapped["DischargeSummary | None"] = relationship(remote_side=[id])
 
 
@@ -715,9 +735,14 @@ class MedicationReconciliation(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     emergency_case_id: Mapped[int] = mapped_column(ForeignKey("emergency_cases.id", ondelete="CASCADE"), index=True)
+    encounter_id: Mapped[int | None] = mapped_column(ForeignKey("patient_encounters.id", ondelete="SET NULL"), index=True)
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
     hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
     discharge_summary_id: Mapped[int | None] = mapped_column(ForeignKey("discharge_summaries.id", ondelete="SET NULL"), index=True)
+    previous_prescription_id: Mapped[int | None] = mapped_column(ForeignKey("prescription_records.id", ondelete="SET NULL"), index=True)
+    previous_fact_id: Mapped[int | None] = mapped_column(ForeignKey("patient_clinical_facts.id", ondelete="SET NULL"), index=True)
+    promoted_prescription_id: Mapped[int | None] = mapped_column(ForeignKey("prescription_records.id", ondelete="SET NULL"), index=True)
+    supersedes_reconciliation_id: Mapped[int | None] = mapped_column(ForeignKey("medication_reconciliations.id", ondelete="SET NULL"), index=True)
     medication_name: Mapped[str] = mapped_column(String(160))
     dosage: Mapped[str | None] = mapped_column(String(80))
     route: Mapped[str | None] = mapped_column(String(40))  # ORAL | IV | IM | SUBCUTANEOUS | INHALATION | TOPICAL | OTHER
@@ -725,19 +750,28 @@ class MedicationReconciliation(Base):
     reconciliation_status: Mapped[str] = mapped_column(String(30))  # CONTINUE | START | STOP | CHANGE | NOT_RECONCILED
     source_type: Mapped[str] = mapped_column(String(40))  # PATIENT_REPORTED | HISTORICAL_RECORD | DISCHARGE_ORDER | CLINICIAN_ENTERED | OCR_EXTRACTED
     clinical_reason: Mapped[str | None] = mapped_column(Text)
+    effective_date: Mapped[str | None] = mapped_column(String(30))
+    ambiguous_match_flagged: Mapped[bool] = mapped_column(Boolean, default=False)
     verification_status: Mapped[str] = mapped_column(String(30), default="UNVERIFIED")  # UNVERIFIED | REVIEWED | CLINICIAN_VERIFIED | REJECTED
+    verification_notes: Mapped[str | None] = mapped_column(Text)
     verified_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     promoted_fact_id: Mapped[int | None] = mapped_column(ForeignKey("patient_clinical_facts.id", ondelete="SET NULL"), index=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(80), unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
     emergency_case: Mapped["EmergencyCase"] = relationship(back_populates="medication_reconciliations")
+    encounter: Mapped["PatientEncounter | None"] = relationship()
     patient: Mapped["Patient"] = relationship()
     hospital: Mapped["Hospital"] = relationship()
     discharge_summary: Mapped["DischargeSummary | None"] = relationship()
     verified_by: Mapped["User | None"] = relationship(foreign_keys=[verified_by_user_id])
-    promoted_fact: Mapped["PatientClinicalFact | None"] = relationship()
+    promoted_fact: Mapped["PatientClinicalFact | None"] = relationship(foreign_keys=[promoted_fact_id])
+    previous_fact: Mapped["PatientClinicalFact | None"] = relationship(foreign_keys=[previous_fact_id])
+    previous_prescription: Mapped["PrescriptionRecord | None"] = relationship(foreign_keys=[previous_prescription_id])
+    promoted_prescription: Mapped["PrescriptionRecord | None"] = relationship(foreign_keys=[promoted_prescription_id])
+    supersedes_reconciliation: Mapped["MedicationReconciliation | None"] = relationship(remote_side=[id])
 
 
 class FollowUpPlan(Base):
@@ -745,14 +779,19 @@ class FollowUpPlan(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     emergency_case_id: Mapped[int] = mapped_column(ForeignKey("emergency_cases.id", ondelete="CASCADE"), index=True)
+    encounter_id: Mapped[int | None] = mapped_column(ForeignKey("patient_encounters.id", ondelete="SET NULL"), index=True)
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
     hospital_id: Mapped[int] = mapped_column(ForeignKey("hospitals.id", ondelete="CASCADE"), index=True)
     discharge_summary_id: Mapped[int | None] = mapped_column(ForeignKey("discharge_summaries.id", ondelete="SET NULL"), index=True)
     department_id: Mapped[int | None] = mapped_column(ForeignKey("hospital_departments.id", ondelete="SET NULL"), index=True)
     specialty: Mapped[str] = mapped_column(String(80))
+    provider_name: Mapped[str | None] = mapped_column(String(160))
+    timeframe_text: Mapped[str | None] = mapped_column(String(120))
     scheduled_date: Mapped[str | None] = mapped_column(String(40))
     instructions: Mapped[str] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(String(30), default="PLANNED", index=True)  # PLANNED | SCHEDULED | COMPLETED | CANCELLED | MISSED | RESCHEDULED
+    coordinating_party: Mapped[str] = mapped_column(String(30), default="SHARED")  # HOSPITAL | FAMILY | SHARED
+    source_references: Mapped[list | None] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(30), default="PLANNED", index=True)  # PLANNED | APPOINTMENT_REQUESTED | SCHEDULED | COMPLETED | CANCELLED | MISSED | RESCHEDULED
     created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     verified_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -762,6 +801,7 @@ class FollowUpPlan(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
     emergency_case: Mapped["EmergencyCase"] = relationship(back_populates="follow_up_plans")
+    encounter: Mapped["PatientEncounter | None"] = relationship()
     patient: Mapped["Patient"] = relationship()
     hospital: Mapped["Hospital"] = relationship()
     department: Mapped["HospitalDepartment | None"] = relationship()
@@ -1058,7 +1098,9 @@ class PrescriptionRecord(Base):
 
     patient: Mapped["Patient"] = relationship()
     source_report: Mapped["MedicalReport | None"] = relationship()
-    medication_reconciliation: Mapped["MedicationReconciliation | None"] = relationship()
+    medication_reconciliation: Mapped["MedicationReconciliation | None"] = relationship(
+        foreign_keys=[medication_reconciliation_id]
+    )
     medication_clinical_fact: Mapped["PatientClinicalFact | None"] = relationship()
     recorded_by: Mapped["User"] = relationship(foreign_keys=[recorded_by_user_id])
 
@@ -1087,6 +1129,11 @@ class MedicationReminderSchedule(Base):
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE", index=True)  # ACTIVE | PAUSED | CANCELLED | COMPLETED
     review_flagged: Mapped[bool] = mapped_column(Boolean, default=False)
     review_reason: Mapped[str | None] = mapped_column(String(255))
+    effective_date: Mapped[str | None] = mapped_column(String(30))
+    sync_notice: Mapped[str | None] = mapped_column(Text)
+    source_reconciliation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("medication_reconciliations.id", ondelete="SET NULL"), index=True
+    )
     created_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)

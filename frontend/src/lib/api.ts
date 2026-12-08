@@ -817,21 +817,23 @@ export const emergencyOrchApi = {
 export interface EmergencyOutcome {
   id: number;
   emergency_case_id: number;
+  encounter_id?: number | null;
   hospital_id?: number | null;
   hospital_name?: string | null;
-  disposition: "DISCHARGED" | "ADMITTED" | "TRANSFERRED" | "OTHER" | string;
-  disposition_notes: string;
+  disposition: "DISCHARGED" | "ADMITTED" | "TRANSFERRED" | "OBSERVATION" | "DECEASED" | "LEFT_AGAINST_ADVICE" | "OTHER" | string;
+  disposition_notes?: string | null;
   admitted_department?: string | null;
   transferred_to_facility?: string | null;
   outcome_at: string;
-  recorded_by_user_id: number;
+  recorded_by_user_id?: number | null;
   recorded_by_name?: string | null;
   verified_by_user_id?: number | null;
   verified_by_name?: string | null;
   verified_at?: string | null;
-  verification_status: "PENDING_VERIFICATION" | "VERIFIED" | "AMENDED";
+  verification_status: "UNVERIFIED" | "REVIEWED" | "CLINICIAN_VERIFIED" | "VERIFIED" | "AMENDED" | "SUPERSEDED" | string;
   version: number;
   amendment_reason?: string | null;
+  source_references?: Array<Record<string, unknown>>;
   created_at: string;
   updated_at: string;
 }
@@ -839,27 +841,34 @@ export interface EmergencyOutcome {
 export interface DischargeSummary {
   id: number;
   emergency_case_id: number;
+  encounter_id?: number | null;
   patient_id: number;
   hospital_id?: number | null;
   hospital_name?: string | null;
   version: number;
-  status: "DRAFT" | "PENDING_PHYSICIAN_APPROVAL" | "APPROVED" | "REJECTED";
+  status: "DRAFT" | "PENDING_REVIEW" | "PENDING_PHYSICIAN_APPROVAL" | "APPROVED" | "REJECTED" | "SUPERSEDED" | string;
   source_report_id?: number | null;
-  primary_diagnosis: string;
+  source_ai_draft_id?: number | null;
+  generation_mode?: string | null;
+  primary_diagnosis?: string | null;
   secondary_diagnoses?: string[];
+  procedures_performed?: string[];
   treatment_summary?: string | null;
   clinical_course?: string | null;
-  discharge_condition: string;
+  discharge_condition?: string | null;
   precautions?: string[];
   dietary_restrictions?: string[];
   follow_up_instructions?: string | null;
-  discharge_date: string;
+  discharge_date?: string | null;
+  summary_data?: Record<string, any>;
   evidence_citations?: { source: string; text?: string }[];
   missing_data_warnings?: string[];
-  non_diagnostic_disclaimer: string;
+  non_diagnostic_disclaimer?: string;
+  approved_by_user_id?: number | null;
   approved_by_doctor_id?: number | null;
   approved_by_name?: string | null;
   approved_at?: string | null;
+  approval_notes?: string | null;
   rejection_reason?: string | null;
   is_current_approved: boolean;
   created_at: string;
@@ -869,43 +878,58 @@ export interface DischargeSummary {
 export interface MedicationReconciliationItem {
   id: number;
   emergency_case_id: number;
-  patient_id: number;
+  encounter_id?: number | null;
+  patient_id?: number;
+  hospital_name?: string | null;
   medication_name: string;
-  dosage: string;
-  route: string;
-  frequency: string;
-  action: "CONTINUE" | "START" | "STOP" | "CHANGE" | string;
+  dosage?: string | null;
+  route?: string | null;
+  frequency?: string | null;
+  reconciliation_status?: "CONTINUE" | "START" | "STOP" | "CHANGE" | string;
+  action?: "CONTINUE" | "START" | "STOP" | "CHANGE" | string;
+  clinical_reason?: string | null;
   clinical_indication?: string | null;
-  source: string;
-  status: "PROPOSED" | "VERIFIED" | "REJECTED";
+  source_type?: string;
+  source?: string;
+  effective_date?: string | null;
+  promoted_prescription_id?: number | null;
+  promoted_fact_id?: number | null;
+  ambiguous_match_flagged?: boolean;
+  verification_status?: string;
+  status?: "PROPOSED" | "VERIFIED" | "REJECTED" | string;
+  verified_by_user_id?: number | null;
   verified_by_doctor_id?: number | null;
   verified_by_name?: string | null;
   verified_at?: string | null;
   verification_notes?: string | null;
   promoted_clinical_fact_id?: number | null;
-  created_at: string;
-  updated_at: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface FollowUpPlanItem {
   id: number;
   emergency_case_id: number;
-  patient_id: number;
+  encounter_id?: number | null;
+  patient_id?: number;
   hospital_id?: number | null;
   hospital_name?: string | null;
+  department_name?: string | null;
   specialty: string;
   provider_name?: string | null;
-  timeframe: string;
+  timeframe?: string | null;
+  timeframe_text?: string | null;
   scheduled_date?: string | null;
   instructions: string;
-  status: "PLANNED" | "SCHEDULED" | "COMPLETED" | "CANCELLED" | string;
+  coordinating_party?: string;
+  status: "PLANNED" | "APPOINTMENT_REQUESTED" | "SCHEDULED" | "COMPLETED" | "CANCELLED" | string;
   verified_by_user_id?: number | null;
   verified_by_name?: string | null;
   verified_at?: string | null;
   completion_notes?: string | null;
   completed_at?: string | null;
-  created_at: string;
-  updated_at: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface EmergencyHistoryItem {
@@ -942,8 +966,10 @@ export interface EmergencyHistoryItem {
 
 export const postEmergencyApi = {
   // Outcomes
-  recordOutcome: (caseId: number, data: { disposition: string; disposition_notes: string; admitted_department?: string; transferred_to_facility?: string }) =>
+  recordOutcome: (caseId: number, data: { disposition: string; disposition_notes: string; admitted_department?: string; transferred_to_facility?: string; encounter_id?: number; idempotency_key?: string }) =>
     api.post<EmergencyOutcome>(`/emergency/${caseId}/outcome`, data),
+  verifyOutcome: (caseId: number, outcomeId: number, verificationNotes?: string) =>
+    api.post<EmergencyOutcome>(`/emergency/${caseId}/outcome/${outcomeId}/verify`, { approved: true, verification_notes: verificationNotes }),
   amendOutcome: (caseId: number, data: { disposition: string; disposition_notes: string; amendment_reason: string; admitted_department?: string; transferred_to_facility?: string }) =>
     api.patch<EmergencyOutcome>(`/emergency/${caseId}/outcome`, data),
   getOutcome: (caseId: number) =>
@@ -951,7 +977,7 @@ export const postEmergencyApi = {
 
   // Discharge Documents & Summaries
   uploadDischargeDocument: (caseId: number, form: FormData) =>
-    api.postForm<{ report_id: number; title: string; ocr_status: string; discharge_summary_id: number; version: number; status: string }>(`/emergency/${caseId}/discharge-documents`, form),
+    api.postForm<{ report_id: number; title: string; ocr_status: string; processing_status?: string; extraction_method?: string; page_count?: number; processing_error?: string; discharge_summary_id: number; version: number; status: string }>(`/emergency/${caseId}/discharge-documents`, form),
   listDischargeDocuments: (caseId: number) =>
     api.get<{ id: number; title: string; report_type: string; original_filename?: string; ocr_status: string; report_date?: string; uploaded_at: string }[]>(`/emergency/${caseId}/discharge-documents`),
   generateDischargeSummary: (caseId: number, data?: { primary_diagnosis?: string; treatment_summary?: string; clinical_course?: string; discharge_condition?: string; follow_up_instructions?: string; precautions?: string[]; dietary_restrictions?: string[]; source_report_id?: number }) =>
@@ -980,14 +1006,14 @@ export const postEmergencyApi = {
     api.patch<FollowUpPlanItem>(`/follow-ups/${followUpId}`, data),
 
   // Longitudinal Patient Continuity Views
-  getPatientEmergencyHistory: () =>
-    api.get<EmergencyHistoryItem[]>("/patient/emergency-history"),
-  getPatientDischargeSummaries: () =>
-    api.get<DischargeSummary[]>("/patient/discharge-summaries"),
-  getPatientMedications: () =>
-    api.get<MedicationReconciliationItem[]>("/patient/medication-reconciliation"),
-  getPatientFollowUps: () =>
-    api.get<FollowUpPlanItem[]>("/patient/follow-ups"),
+  getPatientEmergencyHistory: (patientId?: number) =>
+    api.get<EmergencyHistoryItem[]>(`/patient/emergency-history${patientId ? `?patient_id=${patientId}` : ""}`),
+  getPatientDischargeSummaries: (patientId?: number) =>
+    api.get<DischargeSummary[]>(`/patient/discharge-summaries${patientId ? `?patient_id=${patientId}` : ""}`),
+  getPatientMedications: (patientId?: number) =>
+    api.get<MedicationReconciliationItem[]>(`/patient/medication-reconciliation${patientId ? `?patient_id=${patientId}` : ""}`),
+  getPatientFollowUps: (patientId?: number) =>
+    api.get<FollowUpPlanItem[]>(`/patient/follow-ups${patientId ? `?patient_id=${patientId}` : ""}`),
 };
 
 // ==============================================================================
@@ -1252,6 +1278,9 @@ export interface MedicationReminderScheduleItem {
   status: "ACTIVE" | "PAUSED" | "CANCELLED" | "COMPLETED" | string;
   review_flagged: boolean;
   review_reason?: string | null;
+  effective_date?: string | null;
+  sync_notice?: string | null;
+  source_reconciliation_id?: number | null;
   created_by_user_id: number;
   created_by_name?: string | null;
   created_at: string;

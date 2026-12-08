@@ -106,6 +106,9 @@ def serialize_schedule(s: MedicationReminderSchedule) -> dict:
         "status": s.status,
         "review_flagged": s.review_flagged,
         "review_reason": s.review_reason,
+        "effective_date": getattr(s, "effective_date", None),
+        "sync_notice": getattr(s, "sync_notice", None),
+        "source_reconciliation_id": getattr(s, "source_reconciliation_id", None),
         "created_by_user_id": s.created_by_user_id,
         "created_by_name": s.created_by.full_name if s.created_by else None,
         "created_at": s.created_at,
@@ -485,15 +488,62 @@ def process_due_reminders(db: Session, *, now: datetime | None = None) -> dict[s
     notifications_sent = 0
     pending_ws: list[tuple[str, int, int]] = []
 
-    # 1. Generate missing occurrences & complete expired schedules
+    # 1. Revalidate active linked prescriptions/facts, complete expired schedules & generate occurrences
     active_schedules = (
         db.query(MedicationReminderSchedule)
         .filter(MedicationReminderSchedule.status == "ACTIVE")
         .all()
     )
     for sched in active_schedules:
+        if sched.prescription_record_id:
+            rx = db.get(PrescriptionRecord, sched.prescription_record_id)
+            if not rx or rx.status != "ACTIVE":
+                sched.status = "PAUSED"
+                sched.review_flagged = True
+                sched.review_reason = f"Linked prescription is '{rx.status if rx else 'MISSING'}' (stopped/replaced)."
+                sched.sync_notice = sched.review_reason
+                sched.updated_at = ref_now
+                for occ in (
+                    db.query(MedicationReminderOccurrence)
+                    .filter(
+                        MedicationReminderOccurrence.schedule_id == sched.id,
+                        MedicationReminderOccurrence.status.in_(["SCHEDULED", "DUE"]),
+                    )
+                    .all()
+                ):
+                    occ.status = "CANCELLED"
+                    occ.updated_at = ref_now
+                continue
+        if sched.medication_clinical_fact_id:
+            fact = db.get(PatientClinicalFact, sched.medication_clinical_fact_id)
+            if not fact or fact.clinical_status != "ACTIVE":
+                sched.status = "PAUSED"
+                sched.review_flagged = True
+                sched.review_reason = "Linked clinical medication fact is no longer ACTIVE."
+                sched.sync_notice = sched.review_reason
+                sched.updated_at = ref_now
+                for occ in (
+                    db.query(MedicationReminderOccurrence)
+                    .filter(
+                        MedicationReminderOccurrence.schedule_id == sched.id,
+                        MedicationReminderOccurrence.status.in_(["SCHEDULED", "DUE"]),
+                    )
+                    .all()
+                ):
+                    occ.status = "CANCELLED"
+                    occ.updated_at = ref_now
+                continue
+
         tz = ZoneInfo(sched.timezone or "UTC")
-        if sched.end_date and ref_now.astimezone(tz).date() > _parse_ymd(sched.end_date):
+        today_local = ref_now.astimezone(tz).date()
+        if getattr(sched, "effective_date", None):
+            try:
+                eff_d = _parse_ymd(sched.effective_date[:10])
+                if today_local < eff_d:
+                    continue
+            except Exception:
+                pass
+        if sched.end_date and today_local > _parse_ymd(sched.end_date):
             sched.status = "COMPLETED"
             sched.updated_at = ref_now
             continue
@@ -517,7 +567,7 @@ def process_due_reminders(db: Session, *, now: datetime | None = None) -> dict[s
         transitioned_due += 1
     db.flush()
 
-    # 3. Dispatch notifications for DUE occurrences with live access verification
+    # 3. Dispatch notifications for DUE occurrences with live access & status verification
     due_unnotified = (
         db.query(MedicationReminderOccurrence)
         .join(MedicationReminderSchedule, MedicationReminderSchedule.id == MedicationReminderOccurrence.schedule_id)
@@ -525,6 +575,7 @@ def process_due_reminders(db: Session, *, now: datetime | None = None) -> dict[s
             MedicationReminderOccurrence.status == "DUE",
             MedicationReminderOccurrence.notified_at.is_(None),
             MedicationReminderSchedule.status == "ACTIVE",
+            MedicationReminderSchedule.review_flagged.is_(False),
         )
         .all()
     )

@@ -70,18 +70,21 @@ def generate_summary(body: dict, user: User = Depends(current_user), db: Session
 
 @router.post("/recommend")
 def recommend_specialist(body: dict, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """Read-only, non-binding advisory recommendation. Never mutates case, hospital, doctor, or resources."""
+    """Read-only, non-binding advisory preparation guardrail. Never infers clinical specialty or mutates records."""
     case = db.get(EmergencyCase, body.get("case_id")) if body.get("case_id") else None
     if body.get("case_id") and not case:
         raise HTTPException(404, "Emergency case not found")
     etype = case.emergency_type if case else body.get("emergency_type")
     if not etype:
         raise HTTPException(400, "Provide case_id or emergency_type")
-    if case and user.role != "admin" and not can_access_case(db, user, case):
+    if user.role in ("family", "admin"):
+        raise HTTPException(403, "Only authorized clinical/hospital staff may query clinical preparation checklists")
+    if case and not can_access_case(db, user, case):
         raise HTTPException(403, "Not allowed")
-    if user.role == "family":
-        raise HTTPException(403, "Family users cannot query clinical recommendations")
-    return DoctorAgent.recommend(etype, case.ai_summary if case else None)
+    has_consent = bool(case and case.patient and getattr(case.patient, "consent_ai_summary", True))
+    brief_in = case.ai_summary if (case and has_consent) else None
+    clinician_spec = body.get("clinician_specialty") or (case.specialty if case else None)
+    return DoctorAgent.recommend(etype, brief_in, clinician_specialty=clinician_spec)
 
 
 @router.post("/context/generate")

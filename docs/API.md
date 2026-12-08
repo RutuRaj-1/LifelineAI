@@ -101,6 +101,21 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 | POST/GET | `/emergency/{id}/clinician-access` | patient/caregiver/admin | Grant or inspect explicit pre-hospital clinician case access (`EmergencyCaseAccessGrant`) |
 | POST | `/emergency/{id}/clinician-access/{grant_id}/revoke` | grantor/owner/admin | Immediately revoke pre-hospital clinician case access |
 
+## Post-Emergency Continuity, Outcomes, Discharges & Follow-Up
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| POST/PATCH/GET | `/emergency/{id}/outcome` | case-scoped clinical/hospital (`not admin`) | Record/amend `DISCHARGED \| ADMITTED \| TRANSFERRED \| ...` (`ADMITTED` preserves active `PatientEncounter` & occupied bed; `DISCHARGED` releases occupied bed to `CLEANING`) |
+| POST | `/emergency/{id}/outcome/{oid}/verify` | `require_clinical_authority` | Attending physician sign-off upgrading staff outcome to `CLINICIAN_VERIFIED` |
+| POST/GET | `/emergency/{id}/discharge-documents` | case-scoped clinical/hospital / `CARE_CONTINUITY_READ` | Prompt 09 OCR + `MedicalDocumentChunk` ingestion (`FAILED` honest error reporting) + draft synthesis |
+| POST/GET | `/emergency/{id}/discharge-summary/generate`, `/discharge-summary` | case-scoped / `CARE_CONTINUITY_READ` | Synthesize 12-section evidence-grounded non-diagnostic draft (`PENDING_REVIEW`) |
+| POST | `/emergency/{id}/discharge-summary/{sid}/approve`, `/reject` | `require_clinical_authority` | Physician gate enforcing single `is_current_approved=True`, `PatientClinicalFact` sync & stale AI draft invalidation |
+| POST/GET | `/emergency/{id}/medication-reconciliation` | case-scoped / `CARE_CONTINUITY_READ` | `CONTINUE \| START \| STOP \| CHANGE` entries (`UNVERIFIED` unless physician-authored) |
+| POST | `/emergency/{id}/medication-reconciliation/{mid}/verify` | `require_clinical_authority` | Syncs verified `PrescriptionRecord`, `PatientClinicalFact`, `MedicationReminderSchedule` (`STOP`/`CHANGE` pauses obsolete schedules & cancels future `SCHEDULED`/`DUE` occurrences) |
+| POST/GET | `/emergency/{id}/follow-ups` | case-scoped / `CARE_CONTINUITY_READ` | Create/inspect structured follow-up plans (`409` on duplicate) |
+| PATCH | `/follow-ups/{fid}` | `APPOINTMENT_MANAGE` / case clinical | Family schedules appointments (`APPOINTMENT_MANAGE` only); only hospital/doctor finalizes `COMPLETED` |
+| GET | `/patient/health-timeline` | `HEALTH_TIMELINE_READ` | Unified timeline (`ALL`, `ADMISSIONS_DISCHARGES`, `EMERGENCIES`, `MEDICATIONS`, `FOLLOW_UPS`, `REPORTS`, `PERSONAL_CARE`) |
+| GET | `/patient/emergency-history`, `/discharge-summaries`, `/medication-reconciliation`, `/follow-ups` | `CARE_CONTINUITY_READ` (`?patient_id=`) | Scoped longitudinal patient & caregiver continuity views |
+
 ## Hospital
 | Method | Path | Auth | Notes |
 |---|---|---|---|

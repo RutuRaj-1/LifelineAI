@@ -466,7 +466,7 @@ export default function HospitalDashboard() {
         setSelectedOutcome(o);
         if (o) {
           setHospOutcomeDisposition(o.disposition);
-          setHospOutcomeNotes(o.disposition_notes);
+          setHospOutcomeNotes(o.disposition_notes || "");
           setHospOutcomeDept(o.admitted_department || "");
           setHospOutcomeFacility(o.transferred_to_facility || "");
         }
@@ -523,7 +523,9 @@ export default function HospitalDashboard() {
       // Reload discharge summary
       const ds = await postEmergencyApi.getDischargeSummary(selected.id);
       setSelectedDischarge(ds);
-      setRegistryMessage(`Discharge document uploaded and processed with OCR (${res.ocr_status}). Draft v${res.version} synthesized.`);
+      setRegistryMessage(
+        `Discharge document processed (${res.processing_status || res.ocr_status}${res.extraction_method ? ` via ${res.extraction_method}` : ""}). Draft v${res.version} synthesized.`
+      );
     } catch (err: any) {
       alert(err.message || "Failed to upload discharge document");
     } finally {
@@ -985,15 +987,24 @@ export default function HospitalDashboard() {
                         Post-Emergency Care & Disposition
                       </span>
                       {selectedOutcome && (
-                        <span className={`pill text-[10px] font-bold ${
-                          selectedOutcome.disposition === "DISCHARGED"
-                            ? "bg-teal-100 text-teal-900"
-                            : selectedOutcome.disposition === "ADMITTED"
-                            ? "bg-indigo-100 text-indigo-900"
-                            : "bg-amber-100 text-amber-900"
-                        }`}>
-                          {selectedOutcome.disposition} (v{selectedOutcome.version})
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={`pill text-[10px] font-bold ${
+                            selectedOutcome.disposition === "DISCHARGED"
+                              ? "bg-teal-100 text-teal-900"
+                              : selectedOutcome.disposition === "ADMITTED"
+                              ? "bg-indigo-100 text-indigo-900"
+                              : "bg-amber-100 text-amber-900"
+                          }`}>
+                            {selectedOutcome.disposition} (v{selectedOutcome.version})
+                          </span>
+                          <span className={`pill text-[10px] font-semibold ${
+                            selectedOutcome.verification_status === "CLINICIAN_VERIFIED" || selectedOutcome.verification_status === "VERIFIED"
+                              ? "bg-teal-50 text-teal-800 border border-teal-200"
+                              : "bg-amber-50 text-amber-800 border border-amber-200"
+                          }`}>
+                            {selectedOutcome.verification_status}
+                          </span>
+                        </div>
                       )}
                     </div>
 
@@ -1005,6 +1016,16 @@ export default function HospitalDashboard() {
                           {selectedOutcome.transferred_to_facility && ` · Transferred to: ${selectedOutcome.transferred_to_facility}`}
                         </p>
                         <p className="text-navy-900/70">{selectedOutcome.disposition_notes}</p>
+                        {selectedOutcome.disposition === "ADMITTED" && (
+                          <p className="text-[11px] font-medium text-indigo-800">
+                            🏥 Inpatient admission active — occupied physical bed remains allocated until explicit discharge/release.
+                          </p>
+                        )}
+                        {selectedOutcome.disposition === "DISCHARGED" && (
+                          <p className="text-[11px] font-medium text-teal-800">
+                            🛏 Discharged — released physical units transition through CLEANING/MAINTENANCE turnaround.
+                          </p>
+                        )}
                         <p className="text-[10px] text-navy-900/40">Recorded: {new Date(selectedOutcome.outcome_at).toLocaleString()}</p>
                       </div>
                     ) : (
