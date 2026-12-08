@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 import uuid
 
 from fastapi import HTTPException
-from jose import jwt
+import jwt
 from pydantic import ValidationError
 import pytest
 
