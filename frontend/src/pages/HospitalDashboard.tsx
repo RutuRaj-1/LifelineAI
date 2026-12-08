@@ -15,7 +15,6 @@ import {
   OperationalResource,
   referralApi,
   ReferralItem,
-  ReferralResponseItem,
   ResourceHistoryResponse,
   ResourceStatusHistory,
   postEmergencyApi,
@@ -36,10 +35,7 @@ import PhysicalBedBoardPanel from "../components/hospital/PhysicalBedBoardPanel"
 import EncounterRegistryPanel from "../components/hospital/EncounterRegistryPanel";
 import ClinicalCoordinationPanel from "../components/hospital/ClinicalCoordinationPanel";
 import {
-  EmergencyStatusBadge,
-  ReferralStatusBadge,
   HandoverStatusBadge,
-  FreshnessBadge,
 } from "../components/StatusBadges";
 
 interface Resource {
@@ -81,7 +77,6 @@ export default function HospitalDashboard() {
   const [profile, setProfile] = useState<HospitalProfile | null>(null);
   const [departments, setDepartments] = useState<HospitalDepartment[]>([]);
   const [capabilities, setCapabilities] = useState<HospitalCapability[]>([]);
-  const [loadingRegistry, setLoadingRegistry] = useState(false);
   const [registryMessage, setRegistryMessage] = useState<string | null>(null);
 
   // Incoming Referrals State (Prompt 07)
@@ -199,7 +194,6 @@ export default function HospitalDashboard() {
   }, []);
 
   const loadRegistry = useCallback(() => {
-    setLoadingRegistry(true);
     Promise.all([
       api.get<HospitalProfile>("/hospital/profile"),
       api.get<HospitalDepartment[]>("/hospital/departments"),
@@ -221,8 +215,7 @@ export default function HospitalDashboard() {
       })
       .catch((err) => {
         setRegistryMessage(`Unable to load registry: ${err.message}`);
-      })
-      .finally(() => setLoadingRegistry(false));
+      });
   }, []);
 
   const loadIncomingReferrals = useCallback(() => {

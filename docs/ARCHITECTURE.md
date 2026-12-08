@@ -1,62 +1,58 @@
-# LifeLine AI — Architecture
+# LifeLine AI — System Architecture (Final v0.6.0 / Prompt 11/11)
 
-## Why patient-triggered
+> **Core Principle:** *Move Information Before the Patient, Not After.*
 
-Most emergency systems assume an ambulance is the starting point. In practice most patients reach
-hospitals by private car, auto, or bystander — with no pre-arrival intelligence at all. LifeLine AI
-starts the moment a patient (or a bystander using their phone) presses SOS, regardless of how they
-get to the hospital.
+LifeLine AI connects **Family Everyday Care**, **Family-First Emergency Initiation**, **Verified Hospital Readiness & Physical Bed Inventory**, **Doctor Roster & Escalation**, **Evidence-Grounded Six-Agent AI Intelligence**, and **Post-Emergency Care Continuity** across four synchronized workspaces (**Family**, **Patient Emergency**, **Hospital**, **Doctor**) plus a strictly PHI-isolated **Admin Verification Console**.
 
-## Request flow
+---
 
+## 1. End-to-End Platform Architecture
+
+```mermaid
+flowchart TB
+    subgraph Clients["Frontend React 18 + TypeScript Workspaces (Vite SPA)"]
+        FAM["/family · Household & Vault"]
+        PAT["/patient/emergency/:caseId · Emergency Workspace"]
+        HOSP["/hospital · Command Center, Beds & Referrals"]
+        DOC["/doctor · Clinical Workspace & Handover"]
+        ADM["/admin · Onboarding & Credential Verification (No PHI)"]
+    end
+
+    subgraph API["FastAPI Backend (backend/app/main.py — 297 /api routes, /health, /ws)"]
+        AUTH["Auth + RBAC + Rate Limit (security.py, auth.py)"]
+        SEC["Access & Scoped Sharing (access_service.py, emergency_sharing_service.py)"]
+        CORE["Domain Services (37 modules: referrals, beds, encounters, doctors, continuity)"]
+        SCHED["Background Workers (reminder_worker_loop, runner.py startup recovery)"]
+        HUB["Scoped WebSocket Hub (events.py — live per-emit DB checks)"]
+    end
+
+    subgraph AI["Six-Agent AI & OCR/RAG Pipeline (ai/)"]
+        ING["OCR & Page Chunking (ocr.py, chunking.py)"]
+        VEC["Patient-Isolated VectorStore (FAISS / NumPy / Keyword)"]
+        AGENTS["LangGraph 6 Agents (Emergency, Medical, Summary, Hospital, Doctor, Notification)"]
+        GUARD["Grounding & Non-Diagnostic Guard (summarizer.py, schemas.py)"]
+    end
+
+    subgraph Store["Persistence & Storage"]
+        DB[("SQLite WAL / PostgreSQL\n63 ORM Models · Alembic 001..014")]
+        FILES["Private Local Upload Dir / Firebase Storage\n(Magic-Byte + Path Traversal Guarded)"]
+        CACHE["Redis / In-Process Dict Fallback"]
+    end
+
+    Clients <-->|"REST JSON + JWT / Multipart"| API
+    Clients <-->|"WS Signal-Only Refetch"| HUB
+    API --> CORE --> DB
+    CORE --> FILES
+    CORE --> AI
+    ING --> VEC --> AGENTS --> GUARD --> DB
+    API <--> CACHE
 ```
-Patient App ──SOS──▶ FastAPI /emergency ──creates case──▶ background pipeline (LangGraph)
-                                                              │
-                     ┌────────────────────────────────────────┤
-                     ▼                                        ▼
-            EmergencyAgent (validate + triage)     HospitalAgent.route (nearest capable, ER free)
-                     │                                        │
-                     ▼                                        ▼
-            MedicalAgent (load consented reports)     WebSocket: HospitalAlerted
-                     │
-                     ▼
-     SummaryAgent → ai/rag.py → ai/summarizer.py (OCR text → chunks → embeddings → FAISS →
-     top-k → evidence-cited brief; OpenAI if configured, else deterministic extractive RAG)
-                     │
-                     ▼
-     DoctorAgent (specialty + checklist) → HospitalAgent.reserve (atomic resource decrement)
-                     │
-                     ▼
-     NotificationAgent → dashboards (WebSocket) + mock push/SMS
-```
 
-Every step writes to `activity_logs` and emits a WebSocket event scoped to the patient, their linked
-family, and the routed hospital's staff (`backend/app/events.py`). The frontend never trusts the
-WebSocket payload for data — it only uses it as a "something changed, re-fetch" signal, so every
-permission check still happens server-side on the REST call that follows.
+---
 
-## Safety boundaries (enforced in code, not just prompted)
+## 2. Safety & Authority Boundaries (Enforced Server-Side)
 
-- `ai/summarizer.py` only restates facts already present in a source chunk. Every bullet in the
-  brief carries `evidence: [{report_id, snippet}]`; items without evidence are dropped before they
-  reach the API. A regex denylist (`DIAGNOSIS_LANGUAGE`) strips any inferential wording ("likely",
-  "suspected", "rule out"...) from LLM output, and a lexical grounding check rejects any LLM claim
-  whose key words don't appear in the cited source.
-- Doctor/hospital assignment is a rules-based recommendation (`ai/agents.py: DoctorAgent`); a human
-  (hospital staff) makes the actual assignment via `POST /doctor/assign`.
-- `MedicalAgent` only loads reports if `Patient.consent_ai_summary` is true.
-- `can_access_patient()` (`backend/app/security.py`) is the single source of truth for who can see a
-  patient's data: the patient, their linked family (status/ETA only, no clinical detail), or clinical
-  staff with an **active, non-completed** case for that patient at their own hospital.
-
-## Failure-tolerant by design
-
-Every external dependency degrades gracefully instead of crashing the emergency pipeline:
-- No `OPENAI_API_KEY` → `ai/embeddings.py` uses a deterministic hashing embedder and
-  `ai/summarizer.py` uses extractive regex/heading-based extraction instead of an LLM call.
-- No `faiss-cpu` wheel available → `ai/vectorstore.py` falls back to a pure-numpy cosine search.
-- No `GOOGLE_MAPS_API_KEY` → `services/maps.py` estimates ETA from haversine distance at 25 km/h.
-- No Redis → `app/cache.py` falls back to an in-process dict.
-- No `langgraph` → `ai/graph.py` falls back to a plain sequential runner with the same node functions.
-
-This produces a fully working local demo with zero API keys.
+1. **Information-Only Non-Diagnostic AI:** `ai/summarizer.py` and `ai/agents.py` extract and organize facts from authorized evidence (`EvidenceSourceRef`), strip inferential wording (`DIAGNOSIS_LANGUAGE`), and drop uncited claims. AI **never** diagnoses, prescribes, reserves beds, assigns hospitals, or verifies clinical records (`HospitalAgent.route()`/`reserve()` raise `RuntimeError` if invoked).
+2. **Physician-Only Clinical Authority:** Only verified `doctor` accounts with active case/encounter assignment may sign initial assessments, approve/reject `ClinicalHandover`, verify `EmergencyOutcome` clinical sign-offs, approve `DischargeSummary`, or verify `MedicationReconciliation`. `admin` accounts are blocked `HTTP 403` from patient PHI, handovers, audio incidents, and RAG evidence retrieval.
+3. **Explicit Receiving-Hospital Acceptance & Bed Turnaround Separation:** Candidate hospitals discovered during emergency SOS never receive protected PHI until granted an explicit `EmergencyInformationSharingGrant` (revocable live). An `ACCEPTED` referral locks capacity atomically via `uq_case_single_active_accepted`. Inpatient `ADMITTED` outcomes keep physical beds `OCCUPIED`; planned `TRANSFERRED` outcomes preserve `OCCUPIED` beds until physical departure is explicitly confirmed; `DISCHARGED` releases beds into `CLEANING` turnaround before re-attestation.
+4. **Honest Fallback Degradation:** When `OPENAI_API_KEY`, `GOOGLE_MAPS_API_KEY`, Redis, FAISS, or PostgreSQL are unconfigured locally, subsystems fall back deterministically (`DETERMINISTIC_FALLBACK`, haversine/unmeasured travel telemetry, in-memory cache, NumPy cosine search) and surface exact capability statuses via `/health` and `/api/health`.

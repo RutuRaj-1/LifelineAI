@@ -1,4 +1,3 @@
-import React from "react";
 import { STATUS_LABEL, REFERRAL_STATUS_LABEL, HANDOVER_STATUS_LABEL } from "../lib/format";
 import { useWsConnectionStatus } from "../lib/ws";
 

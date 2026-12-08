@@ -4,8 +4,8 @@
 
 :root { color-scheme: light; }
 
-body {
-  @apply bg-navy-50 text-navy-900 font-sans antialiased;
+html, body {
+  @apply bg-navy-50 text-navy-900 font-sans antialiased overflow-x-hidden;
 }
 
 .card { @apply bg-white rounded-lg border border-navy-900/10 shadow-card; }

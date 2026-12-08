@@ -179,6 +179,8 @@ class DbServices:
                 user = db.get(User, requesting_user_id)
                 if not user:
                     return {"consent_ai_summary": False, "docs": [], "stored_chunks": [], "source_refs": {}}
+                if user.role == "admin":
+                    raise PermissionError("Platform administrators cannot retrieve patient clinical evidence bundles.")
                 if user.role != "admin":
                     if case is not None:
                         if user.role == "hospital" and recipient_hospital_id is not None and case.hospital_id != recipient_hospital_id:

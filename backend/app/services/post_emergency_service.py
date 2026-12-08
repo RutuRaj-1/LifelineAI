@@ -275,13 +275,12 @@ def _transition_encounter_on_outcome(
     actor_user: User,
     doctor_obj: Doctor | None,
     now: datetime,
+    confirm_physical_departure: bool | None = None,
 ) -> None:
     """Separates emergency dispatch completion from inpatient encounter & bed occupancy."""
     if not encounter:
         return
 
-    # Always release unconsumed HELD/CONFIRMED reservation holds once outcome is documented,
-    # while strictly preserving OCCUPIED inpatient allocations when disposition == ADMITTED.
     if disposition == "ADMITTED":
         if encounter.encounter_status in ("EXPECTED", "ARRIVED", "REGISTERED", "ACTIVE", "WAITLISTED", "OBSERVATION"):
             encounter.encounter_status = "ADMITTED"
@@ -306,7 +305,41 @@ def _transition_encounter_on_outcome(
         )
         return
 
+    # Section 13D: Planned TRANSFERRED outcomes must NOT release occupied beds until actual physical departure
+    # (`confirm_physical_departure=True` with receiving facility documented) occurs.
+    if disposition == "TRANSFERRED" and confirm_physical_departure is not True:
+        encounter.updated_at = now
+        db.add(
+            PatientMovementHistory(
+                hospital_id=encounter.hospital_id,
+                patient_encounter_id=encounter.id,
+                from_department_id=encounter.current_department_id,
+                to_department_id=encounter.current_department_id,
+                from_ward_id=encounter.current_ward_id,
+                to_ward_id=encounter.current_ward_id,
+                from_room_id=encounter.current_room_id,
+                to_room_id=encounter.current_room_id,
+                from_bed_id=encounter.current_bed_id,
+                to_bed_id=encounter.current_bed_id,
+                movement_reason=(
+                    f"Transfer planned/documented ({transferred_to_facility or 'destination pending'}); "
+                    "physical bed occupancy preserved awaiting confirmed departure."
+                )[:255],
+                authorized_by_doctor_user_id=actor_user.id if doctor_obj else None,
+                recorded_by_user_id=actor_user.id,
+                moved_at=now,
+            )
+        )
+        return
+
     if disposition in ("DISCHARGED", "TRANSFERRED", "DECEASED", "LEFT_AGAINST_ADVICE"):
+        if disposition == "TRANSFERRED" and not (transferred_to_facility and transferred_to_facility.strip()):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "Receiving facility name is required when confirming physical transfer departure.",
+            )
+        if confirm_physical_departure is False:
+            return
         target_enc_status = "TRANSFERRED" if disposition == "TRANSFERRED" else "DISCHARGED"
         encounter.encounter_status = target_enc_status
         encounter.discharge_at = encounter.discharge_at or now
@@ -481,6 +514,7 @@ def record_emergency_outcome(
         actor_user=user,
         doctor_obj=doctor_obj,
         now=now,
+        confirm_physical_departure=data.confirm_physical_departure,
     )
 
     if is_physician:
@@ -524,10 +558,11 @@ def verify_emergency_outcome(
     outcome_id: int,
     doctor_user: User,
     verification_notes: str | None = None,
+    confirm_physical_departure: bool | None = None,
 ) -> EmergencyOutcome:
     """Explicit attending physician verification gate for outcomes documented by non-physician hospital staff."""
     case = _get_case_or_404(db, case_id)
-    _authorize_clinical_write(db, doctor_user, case, require_physician=True)
+    _, _, doctor_obj = _authorize_clinical_write(db, doctor_user, case, require_physician=True)
 
     outcome = db.get(EmergencyOutcome, outcome_id)
     if not outcome or outcome.emergency_case_id != case_id:
@@ -544,6 +579,21 @@ def verify_emergency_outcome(
             f"{outcome.disposition_notes or ''}\n[Physician Verification Note]: {verification_notes.strip()}".strip()
         )
     outcome.updated_at = now
+
+    if confirm_physical_departure is True and outcome.encounter_id:
+        enc = db.get(PatientEncounter, outcome.encounter_id)
+        _transition_encounter_on_outcome(
+            db,
+            case=case,
+            encounter=enc,
+            disposition=outcome.disposition,
+            admitted_department=outcome.admitted_department,
+            transferred_to_facility=outcome.transferred_to_facility,
+            actor_user=doctor_user,
+            doctor_obj=doctor_obj,
+            now=now,
+            confirm_physical_departure=True,
+        )
     _invalidate_case_ai_drafts(db, case, f"Emergency outcome v{outcome.version} clinically verified")
 
     _log_case_event(
@@ -631,6 +681,7 @@ def amend_emergency_outcome(
         actor_user=user,
         doctor_obj=doctor_obj,
         now=now,
+        confirm_physical_departure=data.confirm_physical_departure,
     )
     if is_physician:
         _invalidate_case_ai_drafts(db, case, f"Emergency outcome amended to {data.disposition} (v{new_ver})")

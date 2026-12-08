@@ -4,7 +4,7 @@
 
 [![Event Verification](https://img.shields.io/badge/Off%20Campus%20Code-2J3A5Z-blue?style=for-the-badge&logo=github)](https://github.com/RutuRaj-1/LifelineAI)
 [![Build Status](https://img.shields.io/badge/Build-Passing-emerald?style=for-the-badge&logo=githubactions)](https://github.com/RutuRaj-1/LifelineAI)
-[![Tests Passing](https://img.shields.io/badge/Tests-101%2F101%20Passed%20(100%25)-success?style=for-the-badge&logo=pytest)](https://github.com/RutuRaj-1/LifelineAI)
+[![Tests Passing](https://img.shields.io/badge/Tests-133%20Passed%20%7C%201%20PG%20Skip-success?style=for-the-badge&logo=pytest)](https://github.com/RutuRaj-1/LifelineAI)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%7C%20TypeScript%20%7C%20Vite-61DAFB?style=for-the-badge&logo=react)](https://github.com/RutuRaj-1/LifelineAI)
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%7C%20Python%203.14-009688?style=for-the-badge&logo=fastapi)](https://github.com/RutuRaj-1/LifelineAI)
 [![Architecture](https://img.shields.io/badge/AI%20Governance-Non--Diagnostic%20RAG-indigo?style=for-the-badge&logo=openai)](https://github.com/RutuRaj-1/LifelineAI)
@@ -221,11 +221,13 @@ pytest backend/tests -v
 ```
 
 ```
-122 passed across 28 isolated test modules (backend/test.db & backend/.test_uploads/)
+133 passed, 1 skipped (live PostgreSQL concurrency suite skipped locally when Postgres is absent) across 33 pytest modules + Playwright Chromium E2E acceptance (0 page errors, 0 5xx)
 ```
 
-- **Frontend Compilation:** `npm run build` runs with strict TypeScript checking (`tsc -b && vite build`) with **0 errors** (69 modules).
+- **Frontend Compilation:** `npx tsc -p tsconfig.app.json --noEmit --noUnusedLocals --noUnusedParameters` & `npm run build` pass with **0 errors** (68 modules).
+- **Playwright Chromium E2E:** `python backend/tests/e2e_acceptance_playwright.py` verifies clean-start Alembic + CLI bootstrap and all dashboards across `1440px`, `768px`, and `375px` viewports (**0 horizontal overflow**, **0 page errors**).
 - **Migration Reversibility:** Verified reversible upgrade and downgrade across full Alembic chain (`001 -> 014 -> ... -> base -> head`).
+- **Release Documentation:** See [Demo Runbook](docs/DEMO_RUNBOOK.md), [Deployment Guide](docs/DEPLOYMENT.md), [Security Report](docs/SECURITY.md), [Test Report](docs/TEST_REPORT.md), and [Release Readiness](docs/RELEASE_READINESS.md).
 
 ---
 
@@ -256,9 +258,9 @@ LifeLineAI/
 │   │   ├── models.py                # Complete SQLAlchemy relational domain models
 │   │   ├── schemas.py               # Pydantic v2 data validation schemas
 │   │   ├── security.py              # JWT authentication, sub-role RBAC & clinical credential dependencies
-│   │   ├── routers/                 # Modular API controllers (Patient, Onboarding, Staff, Admin, Doctor, Hospital, Inventory, Encounters, Clinical Coordination)
-│   │   └── services/                # Business logic, institutional access, inventory/bed allocation, encounters, movement, roster, availability, assignments & consultations
-│   ├── tests/                       # 28 test suites covering 122 unit, integration & security tests
+│   │   ├── routers/                 # 18 modular API controllers (297 /api routes across Patient, Households, Family Care, Onboarding, Staff, Admin, Doctor, Coordination, Hospital, Inventory, Encounters, Referrals, AI, Post-Emergency Continuity)
+│   │   └── services/                # 37 domain business-logic, security, upload validation, RAG/AI, scheduling & continuity modules
+│   ├── tests/                       # 33 pytest modules + Playwright Chromium E2E acceptance runner (`e2e_acceptance_playwright.py`)
 │   └── requirements.txt             # Python dependencies
 ├── frontend/
 │   ├── src/

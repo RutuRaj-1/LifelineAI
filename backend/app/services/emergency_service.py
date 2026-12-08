@@ -39,7 +39,7 @@ from ..models import (
 )
 from ..schemas import EmergencyIncidentReportIn, SOSInitiateIn
 from ..security import TERMINAL_CASE_STATUSES, can_access_case
-from . import access_service, maps, resource_service, runner, storage
+from . import access_service, maps, resource_service, runner, storage, upload_security
 
 logger = logging.getLogger("lifeline.emergency_service")
 
@@ -550,8 +550,7 @@ def submit_audio_incident_report(
     mime_clean = (content_type or "audio/webm").split(";")[0].strip().lower()
     if mime_clean not in ALLOWED_AUDIO_MIME_TYPES:
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, f"Unsupported audio format '{mime_clean}'.")
-    if not file_bytes or len(file_bytes) > MAX_AUDIO_BYTES:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Audio file is empty or exceeds 15 MB limit.")
+    upload_security.validate_audio_upload(filename, file_bytes, max_bytes=MAX_AUDIO_BYTES)
 
     _, ref = storage.save_emergency_audio(case.id, filename or "voice_incident.webm", file_bytes)
     now = utc_now()

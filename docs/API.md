@@ -104,7 +104,7 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 ## Post-Emergency Continuity, Outcomes, Discharges & Follow-Up
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| POST/PATCH/GET | `/emergency/{id}/outcome` | case-scoped clinical/hospital (`not admin`) | Record/amend `DISCHARGED \| ADMITTED \| TRANSFERRED \| ...` (`ADMITTED` preserves active `PatientEncounter` & occupied bed; `DISCHARGED` releases occupied bed to `CLEANING`) |
+| POST/PATCH/GET | `/emergency/{id}/outcome` | case-scoped clinical/hospital (`not admin`) | Record/amend `DISCHARGED \| ADMITTED \| TRANSFERRED \| ...` (`ADMITTED` preserves active `PatientEncounter` & occupied bed; planned `TRANSFERRED` preserves occupied bed until `confirm_physical_departure=true`; `DISCHARGED` releases occupied bed to `CLEANING`) |
 | POST | `/emergency/{id}/outcome/{oid}/verify` | `require_clinical_authority` | Attending physician sign-off upgrading staff outcome to `CLINICIAN_VERIFIED` |
 | POST/GET | `/emergency/{id}/discharge-documents` | case-scoped clinical/hospital / `CARE_CONTINUITY_READ` | Prompt 09 OCR + `MedicalDocumentChunk` ingestion (`FAILED` honest error reporting) + draft synthesis |
 | POST/GET | `/emergency/{id}/discharge-summary/generate`, `/discharge-summary` | case-scoped / `CARE_CONTINUITY_READ` | Synthesize 12-section evidence-grounded non-diagnostic draft (`PENDING_REVIEW`) |
@@ -168,6 +168,11 @@ Auth: `Authorization: Bearer <token>` (JWT from `/auth/login` or `/auth/register
 |---|---|---|---|
 | GET | `/notifications` | any | `?unread_only=true` |
 | POST | `/notifications/{id}/read` | any | Mark read |
+
+## Health & Capabilities
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| GET | `/health`, `/api/health` | — | Verifies DB connectivity, writable `upload_dir` storage (`storage: "ready"`), and honest runtime `capabilities` (`ai_provider`, `maps`, `storage_backend`, `sms_push`) without secrets |
 
 ## WebSocket
 `GET /ws?token=<jwt>` — role- and live-scope-checked domain events emitted strictly **after** DB commit: `EMERGENCY_INITIATED`, `SummaryGenerated`, `INCIDENT_REPORT_RECEIVED`, `REFERRAL_DISPATCHED`, `REFERRAL_ACCEPTED`, `REFERRAL_DECLINED`, `REFERRAL_CANCELLED`, `RESOURCE_STATUS_UPDATED`, `PHYSICAL_RESOURCE_UNIT_UPDATED`, `BED_ALLOCATION_UPDATED`, `ENCOUNTER_UPDATED`, `PATIENT_MOVED`, `DOCTOR_SHIFT_UPDATED`, `DOCTOR_AVAILABILITY_UPDATED`, `DOCTOR_ASSIGNMENT_CREATED`, `DOCTOR_ASSIGNMENT_ACKNOWLEDGED`, `DOCTOR_ASSIGNMENT_DECLINED`, `DOCTOR_ASSIGNMENT_STARTED`, `DOCTOR_ASSIGNMENT_COMPLETED`, `CLINICAL_ASSESSMENT_SIGNED`, `SPECIALIST_CONSULTATION_REQUESTED`, `SPECIALIST_CONSULTATION_ASSIGNED`, `SPECIALIST_CONSULTATION_ACKNOWLEDGED`, `SPECIALIST_CONSULTATION_COMPLETED`, `CLINICAL_TRANSFER_AUTHORIZED`, `DoctorAssigned`, `PATIENT_ARRIVED`, `HANDOVER_GENERATED`, `HANDOVER_APPROVED`, `EMERGENCY_COMPLETED`, `PRESCRIPTION_RECORDED`, `PRESCRIPTION_UPDATED`, `MEDICATION_REMINDER_CREATED`, `MEDICATION_REMINDER_DUE`, `MEDICATION_REMINDER_UPDATED`, `MEDICATION_REMINDER_ACKNOWLEDGED`, `APPOINTMENT_CREATED`, `APPOINTMENT_UPDATED`, `CARE_NOTE_UPDATED`, `CARE_TASK_ASSIGNED`, `CARE_TASK_UPDATED`, `CARE_TASK_COMPLETED`.

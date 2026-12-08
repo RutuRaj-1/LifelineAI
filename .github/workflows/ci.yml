@@ -1,4 +1,4 @@
-name: CI
+name: LifeLine AI CI
 
 on:
   push:
@@ -14,30 +14,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: "pip"
-          cache-dependency-path: backend/requirements.txt
-      - name: Install dependencies
-        run: pip install -r backend/requirements.txt
-      - name: Verify Alembic migrations
-        run: alembic upgrade head
-      - name: Run tests
-        run: pytest backend -q
+      - run: pip install --upgrade pip
+      - run: pip install -r backend/requirements.txt pytest httpx
+      - run: python -m compileall -q backend/app ai
+      - run: python -m pytest backend/tests/test_migrations.py -v
+      - run: python -m pytest backend/tests -q
 
   frontend:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: "npm"
-          cache-dependency-path: frontend/package.json
-      - name: Install dependencies
-        working-directory: frontend
-        run: npm install
-      - name: Type-check
-        working-directory: frontend
-        run: npx tsc -b
-      - name: Build
-        working-directory: frontend
-        run: npm run build
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx tsc -b
+      - run: npx tsc -p tsconfig.app.json --noEmit --noUnusedLocals --noUnusedParameters
+      - run: npm run build

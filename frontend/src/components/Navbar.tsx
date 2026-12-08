@@ -8,20 +8,20 @@ export default function Navbar() {
   if (!me || location.pathname === "/") return null;
   return (
     <header className="sticky top-0 z-20 border-b border-navy-900/10 bg-navy-700 text-white shadow-sm">
-      <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-3">
-        <div className="flex items-center gap-3">
-          <span className="text-xl" aria-hidden>🫀</span>
-          <div>
-            <span className="font-display text-lg font-bold tracking-tight">LifeLine AI</span>
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          <span className="text-xl shrink-0" aria-hidden>🫀</span>
+          <div className="truncate">
+            <span className="font-display text-base sm:text-lg font-bold tracking-tight">LifeLine AI</span>
             <span className="ml-2 hidden pill bg-white/10 text-white/80 uppercase text-[10px] tracking-wider sm:inline-flex">
               {me.staff_role ? `${me.role} · ${me.staff_role}` : me.role}
             </span>
           </div>
-          <div className="ml-2">
+          <div className="ml-1 sm:ml-2 shrink-0">
             <ConnectionStatusBadge />
           </div>
         </div>
-        <nav className="flex items-center gap-4 text-sm">
+        <nav className="flex flex-wrap items-center gap-2.5 sm:gap-4 text-xs sm:text-sm">
           <NavLink
             to={ROLE_HOME[me.role]}
             end

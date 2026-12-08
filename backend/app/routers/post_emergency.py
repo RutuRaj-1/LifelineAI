@@ -37,7 +37,7 @@ from ..schemas import (
     MedicationReconciliationVerifyIn,
 )
 from ..security import current_user, require_clinical_authority
-from ..services import access_service, document_ingestion_service, post_emergency_service, storage
+from ..services import access_service, document_ingestion_service, post_emergency_service, storage, upload_security
 
 router = APIRouter(prefix="/emergency", tags=["Post-Emergency Continuity"])
 ALLOWED_EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".txt"}
@@ -235,6 +235,7 @@ def verify_outcome(
         outcome_id,
         user,
         verification_notes=data.verification_notes if data else None,
+        confirm_physical_departure=data.confirm_physical_departure if data else None,
     )
     return _serialize_outcome(outcome)
 
@@ -293,13 +294,14 @@ async def upload_discharge_document(
     )
     encounter = post_emergency_service._active_case_encounter(db, case_id)
 
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in ALLOWED_EXTS:
-        raise HTTPException(400, f"Unsupported file extension {ext}")
-
     data = await file.read()
-    if len(data) > MAX_FILE_BYTES:
-        raise HTTPException(413, "File exceeds 10MB limit")
+    upload_security.validate_document_upload(
+        file.filename,
+        data,
+        ALLOWED_EXTS,
+        max_bytes=MAX_FILE_BYTES,
+        ext_error_code=400,
+    )
 
     saved_path, storage_url = storage.save_report_file(
         case.patient_id, file.filename or "discharge_doc.pdf", data

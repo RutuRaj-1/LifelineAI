@@ -9,7 +9,6 @@ import {
   Firestore, 
   doc, 
   setDoc, 
-  getDoc, 
   collection, 
   onSnapshot, 
   query, 

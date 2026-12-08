@@ -880,12 +880,14 @@ class EmergencyOutcomeCreate(BaseModel):
     transferred_to_facility: str | None = None
     encounter_id: int | None = None
     outcome_at: datetime | None = None
+    confirm_physical_departure: bool | None = None
     idempotency_key: str | None = None
 
 
 class EmergencyOutcomeVerifyIn(BaseModel):
     approved: bool = True
     verification_notes: str | None = None
+    confirm_physical_departure: bool | None = None
 
 
 class EmergencyOutcomeAmend(BaseModel):
@@ -895,6 +897,7 @@ class EmergencyOutcomeAmend(BaseModel):
     transferred_to_facility: str | None = None
     encounter_id: int | None = None
     amendment_reason: str = Field(..., min_length=3)
+    confirm_physical_departure: bool | None = None
     idempotency_key: str | None = None
 
 

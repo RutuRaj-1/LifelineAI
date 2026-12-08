@@ -9,4 +9,11 @@ export default defineConfig({
             "/ws": { target: "ws://127.0.0.1:8000", ws: true },
         },
     },
+    preview: {
+        port: 4173,
+        proxy: {
+            "/api": "http://127.0.0.1:8000",
+            "/ws": { target: "ws://127.0.0.1:8000", ws: true },
+        },
+    },
 });

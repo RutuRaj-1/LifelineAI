@@ -88,10 +88,8 @@ async def execute_ai_task(task_id: int) -> None:
         # Revalidate requester access before running (including grant-scoped candidate hospitals)!
         if t.requested_by_user_id and c:
             u = db.get(User, t.requested_by_user_id)
-            if not u:
+            if not u or u.role == "admin":
                 ok_req = False
-            elif u.role == "admin":
-                ok_req = True
             elif u.role == "hospital" and t.recipient_hospital_id and c.hospital_id != t.recipient_hospital_id:
                 ok_req = (
                     u.hospital_id == t.recipient_hospital_id
@@ -206,3 +204,45 @@ def enqueue_case_intelligence(
 def start_case(case_id: int) -> None:
     """Non-blocking SOS background intelligence hook (PATH_A_SOS)."""
     enqueue_case_intelligence(case_id, workflow_path="PATH_A_SOS", operation_type="SOS_CONTEXT")
+
+
+def recover_interrupted_tasks(db=None, *, spawn_pending: bool = True) -> dict[str, int]:
+    """Recover QUEUED/RUNNING AiIntelligenceTask rows left incomplete by an abrupt restart without duplicating rows."""
+    own_session = db is None
+    sess = db if db is not None else SessionLocal()
+    requeued = 0
+    failed = 0
+    to_spawn: list[int] = []
+    try:
+        interrupted = (
+            sess.query(AiIntelligenceTask)
+            .filter(AiIntelligenceTask.task_status.in_(["QUEUED", "RUNNING"]))
+            .order_by(AiIntelligenceTask.id.asc())
+            .all()
+        )
+        for t in interrupted:
+            if t.task_status == "RUNNING":
+                if (t.attempt_count or 0) >= 2:
+                    t.task_status = "FAILED"
+                    t.error_code = "PROCESS_INTERRUPTED"
+                    t.error_detail = "Task exceeded retry budget across process restart."
+                    t.completed_at = utc_now()
+                    failed += 1
+                    continue
+                t.task_status = "QUEUED"
+                t.error_code = "RECOVERED_AFTER_INTERRUPT"
+                t.error_detail = "Re-queued automatically after worker interruption."
+            requeued += 1
+            to_spawn.append(t.id)
+        if own_session:
+            sess.commit()
+        else:
+            sess.flush()
+    finally:
+        if own_session:
+            sess.close()
+
+    if spawn_pending:
+        for tid in to_spawn:
+            spawn(execute_ai_task(tid))
+    return {"requeued": requeued, "failed": failed}

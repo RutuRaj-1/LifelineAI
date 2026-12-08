@@ -58,7 +58,15 @@ def save_emergency_audio(case_id: int, filename: str, data: bytes) -> tuple[Path
 
 
 def local_path(ref: str) -> Path | None:
-    return Path(get_settings().upload_dir) / ref.removeprefix("local://") if ref.startswith("local://") else None
+    if not ref or not ref.startswith("local://"):
+        return None
+    s = get_settings()
+    base = Path(s.upload_dir).resolve()
+    rel = ref.removeprefix("local://").lstrip("/\\")
+    candidate = (base / rel).resolve()
+    if not candidate.is_relative_to(base):
+        return None
+    return candidate
 
 
 def _firebase_bucket():
@@ -80,15 +88,14 @@ def _firebase_bucket():
 
 def firebase_signed_url(ref: str) -> str:
     from datetime import timedelta
+    from fastapi import HTTPException, status
 
-    s = get_settings()
     try:
         blob_path = ref.split("/", 3)[3] if ref.startswith("gs://") else ref
         blob = _firebase_bucket().blob(blob_path)
         return blob.generate_signed_url(expiration=timedelta(minutes=10))
-    except Exception:
-        # Fallback to direct public Firebase Storage URL format
-        raw_path = ref.split("/", 3)[3] if ref.startswith("gs://") else ref
-        encoded_path = raw_path.replace("/", "%2F")
-        bucket = s.firebase_storage_bucket or "lifeline-ai-cdabc.firebasestorage.app"
-        return f"https://firebasestorage.googleapis.com/v0/b/{bucket}/o/{encoded_path}?alt=media"
+    except Exception as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Remote encrypted file signing is unavailable; never exposing unauthenticated storage URLs.",
+        ) from exc

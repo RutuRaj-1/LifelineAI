@@ -324,7 +324,7 @@ def get_current_handover(
     c = db.get(EmergencyCase, case_id)
     if not c:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found")
-    if user.role != "admin" and not can_access_case(db, user, c, patient_scope="CARE_CONTINUITY_READ"):
+    if not can_access_case(db, user, c, patient_scope="CARE_CONTINUITY_READ"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed to view clinical handover")
 
     # If case has current_handover_id, return it
@@ -356,7 +356,7 @@ def get_handover_version(
     h = db.get(ClinicalHandover, handover_id)
     if not h or h.emergency_case_id != case_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Clinical handover not found")
-    if user.role != "admin" and not can_access_case(db, user, h.emergency_case, patient_scope="CARE_CONTINUITY_READ"):
+    if not can_access_case(db, user, h.emergency_case, patient_scope="CARE_CONTINUITY_READ"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed to view this clinical handover")
     view_role = "family" if (user.role in ("patient", "family") and h.emergency_case.patient.user_id != user.id) else user.role
     return clinical_handover_dict(h, role=view_role)
@@ -671,9 +671,7 @@ def download_audio_incident(
     case = rep.emergency_case
 
     authorized = False
-    if user.role == "admin":
-        authorized = True
-    elif user.role in ("patient", "family", "doctor"):
+    if user.role in ("patient", "family", "doctor"):
         authorized = can_access_case(db, user, case, patient_scope="EMERGENCY_STATUS_READ")
     elif user.role == "hospital":
         from ..services import institution_access_service

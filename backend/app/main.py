@@ -38,7 +38,7 @@ async def lifespan(_: FastAPI):
     import asyncio
 
     from .services import reminder_service
-    from .services.runner import bind_loop, unbind_loop
+    from .services.runner import bind_loop, recover_interrupted_tasks, unbind_loop
 
     # In development/test environments, auto-create tables if running without migrations
     if settings.app_env in ("development", "test"):
@@ -49,6 +49,7 @@ async def lifespan(_: FastAPI):
     bind_loop(asyncio.get_running_loop())
     worker_task = None
     if settings.app_env != "test":
+        recover_interrupted_tasks(spawn_pending=True)
         worker_task = asyncio.create_task(reminder_service.reminder_worker_loop(interval_seconds=30))
     try:
         yield
@@ -76,12 +77,29 @@ app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in settings.co
 @app.get("/health", tags=["System"])
 @app.get("/api/health", tags=["System"])
 def health():
+    from pathlib import Path
+
     db_ok = check_db_health()
+    upload_path = Path(settings.upload_dir)
+    try:
+        upload_path.mkdir(parents=True, exist_ok=True)
+        storage_ok = upload_path.is_dir()
+    except Exception:
+        storage_ok = False
+
+    core_ok = db_ok and storage_ok
     return {
-        "status": "ok" if db_ok else "degraded",
+        "status": "ok" if core_ok else "degraded",
         "service": "lifeline-ai-backend",
         "version": app.version,
         "database": "connected" if db_ok else "unreachable",
+        "storage": "ready" if storage_ok else "unavailable",
+        "capabilities": {
+            "ai_provider": "configured" if bool(settings.openai_api_key.strip()) else "deterministic_fallback",
+            "maps": "configured" if bool(settings.google_maps_api_key.strip()) else "haversine_fallback",
+            "storage_backend": settings.storage_backend,
+            "sms_push": "mocked_in_app_only",
+        },
     }
 
 

@@ -26,7 +26,7 @@ from ..schemas import (
     StaffMembershipRoleUpdateIn,
 )
 from ..security import hash_password
-from . import institution_access_service, storage
+from . import institution_access_service, storage, upload_security
 
 ALLOWED_EVIDENCE_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".txt"}
 MAX_EVIDENCE_BYTES = 15 * 1024 * 1024
@@ -701,14 +701,13 @@ def submit_doctor_credential(
     if evidence_bytes is not None:
         if len(evidence_bytes) == 0:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Uploaded credential evidence file cannot be empty.")
-        if len(evidence_bytes) > MAX_EVIDENCE_BYTES:
-            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Credential evidence file exceeds 15 MB limit.")
-        ext = Path(evidence_filename or "").suffix.lower()
-        if ext not in ALLOWED_EVIDENCE_EXTENSIONS:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                f"Unsupported file extension '{ext or 'none'}'. Allowed: {', '.join(sorted(ALLOWED_EVIDENCE_EXTENSIONS))}.",
-            )
+        ext = upload_security.validate_document_upload(
+            evidence_filename,
+            evidence_bytes,
+            ALLOWED_EVIDENCE_EXTENSIONS,
+            max_bytes=MAX_EVIDENCE_BYTES,
+            ext_error_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        )
         _, rel_evidence_ref = storage.save_doctor_credential_evidence(doc.id, evidence_filename or f"evidence{ext}", evidence_bytes)
         saved_filename = evidence_filename or f"credential{ext}"
 

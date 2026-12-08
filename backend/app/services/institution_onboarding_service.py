@@ -22,7 +22,7 @@ from ..schemas import (
     HospitalApplicationUpdateIn,
 )
 from ..security import hash_password
-from . import institution_access_service, storage
+from . import institution_access_service, storage, upload_security
 
 logger = logging.getLogger(__name__)
 
@@ -269,15 +269,13 @@ def upload_verification_document(
         )
     if not file_bytes:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Uploaded verification document cannot be empty.")
-    if len(file_bytes) > MAX_DOC_BYTES:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Verification document exceeds 15 MB limit.")
-
-    ext = Path(original_filename or "").suffix.lower()
-    if ext not in ALLOWED_DOC_EXTENSIONS:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            f"Unsupported file extension '{ext or 'none'}'. Allowed: {', '.join(sorted(ALLOWED_DOC_EXTENSIONS))}.",
-        )
+    ext = upload_security.validate_document_upload(
+        original_filename,
+        file_bytes,
+        ALLOWED_DOC_EXTENSIONS,
+        max_bytes=MAX_DOC_BYTES,
+        ext_error_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+    )
 
     _, storage_ref = storage.save_institutional_document(app.id, original_filename or f"doc{ext}", file_bytes)
     now = utc_now()

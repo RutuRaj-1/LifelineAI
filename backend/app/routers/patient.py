@@ -26,7 +26,7 @@ from ..models import (
 )
 from ..schemas import PatientClinicalFactUpdate, PatientSelfFactCreate, PatientUpdate
 from ..security import can_access_patient, current_user, require_roles
-from ..services import access_service, document_ingestion_service, prescription_service, storage
+from ..services import access_service, document_ingestion_service, prescription_service, storage, upload_security
 from ..services.serialize import fact_dict, patient_dict, report_dict
 
 router = APIRouter(tags=["Patient & Reports"])
@@ -990,12 +990,8 @@ def upload_report(
     db: Session = Depends(get_db),
 ):
     p = _resolve_target_patient(db, user, patient_id, "MEDICAL_REPORT_UPLOAD")
-    ext = "." + (file.filename or "").rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else ""
-    if ext not in ALLOWED:
-        raise HTTPException(415, f"Unsupported file type. Allowed: {', '.join(sorted(ALLOWED))}")
     data = file.file.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise HTTPException(413, "File too large (max 10 MB)")
+    upload_security.validate_document_upload(file.filename, data, ALLOWED, max_bytes=MAX_BYTES)
     path, ref = storage.save_report_file(p.id, file.filename or "report", data)
     r = MedicalReport(
         patient_id=p.id,

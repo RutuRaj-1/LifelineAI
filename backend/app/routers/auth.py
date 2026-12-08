@@ -1,6 +1,8 @@
+from collections import defaultdict
 import secrets
+import time
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -9,6 +11,26 @@ from ..schemas import LoginIn, RegisterIn
 from ..security import create_token, current_user, hash_password, verify_password
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+_FAILED_LOGIN_WINDOW_SECS = 300.0
+_MAX_FAILED_LOGINS = 10
+_failed_login_attempts: dict[str, list[float]] = defaultdict(list)
+
+
+def _prune_and_check_rate_limit(key: str) -> None:
+    now = time.monotonic()
+    recent = [ts for ts in _failed_login_attempts.get(key, ()) if now - ts <= _FAILED_LOGIN_WINDOW_SECS]
+    if recent:
+        _failed_login_attempts[key] = recent
+    else:
+        _failed_login_attempts.pop(key, None)
+    if len(_failed_login_attempts) > 4096:
+        _failed_login_attempts.clear()
+    if len(recent) >= _MAX_FAILED_LOGINS:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many consecutive failed sign-in attempts. Please wait a few minutes before retrying.",
+        )
 
 
 def user_dict(db: Session, u: User) -> dict:
@@ -75,10 +97,17 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
 
 
 @router.post("/login")
-def login(body: LoginIn, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == body.email.lower()).first()
+def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
+    email_norm = body.email.lower().strip()
+    client_host = request.client.host if request.client else "unknown"
+    rate_key = f"{email_norm}:{client_host}"
+    _prune_and_check_rate_limit(rate_key)
+
+    user = db.query(User).filter(User.email == email_norm).first()
     if not user or not verify_password(body.password, user.password_hash):
+        _failed_login_attempts[rate_key].append(time.monotonic())
         raise HTTPException(401, "Incorrect e-mail or password")
+    _failed_login_attempts.pop(rate_key, None)
     return {"access_token": create_token(user), "user": user_dict(db, user)}
 
 

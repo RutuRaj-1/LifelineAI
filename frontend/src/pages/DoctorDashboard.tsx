@@ -5,7 +5,6 @@ import {
   CaseDetail,
   ClinicalHandoverItem,
   EligibleHospitalItem,
-  EmergencyType,
   IncidentReportItem,
   ReferralEligibilityResponse,
   ReferralItem,
@@ -124,7 +123,7 @@ export default function DoctorDashboard() {
   const [medRecs, setMedRecs] = useState<MedicationReconciliationItem[]>([]);
   const [newMedName, setNewMedName] = useState("");
   const [newMedDosage, setNewMedDosage] = useState("");
-  const [newMedFreq, setNewMedFreq] = useState("Daily");
+  const [newMedFreq] = useState("Daily");
   const [newMedAction, setNewMedAction] = useState("CONTINUE");
   const [newMedIndication, setNewMedIndication] = useState("");
   const [addingMedRec, setAddingMedRec] = useState(false);

@@ -42,10 +42,17 @@ class Settings(BaseSettings):
         is_production = self.app_env.lower() in ("production", "prod")
 
         if is_production:
-            if self.jwt_secret in (DEFAULT_DEV_JWT_SECRET, "change-me-in-production", ""):
+            disallowed_secrets = {
+                DEFAULT_DEV_JWT_SECRET,
+                "lifeline-dev-secret-key-min-32-chars-long-abc123-secure",
+                "REPLACE_WITH_SECURE_RANDOM_32_BYTE_SECRET",
+                "change-me-in-production",
+                "",
+            }
+            if self.jwt_secret in disallowed_secrets:
                 raise ValueError(
                     "Production environment requires a custom, non-default JWT_SECRET. "
-                    "Do not use development placeholders in production."
+                    "Do not use development or template placeholders in production."
                 )
             if secret_bytes < 32:
                 raise ValueError(
