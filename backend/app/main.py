@@ -1,12 +1,14 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import models  # noqa: F401 - registers models on Base.metadata
 from .config import get_settings
 from .db import Base, check_db_health, engine
+from .security import current_user
+from .services import maps
 from .routers import (
     admin,
     ai_routes,
@@ -79,14 +81,20 @@ app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in settings.co
 def health():
     from pathlib import Path
 
+    cur = get_settings()
     db_ok = check_db_health()
-    upload_path = Path(settings.upload_dir)
+    upload_path = Path(cur.upload_dir)
     try:
         upload_path.mkdir(parents=True, exist_ok=True)
         storage_ok = upload_path.is_dir()
     except Exception:
         storage_ok = False
 
+    maps_cap = (
+        "geoapify_routing"
+        if cur.geoapify_api_key.strip()
+        else ("google_distance_matrix" if cur.google_maps_api_key.strip() else "haversine_fallback")
+    )
     core_ok = db_ok and storage_ok
     return {
         "status": "ok" if core_ok else "degraded",
@@ -95,12 +103,28 @@ def health():
         "database": "connected" if db_ok else "unreachable",
         "storage": "ready" if storage_ok else "unavailable",
         "capabilities": {
-            "ai_provider": "configured" if bool(settings.openai_api_key.strip()) else "deterministic_fallback",
-            "maps": "configured" if bool(settings.google_maps_api_key.strip()) else "haversine_fallback",
-            "storage_backend": settings.storage_backend,
+            "ai_provider": "configured" if bool(cur.openai_api_key.strip()) else "deterministic_fallback",
+            "maps": maps_cap,
+            "storage_backend": cur.storage_backend,
             "sms_push": "mocked_in_app_only",
         },
     }
+
+
+@app.get("/api/maps/geocode")
+async def geocode_location(
+    q: str = Query(..., min_length=3, max_length=240, description="Address or place query"),
+    _: models.User = Depends(current_user),
+):
+    """Resolves an address into coordinates via configured Geoapify Geocoding API without leaking API keys."""
+    result = await maps.geocode_address(q)
+    if not result:
+        return {
+            "available": False,
+            "provider": "UNAVAILABLE",
+            "detail": "Geocoding unavailable (provider unconfigured or address not matched).",
+        }
+    return result
 
 
 for r in (

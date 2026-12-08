@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"
     openai_embedding_model: str = "text-embedding-3-small"
 
+    geoapify_api_key: str = ""
     google_maps_api_key: str = ""
     storage_backend: str = "local"  # local | firebase
     upload_dir: str = str(ROOT / "backend" / "uploads")

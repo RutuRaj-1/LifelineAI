@@ -3,7 +3,7 @@
 > **Core Principle:** *Move Information Before the Patient, Not After.*  
 > **System Category:** Agentic AI-Powered Emergency Healthcare Readiness, Referral Coordination & Clinical Continuity Platform  
 > **Repository:** `https://github.com/RutuRaj-1/LifelineAI.git` (`main` branch, Zero-Docker native runtime)  
-> **API Version:** `0.6.0` | **Status:** Development Series 2.0 — Final Audit, Security Hardening & Full-Lifecycle Acceptance (**Prompt 11/11 Complete**: `133/134` Backend Tests Passing + `1` Env-Gated PG Skip, Playwright Chromium E2E Passing across 14 Viewport Checks, Strict TypeScript Build Passing)
+> **API Version:** `0.6.0` | **Status:** Development Series 2.0 — Final Audit, Security Hardening & Full-Lifecycle Acceptance (**Prompt 11/11 Complete**: `134/135` Backend Tests Passing + `1` Env-Gated PG Skip, Playwright Chromium E2E Passing across 14 Viewport Checks, Live Geoapify Routing/Geocoding Integrated, Strict TypeScript Build Passing)
 
 ---
 
@@ -640,9 +640,10 @@ flowchart LR
 
 ## 20. Final Verification Metrics & Codebase Telemetry
 
-- **Codebase Footprint:** **18** FastAPI router modules exposing **297** `/api/*` endpoints (plus `/health` and `/ws`), **37** backend domain services, **63** declarative ORM models (**64** SQLite/PostgreSQL tables at Alembic head `014_post_emergency_continuity`), **14** reversible Alembic revisions (`001–014`), and **33** automated pytest suites + **1** Playwright E2E acceptance runner (`e2e_acceptance_playwright.py`).
+- **Codebase Footprint:** **18** FastAPI router modules exposing **298** `/api/*` endpoints (plus `/health` and `/ws`), **37** backend domain services, **63** declarative ORM models (**64** SQLite/PostgreSQL tables at Alembic head `014_post_emergency_continuity`), **14** reversible Alembic revisions (`001–014`), and **33** automated pytest suites + **1** Playwright E2E acceptance runner (`e2e_acceptance_playwright.py`).
 - **Verification Results:**
-  - `python -m pytest backend/tests -v`: **133 passed, 1 skipped** (`test_prompt11_postgresql_concurrency.py` cleanly skipped when live PostgreSQL `DATABASE_URL` is absent locally).
+  - `python -m pytest backend/tests -q`: **134 passed, 1 skipped** (`test_prompt11_postgresql_concurrency.py` cleanly skipped when live PostgreSQL `DATABASE_URL` is absent locally).
+  - Live Geoapify integration (`GEOAPIFY_API_KEY` configured in local gitignored `.env`): Geoapify Routing (`ROUTE_DISTANCE`, `GEOAPIFY_ROUTING`) and Geocoding (`GEOAPIFY_GEOCODING`, `/api/maps/geocode`) verified live alongside offline fallbacks.
   - `python backend/tests/e2e_acceptance_playwright.py`: **PASSED** (`0` page errors, `0` console errors, `0` server 5xx, `0` horizontal overflow across `14/14` desktop `1440px`, tablet `768px`, and mobile `375px` checks).
   - Clean Zero-Seed Database (`backend/lifeline.db`): **64** tables at `014_post_emergency_continuity`, **0** business rows.
   - Secret Scan: **0** committed API keys or private credentials; `npm audit`: **11** transitive/dev advisories (`0` critical).

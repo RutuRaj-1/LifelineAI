@@ -18,7 +18,8 @@ Copy `.env.example` to `.env` and configure per environment:
 | `STORAGE_BACKEND` | `local` | Keep `local` unless Firebase Admin SDK credentials + signed URL workflow are provisioned |
 | `REDIS_URL` | Optional (`redis://localhost:6379/0`) | Optional; automatically falls back to in-process cache if unreachable |
 | `OPENAI_API_KEY` | Optional | Optional; enables `CONFIGURED_LLM` mode; omits safely to `DETERMINISTIC_FALLBACK` |
-| `GOOGLE_MAPS_API_KEY` | Optional | Optional; omits safely to haversine `STRAIGHT_LINE_DISTANCE` or `UNAVAILABLE` |
+| `GEOAPIFY_API_KEY` | Optional (configured in local `.env`) | Preferred road routing & geocoding provider (`GEOAPIFY_ROUTING` / `GEOAPIFY_GEOCODING`) |
+| `GOOGLE_MAPS_API_KEY` | Optional | Fallback routing provider if `GEOAPIFY_API_KEY` is unset; else haversine `STRAIGHT_LINE_DISTANCE` |
 
 ---
 

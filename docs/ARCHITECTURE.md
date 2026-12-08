@@ -18,7 +18,7 @@ flowchart TB
         ADM["/admin · Onboarding & Credential Verification (No PHI)"]
     end
 
-    subgraph API["FastAPI Backend (backend/app/main.py — 297 /api routes, /health, /ws)"]
+    subgraph API["FastAPI Backend (backend/app/main.py — 298 /api routes, /health, /ws)"]
         AUTH["Auth + RBAC + Rate Limit (security.py, auth.py)"]
         SEC["Access & Scoped Sharing (access_service.py, emergency_sharing_service.py)"]
         CORE["Domain Services (37 modules: referrals, beds, encounters, doctors, continuity)"]

@@ -10,6 +10,8 @@ sys.path.insert(0, str(ROOT / "backend"))
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{ROOT / 'backend' / 'test.db'}")
 os.environ.setdefault("UPLOAD_DIR", str(TEST_UPLOAD_DIR))
 os.environ.setdefault("JWT_SECRET", "lifeline-test-secret-key-min-32-chars-long-abc123-secure")
+os.environ["GEOAPIFY_API_KEY"] = ""
+os.environ["GOOGLE_MAPS_API_KEY"] = ""
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

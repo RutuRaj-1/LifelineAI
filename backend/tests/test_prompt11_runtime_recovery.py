@@ -27,7 +27,7 @@ from app.models import (
     User,
 )
 from app.security import create_token, hash_password
-from app.services import reminder_service, runner
+from app.services import maps, reminder_service, runner
 
 
 def _auth(tok: str) -> dict[str, str]:
@@ -297,3 +297,39 @@ def test_measured_core_endpoint_benchmarks(client):
     assert login_ms < 5000
     assert sos_ms < 5000
     assert discover_ms < 5000
+
+
+def test_geoapify_routing_and_geocoding_fallback(client, monkeypatch):
+    from app.config import get_settings
+
+    # Verify /api/maps/geocode requires authentication
+    assert client.get("/api/maps/geocode?q=Pune").status_code == 401
+
+    u = uuid.uuid4().hex[:6]
+    with SessionLocal() as db:
+        usr = User(email=f"geo_{u}@example.com", password_hash="h", full_name="Geo User", role="patient")
+        db.add(usr)
+        db.commit()
+        tok = create_token(usr)
+
+    # Without provider key -> honest UNAVAILABLE response
+    no_key = client.get("/api/maps/geocode?q=Ruby+Hall+Pune", headers=_auth(tok))
+    assert no_key.status_code == 200
+    assert no_key.json()["available"] is False
+
+    # With Geoapify key configured & deterministic mocked provider response
+    s = get_settings()
+    monkeypatch.setattr(s, "geoapify_api_key", "unit-test-geoapify-key")
+
+    async def _fake_route(lat1, lng1, lat2, lng2, api_key):
+        assert api_key == "unit-test-geoapify-key"
+        return 3.42, 9
+
+    monkeypatch.setattr(maps, "_geoapify_route", _fake_route)
+    est = asyncio.run(maps.estimate_travel(18.5204, 73.8567, 18.5314, 73.8446))
+    assert est["available"] is True
+    assert est["distance_type"] == "ROUTE_DISTANCE"
+    assert est["eta_source"] == "GEOAPIFY_ROUTING"
+    assert est["route_distance_km"] == 3.42
+    assert est["eta_minutes"] == 9
+    assert client.get("/health").json()["capabilities"]["maps"] == "geoapify_routing"

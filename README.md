@@ -4,7 +4,7 @@
 
 [![Event Verification](https://img.shields.io/badge/Off%20Campus%20Code-2J3A5Z-blue?style=for-the-badge&logo=github)](https://github.com/RutuRaj-1/LifelineAI)
 [![Build Status](https://img.shields.io/badge/Build-Passing-emerald?style=for-the-badge&logo=githubactions)](https://github.com/RutuRaj-1/LifelineAI)
-[![Tests Passing](https://img.shields.io/badge/Tests-133%20Passed%20%7C%201%20PG%20Skip-success?style=for-the-badge&logo=pytest)](https://github.com/RutuRaj-1/LifelineAI)
+[![Tests Passing](https://img.shields.io/badge/Tests-134%20Passed%20%7C%201%20PG%20Skip-success?style=for-the-badge&logo=pytest)](https://github.com/RutuRaj-1/LifelineAI)
 [![Frontend](https://img.shields.io/badge/Frontend-React%2018%20%7C%20TypeScript%20%7C%20Vite-61DAFB?style=for-the-badge&logo=react)](https://github.com/RutuRaj-1/LifelineAI)
 [![Backend](https://img.shields.io/badge/Backend-FastAPI%20%7C%20Python%203.14-009688?style=for-the-badge&logo=fastapi)](https://github.com/RutuRaj-1/LifelineAI)
 [![Architecture](https://img.shields.io/badge/AI%20Governance-Non--Diagnostic%20RAG-indigo?style=for-the-badge&logo=openai)](https://github.com/RutuRaj-1/LifelineAI)
@@ -221,7 +221,7 @@ pytest backend/tests -v
 ```
 
 ```
-133 passed, 1 skipped (live PostgreSQL concurrency suite skipped locally when Postgres is absent) across 33 pytest modules + Playwright Chromium E2E acceptance (0 page errors, 0 5xx)
+134 passed, 1 skipped (live PostgreSQL concurrency suite skipped locally when Postgres is absent) across 33 pytest modules + Playwright Chromium E2E acceptance (0 page errors, 0 5xx)
 ```
 
 - **Frontend Compilation:** `npx tsc -p tsconfig.app.json --noEmit --noUnusedLocals --noUnusedParameters` & `npm run build` pass with **0 errors** (68 modules).
@@ -258,7 +258,7 @@ LifeLineAI/
 │   │   ├── models.py                # Complete SQLAlchemy relational domain models
 │   │   ├── schemas.py               # Pydantic v2 data validation schemas
 │   │   ├── security.py              # JWT authentication, sub-role RBAC & clinical credential dependencies
-│   │   ├── routers/                 # 18 modular API controllers (297 /api routes across Patient, Households, Family Care, Onboarding, Staff, Admin, Doctor, Coordination, Hospital, Inventory, Encounters, Referrals, AI, Post-Emergency Continuity)
+│   │   ├── routers/                 # 18 modular API controllers (298 /api routes across Patient, Households, Family Care, Onboarding, Staff, Admin, Doctor, Coordination, Hospital, Inventory, Encounters, Referrals, AI, Post-Emergency Continuity)
 │   │   └── services/                # 37 domain business-logic, security, upload validation, RAG/AI, scheduling & continuity modules
 │   ├── tests/                       # 33 pytest modules + Playwright Chromium E2E acceptance runner (`e2e_acceptance_playwright.py`)
 │   └── requirements.txt             # Python dependencies

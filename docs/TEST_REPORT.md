@@ -4,7 +4,7 @@
 
 | Suite / Check | Command Executed | Observed Result | Scope & Conditions |
 |---|---|---|---|
-| **Backend Automated Test Suite** | `python -m pytest backend/tests -v --tb=short` | **133 passed, 1 skipped** (1644 warnings, `124.08s`) | 33 `test_*.py` modules on isolated `backend/test.db` SQLite + `backend/.test_uploads/` |
+| **Backend Automated Test Suite** | `python -m pytest backend/tests -q --tb=short` | **134 passed, 1 skipped** (1649 warnings, `119.65s`) | 33 `test_*.py` modules on isolated `backend/test.db` SQLite + `backend/.test_uploads/` |
 | **PostgreSQL Row-Lock Concurrency Suite** | `backend/tests/test_prompt11_postgresql_concurrency.py` | **1 skipped** (`NOT_EXECUTED` locally) | Live `psql` CLI / PostgreSQL instance and Windows `psycopg2` wheel unavailable locally |
 | **Alembic Migration Chain (`001`–`014`)** | `backend/tests/test_migrations.py::test_alembic_upgrade_and_downgrade_full_chain` + E2E clean `alembic upgrade head` | **PASSED** (`100%`) | Verified full upgrade (`001 -> 014`), downgrade to `base`, and re-upgrade |
 | **Playwright Chromium Browser E2E** | `python backend/tests/e2e_acceptance_playwright.py` | **PASSED** (`0` page errors, `0` console errors, `0` server 5xx, `0` overflow across 14 checks) | Live native `uvicorn` + `vite preview` + clean Alembic + CLI `create-admin` across `/`, `/admin`, `/family`, `/patient/emergency/1`, `/hospital`, `/doctor` at `1440x900`, `768x1024`, `375x812` |
@@ -26,10 +26,11 @@
    - Executable (`MZ`, `\x7fELF`) and active HTML/SVG XSS script payloads disguised as `.pdf`/`.txt`/`.webm` rejected `HTTP 415` across reports, audio incidents, and onboarding verification docs.
    - Administrators blocked `HTTP 403` / `PermissionError` from clinical handovers, handover detail records, emergency audio incidents, outcomes, and RAG evidence retrieval (`DbServices.load_authorized_evidence`).
    - `/health` & `/api/health` return DB + storage readiness and safe runtime `capabilities` without secrets.
-2. **`backend/tests/test_prompt11_runtime_recovery.py` (`4 passed`):**
+2. **`backend/tests/test_prompt11_runtime_recovery.py` (`5 passed`):**
    - `runner.recover_interrupted_tasks()` cleanly recovers interrupted `RUNNING` `AiIntelligenceTask` rows (`attempt_count < 2 -> QUEUED`, exhausted `-> FAILED`) without creating duplicate task rows or drafts.
    - `reminder_service.process_due_reminders()` maintains idempotent restart catch-up (`pass2["generated_occurrences"] == 0`) while keeping cancelled/discontinued schedules at `0` generated occurrences.
    - WebSocket `Hub` evaluates staff membership live per emit: suspending hospital staff immediately blocks subsequent WS event delivery (`TEST_AFTER_SUSPEND`).
+   - Geoapify Routing (`GEOAPIFY_ROUTING`), Geocoding (`GEOAPIFY_GEOCODING`), `/api/maps/geocode`, and honest `UNAVAILABLE` / Haversine fallbacks verified cleanly in-test and against live `.env` API key.
 3. **`backend/tests/test_prompt11_release_acceptance.py` (`1 passed`):**
    - Full clean-start lifecycle from CLI `create_platform_admin` -> hospital onboarding -> empty zero-seed departments/resources -> staff invites & doctor credential verification -> physical wards/rooms/beds -> household & dependent profile -> Episode 1 SOS -> discovery -> emergency sharing grant -> referral acceptance -> arrival -> ICU bed occupation -> doctor shift & availability -> assessment -> Six-Agent clinical context -> planned `TRANSFERRED` bed preservation vs `ADMITTED` bed preservation vs `DISCHARGED -> CLEANING` release -> discharge summary -> medication reconciliation -> follow-up -> Episode 2 longitudinal retrieval & immediate grant revocation -> SQLite `.backup()` + `PRAGMA integrity_check == 'ok'`.
 
