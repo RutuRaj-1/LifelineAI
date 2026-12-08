@@ -125,7 +125,13 @@ def process_report_document(
 
     chunk_items = chunk_pages(pages if pages else [(1, text)])
     s = get_settings()
-    embedder = get_embedder(s.openai_api_key, s.openai_embedding_model)
+    embedder = get_embedder(
+        s.openai_api_key,
+        s.openai_embedding_model,
+        provider=s.embedding_provider,
+        ollama_base_url=s.ollama_base_url,
+        ollama_model=s.ollama_embedding_model,
+    )
     vecs = None
     if chunk_items:
         try:

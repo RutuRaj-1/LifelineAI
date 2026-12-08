@@ -1,4 +1,4 @@
-"""Embedders. OpenAI when a key is configured, otherwise a deterministic hashing embedder (offline)."""
+"""Embedders. Hashing is the default offline provider; Ollama and OpenAI are optional."""
 from __future__ import annotations
 
 import hashlib
@@ -6,6 +6,7 @@ import re
 from typing import Callable, Optional
 
 import numpy as np
+import httpx
 
 CacheGet = Callable[[str], Optional[list]]
 CacheSet = Callable[[str, list], None]
@@ -55,9 +56,56 @@ class OpenAIEmbedder:
                     self._set(keys[i], v)
         return _norm(np.array(vecs, dtype="float32"))
 
+class OllamaEmbedder:
+    def __init__(self, base_url: str, model: str,
+                 cache_get: CacheGet | None = None, cache_set: CacheSet | None = None):
+        self.name = f"ollama:{model}"
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.dim = 768
+        self._get, self._set = cache_get, cache_set
 
-def get_embedder(api_key: str = "", model: str = "text-embedding-3-small", cache_get=None, cache_set=None):
-    if api_key:
+    def embed(self, texts: list[str]) -> np.ndarray:
+        vecs: list[list[float] | None] = []
+        for text in texts:
+            key = f"emb:{self.name}:{hashlib.sha1(text.encode()).hexdigest()}"
+            vec = self._get(key) if self._get else None
+            if vec is None:
+                response = httpx.post(
+                    self.base_url + "/api/embed",
+                    json={"model": self.model, "input": text},
+                    timeout=30,
+                )
+                response.raise_for_status()
+                embeddings = response.json().get("embeddings")
+                if not embeddings:
+                    raise RuntimeError("Ollama did not return embeddings")
+                vec = embeddings[0]
+                if self._set:
+                    self._set(key, vec)
+            vecs.append(vec)
+        if vecs:
+            self.dim = len(vecs[0])
+        return _norm(np.array(vecs, dtype="float32"))
+
+
+def get_embedder(
+    api_key: str = "",
+    model: str = "text-embedding-3-small",
+    cache_get=None,
+    cache_set=None,
+    *,
+    provider: str = "hashing",
+    ollama_base_url: str = "http://127.0.0.1:11434",
+    ollama_model: str = "nomic-embed-text",
+):
+    provider = provider.lower()
+    if provider == "ollama":
+        try:
+            return OllamaEmbedder(ollama_base_url, ollama_model, cache_get, cache_set)
+        except Exception:  # noqa: BLE001
+            pass
+    if provider == "openai" and api_key:
         try:
             return OpenAIEmbedder(api_key, model, cache_get, cache_set)
         except Exception:  # noqa: BLE001

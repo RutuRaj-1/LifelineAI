@@ -137,6 +137,27 @@ Family members and bystanders receive live transit updates, hospital destination
 | **AI / NLP** | LangGraph, FAISS, Tesseract OCR | Evidence citation, multi-agent coordination, and deterministic offline mode |
 | **Runtime Architecture** | **100% Native Runtime (Zero Docker)** | Clean, lightweight native system footprint with zero container dependencies |
 
+### Native PostgreSQL + Ollama runtime
+
+The local development default is Ollama with deterministic fallback. PostgreSQL can be configured as the application database at `lifeline_db`, with `lifeline_test_db` reserved for isolated concurrency tests:
+
+```powershell
+DATABASE_URL=postgresql+psycopg://lifeline_app:REPLACE_PASSWORD@127.0.0.1:5432/lifeline_db
+POSTGRES_TEST_URL=postgresql+psycopg://lifeline_app:REPLACE_PASSWORD@127.0.0.1:5432/lifeline_test_db
+LLM_PROVIDER=ollama
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=qwen2.5:1.5b
+EMBEDDING_PROVIDER=hashing
+```
+
+Run the backend with one worker:
+
+```powershell
+uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+No OpenAI key is required. Ollama and the chat model must be installed locally for genuine Ollama generation; otherwise the existing deterministic evidence-based fallback remains active. The frontend never calls Ollama directly.
+
 ---
 
 ### 🔥 Firebase & Cloud Firestore Integration

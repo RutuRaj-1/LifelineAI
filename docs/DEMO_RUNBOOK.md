@@ -12,6 +12,7 @@
 - **Environment:** Copy `.env.example` to `.env` if customizing settings. By default:
   - Database uses local SQLite (`backend/lifeline.db`)
   - Missing `OPENAI_API_KEY`, `GOOGLE_MAPS_API_KEY`, Redis, or Firebase Admin SDK gracefully operate in documented offline fallback / local modes without synthetic medical data fabrication.
+  - `LLM_PROVIDER=ollama` is the native local AI default. Install Ollama and pull `qwen2.5:1.5b`, or configure an already-installed model. OpenAI is optional.
 
 ---
 

@@ -232,7 +232,7 @@ def generate_context_draft(
         purpose=purpose,
         recipient_hospital_id=recipient_hospital_id,
         task_status="QUEUED",
-        generation_mode="CONFIGURED_LLM" if get_settings().openai_api_key else "DETERMINISTIC_FALLBACK",
+        generation_mode="DETERMINISTIC_FALLBACK",
         validation_status="PENDING",
         idempotency_key=idempotency_key,
         created_at=utc_now(),

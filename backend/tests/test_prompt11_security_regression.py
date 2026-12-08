@@ -243,7 +243,7 @@ def test_health_endpoints_expose_verified_capabilities_without_secrets(client):
         assert body["database"] in ("connected", "ok")
         assert body["storage"] in ("ready", "ok")
         caps = body["capabilities"]
-        assert caps["ai_provider"] in ("openai", "deterministic_fallback")
+        assert caps["ai_provider"] in ("ollama", "ollama_configured", "openai", "deterministic_fallback")
         assert caps["sms_push"] == "mocked_in_app_only"
         serialized = str(body).lower()
         assert "jwt_secret" not in serialized

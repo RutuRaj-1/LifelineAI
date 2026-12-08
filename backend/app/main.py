@@ -80,6 +80,7 @@ app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in settings.co
 @app.get("/api/health", tags=["System"])
 def health():
     from pathlib import Path
+    import httpx
 
     cur = get_settings()
     db_ok = check_db_health()
@@ -89,6 +90,19 @@ def health():
         storage_ok = upload_path.is_dir()
     except Exception:
         storage_ok = False
+
+    ollama_reachable = False
+    ollama_model_available = False
+    if cur.llm_provider.lower() == "ollama":
+        try:
+            with httpx.Client(timeout=2.0) as client:
+                response = client.get(cur.ollama_base_url.rstrip("/") + "/api/tags")
+                response.raise_for_status()
+                ollama_reachable = True
+                names = {item.get("name") for item in response.json().get("models", [])}
+                ollama_model_available = cur.ollama_model in names
+        except Exception:
+            ollama_reachable = False
 
     maps_cap = (
         "geoapify_routing"
@@ -103,7 +117,18 @@ def health():
         "database": "connected" if db_ok else "unreachable",
         "storage": "ready" if storage_ok else "unavailable",
         "capabilities": {
-            "ai_provider": "configured" if bool(cur.openai_api_key.strip()) else "deterministic_fallback",
+            "ai_provider": (
+                "ollama"
+                if cur.llm_provider.lower() == "ollama"
+                else ("openai" if cur.openai_api_key.strip() else "deterministic_fallback")
+            ),
+            "ollama": {
+                "configured": cur.llm_provider.lower() == "ollama",
+                "reachable": ollama_reachable,
+                "model": cur.ollama_model,
+                "model_available": ollama_model_available,
+            },
+            "fallback": "deterministic",
             "maps": maps_cap,
             "storage_backend": cur.storage_backend,
             "sms_push": "mocked_in_app_only",

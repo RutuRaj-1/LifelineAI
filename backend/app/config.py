@@ -26,6 +26,18 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"
     openai_embedding_model: str = "text-embedding-3-small"
 
+    llm_provider: str = "ollama"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen2.5:1.5b"
+    ollama_timeout_seconds: int = 120
+    ollama_temperature: float = 0
+    ollama_num_ctx: int = 2048
+    ollama_max_output_tokens: int = 768
+    llm_max_concurrent: int = 2
+    llm_retry_attempts: int = 2
+    embedding_provider: str = "hashing"
+    ollama_embedding_model: str = "nomic-embed-text"
+
     geoapify_api_key: str = ""
     google_maps_api_key: str = ""
     storage_backend: str = "local"  # local | firebase
@@ -39,6 +51,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_jwt_and_security(self) -> "Settings":
+        provider = self.llm_provider.strip().lower()
+        if provider not in {"ollama", "openai", "deterministic"}:
+            raise ValueError("LLM_PROVIDER must be one of: ollama, openai, deterministic")
+        if provider == "openai" and not self.openai_api_key.strip():
+            raise ValueError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
+        if self.ollama_timeout_seconds < 1:
+            raise ValueError("OLLAMA_TIMEOUT_SECONDS must be at least 1")
+        if self.ollama_num_ctx < 256:
+            raise ValueError("OLLAMA_NUM_CTX must be at least 256")
+        if self.llm_retry_attempts < 1:
+            raise ValueError("LLM_RETRY_ATTEMPTS must be at least 1")
         secret_bytes = len(self.jwt_secret.encode("utf-8"))
         is_production = self.app_env.lower() in ("production", "prod")
 

@@ -193,8 +193,31 @@ class SummaryAgent:
 
     agent_name = "SummaryAgent"
 
-    def __init__(self, rag: RagPipeline, api_key: str = "", model: str = ""):
-        self.rag, self.api_key, self.model = rag, api_key, model
+    def __init__(
+        self,
+        rag: RagPipeline,
+        api_key: str = "",
+        model: str = "",
+        provider: str = "",
+        ollama_base_url: str = "http://127.0.0.1:11434",
+        ollama_model: str = "qwen2.5:1.5b",
+        ollama_timeout_seconds: int = 120,
+        ollama_temperature: float = 0,
+        ollama_num_ctx: int = 2048,
+        ollama_max_output_tokens: int = 768,
+        llm_retry_attempts: int = 2,
+    ):
+        self.rag = rag
+        self.api_key = api_key
+        self.model = model
+        self.provider = provider
+        self.ollama_base_url = ollama_base_url
+        self.ollama_model = ollama_model
+        self.ollama_timeout_seconds = ollama_timeout_seconds
+        self.ollama_temperature = ollama_temperature
+        self.ollama_num_ctx = ollama_num_ctx
+        self.ollama_max_output_tokens = ollama_max_output_tokens
+        self.llm_retry_attempts = llm_retry_attempts
 
     async def run(self, s: dict[str, Any], svc: Services) -> dict[str, Any]:
         t0 = time.perf_counter()
@@ -214,6 +237,14 @@ class SummaryAgent:
             api_key=self.api_key,
             model=self.model,
             external_consent=consent,
+            provider=self.provider,
+            ollama_base_url=self.ollama_base_url,
+            ollama_model=self.ollama_model,
+            ollama_timeout_seconds=self.ollama_timeout_seconds,
+            ollama_temperature=self.ollama_temperature,
+            ollama_num_ctx=self.ollama_num_ctx,
+            ollama_max_output_tokens=self.ollama_max_output_tokens,
+            llm_retry_attempts=self.llm_retry_attempts,
         )
         trace = {
             "agent": self.agent_name,

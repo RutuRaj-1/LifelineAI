@@ -64,6 +64,14 @@ def generate_summary(body: dict, user: User = Depends(current_user), db: Session
         body.get("reported", {}),
         api_key=s.openai_api_key,
         model=s.openai_model,
+        provider=s.llm_provider,
+        ollama_base_url=s.ollama_base_url,
+        ollama_model=s.ollama_model,
+        ollama_timeout_seconds=s.ollama_timeout_seconds,
+        ollama_temperature=s.ollama_temperature,
+        ollama_num_ctx=s.ollama_num_ctx,
+        ollama_max_output_tokens=s.ollama_max_output_tokens,
+        llm_retry_attempts=s.llm_retry_attempts,
     )
     return brief
 

@@ -3,7 +3,7 @@
 > **Core Principle:** *Move Information Before the Patient, Not After.*  
 > **System Category:** Agentic AI-Powered Emergency Healthcare Readiness, Referral Coordination & Clinical Continuity Platform  
 > **Repository:** `https://github.com/RutuRaj-1/LifelineAI.git` (`main` branch, Zero-Docker native runtime)  
-> **API Version:** `0.6.0` | **Status:** Development Series 2.0 — Final Audit, Security Hardening & Full-Lifecycle Acceptance (**Prompt 11/11 Complete**: `134/135` Backend Tests Passing + `1` Env-Gated PG Skip, Playwright Chromium E2E Passing across 14 Viewport Checks, Live Geoapify Routing/Geocoding Integrated, Strict TypeScript Build Passing)
+> **API Version:** `0.6.0` | **Status:** Native Runtime Integration — PostgreSQL application/test configuration, configurable Ollama/OpenAI/deterministic LLM providers, local Ollama embeddings option, and hashing fallback. PostgreSQL live migration/concurrency verification requires an available PostgreSQL administrator credential.
 
 ---
 

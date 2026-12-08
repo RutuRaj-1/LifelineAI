@@ -5,6 +5,8 @@ import json
 import re
 from typing import Any
 
+from .provider import ollama_chat_json, openai_chat_json
+
 from .rag import RagPipeline
 from .schemas import (
     MANDATORY_DISCLAIMER,
@@ -118,10 +120,16 @@ def _llm_structured_context(
     chunks: list[dict],
     api_key: str,
     model: str,
+    provider: str = "",
+    ollama_base_url: str = "http://127.0.0.1:11434",
+    ollama_model: str = "qwen2.5:1.5b",
+    ollama_timeout_seconds: int = 120,
+    ollama_temperature: float = 0,
+    ollama_num_ctx: int = 2048,
+    ollama_max_output_tokens: int = 768,
+    llm_retry_attempts: int = 2,
 ) -> tuple[dict[str, Any], list[str]]:
     """Bounded, injection-hardened LLM call producing structured Sections B-E with cited source refs."""
-    from langchain_openai import ChatOpenAI
-
     source_blocks: list[str] = []
     for rid, ref in list(authorized_sources.items())[:25]:
         safe_excerpt = sanitize_untrusted_text(ref.excerpt[:450])
@@ -152,10 +160,25 @@ def _llm_structured_context(
         default=str,
     ) + "\n\n" + "\n".join(source_blocks[:35])
 
-    llm = ChatOpenAI(model=model, api_key=api_key, temperature=0, timeout=25)
-    raw = llm.invoke([("system", system), ("human", human_payload)]).content
-    cleaned_raw = re.sub(r"^```(?:json)?|```$", "", str(raw).strip(), flags=re.M).strip()
-    data = json.loads(cleaned_raw)
+    selected_provider = provider.strip().lower() if provider else ("openai" if api_key else "ollama")
+    if selected_provider == "ollama":
+        data = ollama_chat_json(
+            base_url=ollama_base_url,
+            model=ollama_model,
+            system=system,
+            human=human_payload,
+            timeout_seconds=ollama_timeout_seconds,
+            temperature=ollama_temperature,
+            num_ctx=ollama_num_ctx,
+            max_output_tokens=ollama_max_output_tokens,
+            retry_attempts=llm_retry_attempts,
+        )
+    elif selected_provider == "openai":
+        if not api_key:
+            raise RuntimeError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
+        data = openai_chat_json(api_key=api_key, model=model, system=system, human=human_payload)
+    else:
+        raise RuntimeError(f"Unsupported LLM provider: {selected_provider}")
 
     def _convert(items: list[dict], default_cat: str = "DOCUMENTED_RECORD") -> list[EvidenceStatement]:
         out = []
@@ -199,6 +222,14 @@ def synthesize_structured_context(
     api_key: str = "",
     model: str = "",
     external_consent: bool = True,
+    provider: str = "",
+    ollama_base_url: str = "http://127.0.0.1:11434",
+    ollama_model: str = "qwen2.5:1.5b",
+    ollama_timeout_seconds: int = 120,
+    ollama_temperature: float = 0,
+    ollama_num_ctx: int = 2048,
+    ollama_max_output_tokens: int = 768,
+    llm_retry_attempts: int = 2,
 ) -> dict[str, Any]:
     """
     Produces the complete six-section (A-F) validated draft + backward-compatible brief projection.
@@ -358,7 +389,8 @@ def synthesize_structured_context(
         f"{retrieval_mode} retrieval."
     )
 
-    if api_key and external_consent and (authorized_sources or docs):
+    provider_enabled = bool(api_key) if (provider or "").lower() == "openai" else (provider.lower() == "ollama" if provider else bool(api_key))
+    if provider_enabled and external_consent and (authorized_sources or docs):
         try:
             top_chunks = list(store.metas[:15])
             llm_out, _ = _llm_structured_context(
@@ -368,6 +400,14 @@ def synthesize_structured_context(
                 chunks=top_chunks,
                 api_key=api_key,
                 model=model,
+                provider=provider,
+                ollama_base_url=ollama_base_url,
+                ollama_model=ollama_model,
+                ollama_timeout_seconds=ollama_timeout_seconds,
+                ollama_temperature=ollama_temperature,
+                ollama_num_ctx=ollama_num_ctx,
+                ollama_max_output_tokens=ollama_max_output_tokens,
+                llm_retry_attempts=llm_retry_attempts,
             )
             # Merge validated LLM statements alongside safety-critical structured allergies/prev emergencies
             prev_emergencies = llm_out["previous_emergencies"] or prev_emergencies
@@ -378,7 +418,7 @@ def synthesize_structured_context(
                     all_allergies.append(al_item)
             missing_items.extend(llm_out["missing"])
             generation_mode = "CONFIGURED_LLM"
-            generated_by = f"openai:{model}"
+            generated_by = f"{provider or ('openai' if api_key else 'ollama')}:{ollama_model if provider == 'ollama' else model}"
             llm_note = f"Synthesized using configured LLM ({model}) with deterministic safety validation."
         except Exception as exc:  # noqa: BLE001 - safe honest fallback
             llm_note = f"LLM synthesis unavailable ({type(exc).__name__}); safely fell back to deterministic extraction."
@@ -448,7 +488,22 @@ def synthesize_structured_context(
     }
 
 
-def build_brief(docs: list[dict], rag: RagPipeline, reported: dict, *, api_key: str = "", model: str = "") -> dict:
+def build_brief(
+    docs: list[dict],
+    rag: RagPipeline,
+    reported: dict,
+    *,
+    api_key: str = "",
+    model: str = "",
+    provider: str = "",
+    ollama_base_url: str = "http://127.0.0.1:11434",
+    ollama_model: str = "qwen2.5:1.5b",
+    ollama_timeout_seconds: int = 120,
+    ollama_temperature: float = 0,
+    ollama_num_ctx: int = 2048,
+    ollama_max_output_tokens: int = 768,
+    llm_retry_attempts: int = 2,
+) -> dict:
     """Backward-compatible wrapper preserving extractive + optional LLM brief contract."""
     patient_id = docs[0].get("patient_id") if docs else None
     store = rag.build_index(docs, patient_id=patient_id)
@@ -456,7 +511,8 @@ def build_brief(docs: list[dict], rag: RagPipeline, reported: dict, *, api_key: 
     generated_by = "extractive-rag"
     generation_mode = "DETERMINISTIC_FALLBACK"
 
-    if api_key and docs:
+    provider_enabled = bool(api_key) if provider.lower() == "openai" else (provider.lower() == "ollama" if provider else bool(api_key))
+    if provider_enabled and docs:
         try:
             src_refs = {
                 f"RPT-{d['id']}": EvidenceSourceRef(
@@ -478,9 +534,17 @@ def build_brief(docs: list[dict], rag: RagPipeline, reported: dict, *, api_key: 
                 chunks=list(store.metas[:12]),
                 api_key=api_key,
                 model=model,
+                provider=provider,
+                ollama_base_url=ollama_base_url,
+                ollama_model=ollama_model,
+                ollama_timeout_seconds=ollama_timeout_seconds,
+                ollama_temperature=ollama_temperature,
+                ollama_num_ctx=ollama_num_ctx,
+                ollama_max_output_tokens=ollama_max_output_tokens,
+                llm_retry_attempts=llm_retry_attempts,
             )
             if llm_out:
-                generated_by = f"openai:{model}"
+                generated_by = f"{provider or ('openai' if api_key else 'ollama')}:{ollama_model if provider == 'ollama' else model}"
                 generation_mode = "CONFIGURED_LLM"
         except Exception:  # noqa: BLE001
             generated_by = "extractive-rag"

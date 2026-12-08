@@ -61,14 +61,35 @@ def spawn(coro) -> None:
 
 def get_rag() -> RagPipeline:
     s = get_settings()
-    return RagPipeline(get_embedder(s.openai_api_key, s.openai_embedding_model, cache_get, cache_set))
+    return RagPipeline(get_embedder(
+        s.openai_api_key,
+        s.openai_embedding_model,
+        cache_get,
+        cache_set,
+        provider=s.embedding_provider,
+        ollama_base_url=s.ollama_base_url,
+        ollama_model=s.ollama_embedding_model,
+    ))
 
 
 def get_pipeline():
     global _pipeline
     if _pipeline is None:
         s = get_settings()
-        _pipeline = build_pipeline(DbServices(), get_rag(), s.openai_api_key, s.openai_model)
+        _pipeline = build_pipeline(
+            DbServices(),
+            get_rag(),
+            s.openai_api_key,
+            s.openai_model,
+            provider=s.llm_provider,
+            ollama_base_url=s.ollama_base_url,
+            ollama_model=s.ollama_model,
+            ollama_timeout_seconds=s.ollama_timeout_seconds,
+            ollama_temperature=s.ollama_temperature,
+            ollama_num_ctx=s.ollama_num_ctx,
+            ollama_max_output_tokens=s.ollama_max_output_tokens,
+            llm_retry_attempts=s.llm_retry_attempts,
+        )
     return _pipeline
 
 
@@ -186,7 +207,7 @@ def enqueue_case_intelligence(
             workflow_path=workflow_path,
             purpose=f"Background {operation_type}",
             task_status="QUEUED",
-            generation_mode="CONFIGURED_LLM" if get_settings().openai_api_key else "DETERMINISTIC_FALLBACK",
+            generation_mode="DETERMINISTIC_FALLBACK",
             validation_status="PENDING",
             idempotency_key=idempotency_key,
             created_at=utc_now(),

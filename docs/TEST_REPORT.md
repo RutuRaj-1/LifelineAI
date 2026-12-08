@@ -4,7 +4,7 @@
 
 | Suite / Check | Command Executed | Observed Result | Scope & Conditions |
 |---|---|---|---|
-| **Backend Automated Test Suite** | `python -m pytest backend/tests -q --tb=short` | **134 passed, 1 skipped** (1649 warnings, `119.65s`) | 33 `test_*.py` modules on isolated `backend/test.db` SQLite + `backend/.test_uploads/` |
+| **Backend Automated Test Suite** | `python -m pytest backend/tests -v` | **138 passed, 1 skipped** (1649 warnings, `108.76s`) | 33+ provider test modules on isolated `backend/test.db` SQLite + `backend/.test_uploads/` |
 | **PostgreSQL Row-Lock Concurrency Suite** | `backend/tests/test_prompt11_postgresql_concurrency.py` | **1 skipped** (`NOT_EXECUTED` locally) | Live `psql` CLI / PostgreSQL instance and Windows `psycopg2` wheel unavailable locally |
 | **Alembic Migration Chain (`001`–`014`)** | `backend/tests/test_migrations.py::test_alembic_upgrade_and_downgrade_full_chain` + E2E clean `alembic upgrade head` | **PASSED** (`100%`) | Verified full upgrade (`001 -> 014`), downgrade to `base`, and re-upgrade |
 | **Playwright Chromium Browser E2E** | `python backend/tests/e2e_acceptance_playwright.py` | **PASSED** (`0` page errors, `0` console errors, `0` server 5xx, `0` overflow across 14 checks) | Live native `uvicorn` + `vite preview` + clean Alembic + CLI `create-admin` across `/`, `/admin`, `/family`, `/patient/emergency/1`, `/hospital`, `/doctor` at `1440x900`, `768x1024`, `375x812` |

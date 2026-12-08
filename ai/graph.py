@@ -80,11 +80,36 @@ def _route_after_doctor(s: PipelineState) -> str:
     return "__end__"
 
 
-def build_pipeline(svc: Services, rag: RagPipeline, api_key: str = "", model: str = ""):
+def build_pipeline(
+    svc: Services,
+    rag: RagPipeline,
+    api_key: str = "",
+    model: str = "",
+    provider: str = "",
+    ollama_base_url: str = "http://127.0.0.1:11434",
+    ollama_model: str = "qwen2.5:1.5b",
+    ollama_timeout_seconds: int = 120,
+    ollama_temperature: float = 0,
+    ollama_num_ctx: int = 2048,
+    ollama_max_output_tokens: int = 768,
+    llm_retry_attempts: int = 2,
+):
     """Conditional, event-driven multi-agent orchestration (information-only)."""
     emergency = EmergencyAgent()
     medical = MedicalAgent()
-    summary = SummaryAgent(rag, api_key, model)
+    summary = SummaryAgent(
+        rag,
+        api_key,
+        model,
+        provider=provider,
+        ollama_base_url=ollama_base_url,
+        ollama_model=ollama_model,
+        ollama_timeout_seconds=ollama_timeout_seconds,
+        ollama_temperature=ollama_temperature,
+        ollama_num_ctx=ollama_num_ctx,
+        ollama_max_output_tokens=ollama_max_output_tokens,
+        llm_retry_attempts=llm_retry_attempts,
+    )
     doctor = DoctorAgent()
     hospital = HospitalAgent()
     notifier = NotificationAgent()
