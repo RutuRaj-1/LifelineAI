@@ -1,6 +1,6 @@
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuth, ROLE_HOME } from "../lib/auth";
-import { ConnectionStatusBadge } from "./StatusBadges";
+import { ConnectionStatusBadge, RuntimeModeBadge } from "./StatusBadges";
 
 export default function Navbar() {
   const { me, logout } = useAuth();
@@ -17,8 +17,9 @@ export default function Navbar() {
               {me.staff_role ? `${me.role} · ${me.staff_role}` : me.role}
             </span>
           </div>
-          <div className="ml-1 sm:ml-2 shrink-0">
+          <div className="ml-1 sm:ml-2 flex items-center gap-1.5 shrink-0">
             <ConnectionStatusBadge />
+            <RuntimeModeBadge />
           </div>
         </div>
         <nav className="flex flex-wrap items-center gap-2.5 sm:gap-4 text-xs sm:text-sm">

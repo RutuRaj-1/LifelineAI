@@ -1,19 +1,21 @@
-# Firestore Schema
+# Firestore Schema & Staged Transaction Architecture
 
-The current compatibility migration preserves integer API identifiers and stores each former relational entity in a named collection.
+The Firestore implementation preserves integer API identifiers (`system_counters`) and stores each entity in a named collection (`users`, `patients`, `doctors`, `hospitals`, etc.), executing all commits inside atomic Firestore transactions.
 
-Key collections include:
+## Key Collections
 
-- `users`, `patients`, `doctors`
-- `households`, `household_members`, `caregiver_relationships`
-- `hospitals`, `hospital_staff_memberships`, `hospital_departments`
-- `hospital_resources`, `physical_resource_units`, `resource_reservations`
-- `emergency_cases`, `referral_requests`, `referral_responses`
-- `clinical_handovers`, `discharge_summaries`, `medication_reconciliations`
-- `ai_intelligence_tasks`, `ai_context_drafts`, `medical_document_chunks`
-- `notifications`, `activity_logs`, `domain_events`
-- `uniqueness_guards`, `system_counters`
+- **Identity & Governance:** `users`, `patients`, `doctors`, `access_audit_events`, `idempotency_records`
+- **Household & Consent:** `households`, `household_account_memberships`, `household_members`, `household_invitations`, `caregiver_relationships`, `patient_access_grants`, `consent_records`
+- **Family Care:** `prescription_records`, `medication_reminder_schedules`, `medication_reminder_occurrences`, `care_notes`, `care_tasks`, `appointments`
+- **Hospital & Physical Inventory:** `hospital_onboarding_applications`, `institutional_verification_documents`, `hospital_verification_events`, `hospitals`, `hospital_departments`, `hospital_capabilities`, `hospital_staff_memberships`, `hospital_staff_invitations`, `doctor_credentials`, `hospital_wards`, `hospital_rooms`, `hospital_resources`, `physical_resource_units`, `resource_status_history`
+- **Encounters & Clinical Coordination:** `patient_encounters`, `resource_allocations`, `patient_movement_history`, `specialist_availabilities`, `doctor_operational_statuses`, `doctor_assignments`, `doctor_assignment_history`, `clinical_assessments`, `specialist_consultation_requests`, `clinical_transfer_authorizations`
+- **Emergency & Post-Emergency Continuity:** `emergency_cases`, `referral_requests`, `referral_responses`, `resource_reservations`, `emergency_incident_reports`, `emergency_information_sharing_grants`, `emergency_location_updates`, `clinical_handovers`, `handover_acknowledgements`, `emergency_outcomes`, `discharge_summaries`, `medication_reconciliations`, `follow_up_plans`
+- **Evidence, AI & System Integrity:** `patient_clinical_facts`, `clinical_provenances`, `medical_reports`, `medical_document_chunks`, `ai_intelligence_tasks`, `ai_context_drafts`, `notifications`, `activity_logs`, `emergency_case_access_grants`, `uniqueness_guards`, `system_counters`
 
-Every document stores `id`, `schema_version`, `created_at`, and `updated_at` where applicable. Binary medical files remain outside Firestore in the existing private local or optional storage provider.
+## Document Integrity & Security Rules
 
-Browser clients are denied direct Firestore access by `firestore.rules`; FastAPI and Firebase Admin SDK perform all authoritative writes.
+- Every document stores `id`, `schema_version`, `tx_version` (monotonically incremented per committed update), `created_at`, and `updated_at`.
+- `FirestoreSession.flush()` validates constraints and stages in-memory state **without** publishing partial documents to Firestore; `commit()` executes one `@firestore.transactional` callback (reads and `tx_version` / `uniqueness_guards` validation strictly before writes); `rollback()` discards staged changes cleanly without overwriting concurrent commits.
+- Binary medical files remain outside Firestore in private local or configured Firebase storage.
+- Direct browser Firestore access is denied by default (`allow read, write: if false` in `firestore.rules`); all authorization runs through FastAPI JWT and Firebase Admin SDK.
+- Composite indexes for multi-field timeline, referral, reminder, resource, encounter, and AI queries are declared in `firestore.indexes.json`.

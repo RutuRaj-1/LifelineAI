@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     database_provider: str = "firestore"
     firebase_mode: str = "emulator"
     firebase_project_id: str = "demo-lifeline-ai"
-    firestore_emulator_host: str = "127.0.0.1:8081"
+    firestore_emulator_host: str = ""
     firebase_credentials_path: str = ""
     redis_url: str = ""
     jwt_secret: str = DEFAULT_DEV_JWT_SECRET
@@ -33,15 +33,15 @@ class Settings(BaseSettings):
 
     llm_provider: str = "ollama"
     ollama_base_url: str = "http://127.0.0.1:11434"
-    ollama_model: str = "qwen2.5:1.5b"
+    ollama_model: str = "gemma3:1b"
     ollama_timeout_seconds: int = 120
     ollama_temperature: float = 0
     ollama_num_ctx: int = 2048
     ollama_max_output_tokens: int = 768
     llm_max_concurrent: int = 2
     llm_retry_attempts: int = 2
-    embedding_provider: str = "hashing"
-    ollama_embedding_model: str = "nomic-embed-text"
+    embedding_provider: str = "ollama"
+    ollama_embedding_model: str = "nomic-embed-text:latest"
 
     geoapify_api_key: str = ""
     google_maps_api_key: str = ""
@@ -59,11 +59,29 @@ class Settings(BaseSettings):
         mode = self.firebase_mode.lower()
         if mode not in {"emulator", "live"}:
             raise ValueError("FIREBASE_MODE must be emulator or live")
-        if mode == "live" and self.firestore_emulator_host:
-            # Live mode may retain this setting in .env, but it must not leak into SDK startup.
-            os.environ.pop("FIRESTORE_EMULATOR_HOST", None)
-        if mode == "emulator" and not self.firestore_emulator_host:
-            raise ValueError("FIRESTORE_EMULATOR_HOST is required in emulator mode")
+        if mode == "live":
+            active_emu = (self.firestore_emulator_host or "").strip() or os.environ.get("FIRESTORE_EMULATOR_HOST", "").strip()
+            if active_emu:
+                raise ValueError(
+                    "FIRESTORE_EMULATOR_HOST must not be set or active when FIREBASE_MODE=live. "
+                    "Refusing silent emulator fallback."
+                )
+            if not self.firebase_project_id or self.firebase_project_id.startswith(("demo-", "test-")):
+                raise ValueError("FIREBASE_MODE=live requires an explicit non-demo FIREBASE_PROJECT_ID")
+        if mode == "emulator":
+            if not (self.firestore_emulator_host or "").strip():
+                self.firestore_emulator_host = "127.0.0.1:8081"
+            host = self.firestore_emulator_host.strip()
+            if not (host.startswith("127.0.0.1:") or host.startswith("localhost:")):
+                raise ValueError("FIRESTORE_EMULATOR_HOST must target localhost/127.0.0.1 in emulator mode")
+            if self.firebase_project_id.strip().lower() == "lifeline-ai-cdabc":
+                raise ValueError(
+                    "Emulator mode must not target live project 'lifeline-ai-cdabc'; use 'demo-lifeline-ai' or another non-live project ID"
+                )
+            if self.app_env.strip().lower() == "test" and (
+                (self.firebase_credentials_path or "").strip() or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+            ):
+                raise ValueError("Test emulator mode rejects live service account credentials")
         provider = self.llm_provider.strip().lower()
         if provider not in {"ollama", "openai", "deterministic"}:
             raise ValueError("LLM_PROVIDER must be one of: ollama, openai, deterministic")

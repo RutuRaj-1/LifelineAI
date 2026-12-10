@@ -7,12 +7,15 @@ ROOT = Path(__file__).resolve().parents[2]
 TEST_UPLOAD_DIR = ROOT / "backend" / ".test_uploads"
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
-os.environ.setdefault("DATABASE_PROVIDER", "firestore")
-os.environ.setdefault("FIREBASE_MODE", "emulator")
-os.environ.setdefault("FIREBASE_PROJECT_ID", "demo-lifeline-ai")
-os.environ.setdefault("FIRESTORE_EMULATOR_HOST", "127.0.0.1:8081")
-os.environ.setdefault("UPLOAD_DIR", str(TEST_UPLOAD_DIR))
-os.environ.setdefault("JWT_SECRET", "lifeline-test-secret-key-min-32-chars-long-abc123-secure")
+os.environ["APP_ENV"] = "test"
+os.environ["DATABASE_PROVIDER"] = "firestore"
+os.environ["FIREBASE_MODE"] = "emulator"
+os.environ["FIREBASE_PROJECT_ID"] = "demo-lifeline-ai"
+os.environ["FIRESTORE_EMULATOR_HOST"] = "127.0.0.1:8081"
+os.environ["FIREBASE_CREDENTIALS_PATH"] = ""
+os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = ""
+os.environ["UPLOAD_DIR"] = str(TEST_UPLOAD_DIR)
+os.environ["JWT_SECRET"] = "lifeline-test-secret-key-min-32-chars-long-abc123-secure"
 os.environ["GEOAPIFY_API_KEY"] = ""
 os.environ["GOOGLE_MAPS_API_KEY"] = ""
 
@@ -32,7 +35,12 @@ def _schema():
         shutil.rmtree(TEST_UPLOAD_DIR, ignore_errors=True)
     TEST_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     try:
-        client, _, _ = get_firestore_client()
+        client, mode, project_id = get_firestore_client()
+        emu_host = os.environ.get("FIRESTORE_EMULATOR_HOST", "")
+        if mode != "emulator" or not project_id.startswith(("demo-", "test-")) or not emu_host.startswith(("127.0.0.1:", "localhost:")):
+            raise RuntimeError(
+                f"Refusing destructive cleanup outside isolated emulator target (mode={mode}, project={project_id}, host={emu_host})"
+            )
         for collection in client.collections():
             for document in collection.stream():
                 document.reference.delete()

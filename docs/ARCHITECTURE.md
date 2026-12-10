@@ -33,8 +33,8 @@ flowchart TB
         GUARD["Grounding & Non-Diagnostic Guard (summarizer.py, schemas.py)"]
     end
 
-    subgraph Store["Persistence & Storage"]
-        DB[("SQLite WAL / PostgreSQL\n63 ORM Models · Alembic 001..014")]
+    subgraph Store["Persistence & Storage (Native Firestore Only)"]
+        DB[("Cloud Firestore\nEmulator 127.0.0.1:8081 / Live lifeline-ai-cdabc\nStaged Commit + uniquness_guards")]
         FILES["Private Local Upload Dir / Firebase Storage\n(Magic-Byte + Path Traversal Guarded)"]
         CACHE["Redis / In-Process Dict Fallback"]
     end
@@ -55,5 +55,5 @@ flowchart TB
 1. **Information-Only Non-Diagnostic AI:** `ai/summarizer.py` and `ai/agents.py` extract and organize facts from authorized evidence (`EvidenceSourceRef`), strip inferential wording (`DIAGNOSIS_LANGUAGE`), and drop uncited claims. AI **never** diagnoses, prescribes, reserves beds, assigns hospitals, or verifies clinical records (`HospitalAgent.route()`/`reserve()` raise `RuntimeError` if invoked).
 2. **Physician-Only Clinical Authority:** Only verified `doctor` accounts with active case/encounter assignment may sign initial assessments, approve/reject `ClinicalHandover`, verify `EmergencyOutcome` clinical sign-offs, approve `DischargeSummary`, or verify `MedicationReconciliation`. `admin` accounts are blocked `HTTP 403` from patient PHI, handovers, audio incidents, and RAG evidence retrieval.
 3. **Explicit Receiving-Hospital Acceptance & Bed Turnaround Separation:** Candidate hospitals discovered during emergency SOS never receive protected PHI until granted an explicit `EmergencyInformationSharingGrant` (revocable live). An `ACCEPTED` referral locks capacity atomically via `uq_case_single_active_accepted`. Inpatient `ADMITTED` outcomes keep physical beds `OCCUPIED`; planned `TRANSFERRED` outcomes preserve `OCCUPIED` beds until physical departure is explicitly confirmed; `DISCHARGED` releases beds into `CLEANING` turnaround before re-attestation.
-4. **Honest Fallback Degradation:** When `OPENAI_API_KEY`, `GOOGLE_MAPS_API_KEY`, Redis, FAISS, or PostgreSQL are unconfigured locally, subsystems fall back deterministically (`DETERMINISTIC_FALLBACK`, haversine/unmeasured travel telemetry, in-memory cache, NumPy cosine search) and surface exact capability statuses via `/health` and `/api/health`.
-5. **Configurable Local LLM:** `LLM_PROVIDER=ollama` invokes only the loopback Ollama `/api/chat` endpoint, with timeout, bounded retries, JSON parsing, and deterministic fallback on failure. `openai` remains optional. The frontend receives status through FastAPI and never calls Ollama directly.
+4. **Honest Fallback Degradation:** When `OPENAI_API_KEY`, `GOOGLE_MAPS_API_KEY`, Redis, or Ollama are unconfigured locally, subsystems fall back deterministically (`DETERMINISTIC_FALLBACK`, haversine/unmeasured travel telemetry, in-memory cache, `hashing-384`) and surface exact capability statuses via `/health` and `/api/health`.
+5. **Configurable Local LLM & Semantic Embeddings:** `LLM_PROVIDER=ollama` (`gemma3:1b`) and `EMBEDDING_PROVIDER=ollama` (`nomic-embed-text:latest`, 768-d) invoke only loopback Ollama endpoints; `rag.py` rejects/re-embeds mixed embedding dimensions automatically without mutating original source reports. The frontend receives status through FastAPI and never calls Ollama or Firestore directly.

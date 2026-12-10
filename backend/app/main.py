@@ -87,14 +87,19 @@ def health():
 
     ollama_reachable = False
     ollama_model_available = False
-    if cur.llm_provider.lower() == "ollama":
+    ollama_embedding_available = False
+    need_ollama = cur.llm_provider.lower() == "ollama" or cur.embedding_provider.lower() == "ollama"
+    if need_ollama:
         try:
             with httpx.Client(timeout=2.0) as client:
                 response = client.get(cur.ollama_base_url.rstrip("/") + "/api/tags")
                 response.raise_for_status()
                 ollama_reachable = True
                 names = {item.get("name") for item in response.json().get("models", [])}
-                ollama_model_available = cur.ollama_model in names
+                base_names = {n.split(":")[0] for n in names if n}
+                ollama_model_available = cur.ollama_model in names or cur.ollama_model in base_names
+                emb_name = cur.ollama_embedding_model
+                ollama_embedding_available = emb_name in names or emb_name in base_names
         except Exception:
             ollama_reachable = False
 
@@ -111,6 +116,7 @@ def health():
         "database": "connected" if db_ok else "unreachable",
         "database_provider": "firestore",
         "firebase_mode": cur.firebase_mode,
+        "firebase_project_id": cur.firebase_project_id,
         "storage": "ready" if storage_ok else "unavailable",
         "capabilities": {
             "ai_provider": (
@@ -118,11 +124,19 @@ def health():
                 if cur.llm_provider.lower() == "ollama"
                 else ("openai" if cur.openai_api_key.strip() else "deterministic_fallback")
             ),
+            "embedding_provider": cur.embedding_provider,
+            "embedding_model": (
+                cur.ollama_embedding_model
+                if cur.embedding_provider.lower() == "ollama"
+                else ("hashing-384" if cur.embedding_provider.lower() == "hashing" else cur.openai_embedding_model)
+            ),
             "ollama": {
                 "configured": cur.llm_provider.lower() == "ollama",
                 "reachable": ollama_reachable,
                 "model": cur.ollama_model,
                 "model_available": ollama_model_available,
+                "embedding_model": cur.ollama_embedding_model,
+                "embedding_model_available": ollama_embedding_available,
             },
             "fallback": "deterministic",
             "maps": maps_cap,

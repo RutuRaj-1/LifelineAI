@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
 import random
 import re
 import threading
@@ -319,6 +320,12 @@ class FirestoreModel(metaclass=_FirestoreModelMeta):
 
     def __setattr__(self, name: str, value: Any) -> None:
         object.__setattr__(self, name, value)
+        if not name.startswith("_"):
+            dirty_fields = self.__dict__.get("_dirty_fields")
+            if dirty_fields is None:
+                dirty_fields = set()
+                object.__setattr__(self, "_dirty_fields", dirty_fields)
+            dirty_fields.add(name)
         session = self.__dict__.get("_session")
         if session is not None and not name.startswith("_") and name not in {"id", "created_at", "updated_at"}:
             key = self._session_key()
@@ -622,20 +629,26 @@ class FirestoreQuery:
 
 
 class _NestedSavepoint:
-    """Savepoint context manager supporting partial rollback within FirestoreSession."""
+    """In-memory savepoint context manager supporting partial rollback within FirestoreSession.
+
+    Because Firestore writes are deferred until top-level commit(), aborting a savepoint
+    cleanly discards/restores staged in-memory mutations without emitting compensating
+    writes to Firestore.
+    """
 
     def __init__(self, session: "FirestoreSession"):
         self.session = session
-        self._undo_len = 0
-        self._pending_keys: set[str] = set()
-        self._dirty_snapshots: dict[str, dict[str, Any]] = {}
+        self._pending_snapshots: dict[str, tuple[FirestoreModel, dict[str, Any]]] = {}
+        self._dirty_snapshots: dict[str, tuple[FirestoreModel, dict[str, Any]]] = {}
         self._deleted_copy: set[str] = set()
 
     def __enter__(self) -> "_NestedSavepoint":
-        self._undo_len = len(self.session._undo_log)
-        self._pending_keys = set(self.session._pending.keys())
+        self._pending_snapshots = {
+            k: (v, {fld: copy.deepcopy(val) for fld, val in vars(v).items() if not fld.startswith("_")})
+            for k, v in self.session._pending.items()
+        }
         self._dirty_snapshots = {
-            k: {fld: copy.deepcopy(val) for fld, val in vars(v).items() if not fld.startswith("_")}
+            k: (v, {fld: copy.deepcopy(val) for fld, val in vars(v).items() if not fld.startswith("_")})
             for k, v in self.session._dirty.items()
         }
         self._deleted_copy = set(self.session._deleted)
@@ -644,8 +657,7 @@ class _NestedSavepoint:
     def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> bool:
         if exc_type is not None:
             self.session._rollback_to_savepoint(
-                self._undo_len,
-                self._pending_keys,
+                self._pending_snapshots,
                 self._dirty_snapshots,
                 self._deleted_copy,
             )
@@ -712,7 +724,8 @@ class FirestoreSession:
         self._pending: dict[str, FirestoreModel] = {}
         self._dirty: dict[str, FirestoreModel] = {}
         self._deleted: set[str] = set()
-        self._undo_log: list[tuple[str, str, dict[str, Any] | None]] = []
+        self._clean_snapshots: dict[str, dict[str, Any]] = {}
+        self._clean_tx_versions: dict[str, int] = {}
         self.is_active = True
 
     @property
@@ -824,7 +837,16 @@ class FirestoreSession:
     def _guard_specs(collection: str, doc_id: str, payload: dict[str, Any]) -> list[tuple[str, bool]]:
         """Return (guard_doc_id, should_claim) pairs for concurrency-sensitive unique invariants."""
         specs: list[tuple[str, bool]] = []
-        if collection == "referral_requests" and payload.get("emergency_case_id") is not None:
+        if collection == "users" and payload.get("email"):
+            email_hash = hashlib.sha256(str(payload["email"]).strip().lower().encode("utf-8")).hexdigest()[:24]
+            specs.append((f"uq_user_email_{email_hash}", True))
+        elif collection == "emergency_cases" and payload.get("idempotency_key"):
+            idem_hash = hashlib.sha256(str(payload["idempotency_key"]).encode("utf-8")).hexdigest()[:24]
+            specs.append((f"uq_case_idem_{idem_hash}", True))
+        elif collection == "hospital_staff_memberships" and payload.get("user_id") is not None:
+            active_mem = payload.get("membership_status") in ("PENDING_ACTIVATION", "ACTIVE", "SUSPENDED")
+            specs.append((f"uq_staff_user_{payload['user_id']}", active_mem))
+        elif collection == "referral_requests" and payload.get("emergency_case_id") is not None:
             specs.append((f"uq_ref_accept_case_{payload['emergency_case_id']}", payload.get("status") == "ACCEPTED"))
         elif collection == "resource_allocations":
             active = payload.get("allocation_status") in ("HELD", "RESERVED", "OCCUPIED")
@@ -838,9 +860,18 @@ class FirestoreSession:
                 specs.append((f"uq_doc_assign_{payload['patient_encounter_id']}_{payload['assignment_type']}", active))
             if payload.get("doctor_id") is not None:
                 specs.append((f"uq_doc_excl_{payload['doctor_id']}", active and bool(payload.get("is_exclusive_commitment"))))
+        elif collection == "clinical_handovers" and payload.get("emergency_case_id") is not None:
+            specs.append((f"uq_handover_curr_{payload['emergency_case_id']}", bool(payload.get("is_current_approved"))))
+        elif collection == "discharge_summaries" and payload.get("emergency_case_id") is not None:
+            specs.append((f"uq_discharge_curr_{payload['emergency_case_id']}", bool(payload.get("is_current_approved"))))
+        elif collection == "emergency_outcomes" and payload.get("emergency_case_id") is not None:
+            specs.append((f"uq_outcome_active_{payload['emergency_case_id']}", payload.get("verification_status") != "SUPERSEDED"))
+        elif collection == "patient_access_grants" and payload.get("patient_id") is not None and payload.get("grantee_user_id") is not None and payload.get("scope"):
+            scope_hash = hashlib.sha256(str(payload["scope"]).encode("utf-8")).hexdigest()[:16]
+            specs.append((f"uq_grant_{payload['patient_id']}_{payload['grantee_user_id']}_{scope_hash}", payload.get("status") == "ACTIVE"))
         return specs
 
-    def flush(self) -> None:
+    def _prepare_staged(self) -> tuple[list[tuple[str, str, str, FirestoreModel, dict[str, Any], bool]], list[str]]:
         staged: list[tuple[str, str, str, FirestoreModel, dict[str, Any], bool]] = []
         batch_map: dict[str, dict[str, Any]] = {}
 
@@ -860,11 +891,21 @@ class FirestoreSession:
             staged.append((key, collection, str(obj.id), obj, payload, False))
             batch_map[key] = payload
 
-        delete_keys = list(self._deleted)
+        return staged, list(self._deleted)
+
+    def flush(self) -> None:
+        """Stage and validate in-memory mutations without publishing partial state to Firestore.
+
+        All writes execute atomically inside a single Firestore transaction at commit().
+        """
+        self._prepare_staged()
+
+    def commit(self) -> None:
+        staged, delete_keys = self._prepare_staged()
         if not staged and not delete_keys:
             return
 
-        # Compute deterministic concurrency guard checks & atomic Firestore transaction write
+        # Compute deterministic concurrency guard checks & execute ONE atomic Firestore transaction
         guard_actions: list[tuple[str, str, bool]] = []
         for key, col, doc_id, _, payload, _ in staged:
             for g_id, should_claim in self._guard_specs(col, doc_id, payload):
@@ -872,37 +913,57 @@ class FirestoreSession:
         # Process releases before claims so same-transaction swaps (e.g. DECLINED -> ACCEPTED) succeed atomically
         guard_actions.sort(key=lambda item: 1 if item[2] else 0)
 
-        lock_keys = sorted({f"guard:{g_id}" for g_id, _, _ in guard_actions})
+        lock_keys = sorted(
+            {f"guard:{g_id}" for g_id, _, _ in guard_actions}
+            | {f"doc:{key}" for key, _, _, _, _, _ in staged}
+            | {f"doc:{d_key}" for d_key in delete_keys}
+        )
+        new_tx_versions: dict[str, int] = {}
+        committed_plain: dict[str, dict[str, Any]] = {}
+
         with contextlib.ExitStack() as lock_stack:
             for lk in lock_keys:
                 lock_stack.enter_context(_lock_for_collection(lk))
 
             @firestore.transactional
-            def _commit_tx(tx) -> list[tuple[str, str, dict[str, Any] | None]]:
-                # Phase 1: ALL reads before ANY writes
-                undo_entries: list[tuple[str, str, dict[str, Any] | None]] = []
-                refs_to_snapshot: list[tuple[str, str]] = [(col, doc_id) for _, col, doc_id, _, _, _ in staged]
-                for d_key in delete_keys:
-                    d_col, d_id = d_key.split("/", 1)
-                    refs_to_snapshot.append((d_col, d_id))
-
+            def _commit_tx(tx) -> tuple[dict[str, int], dict[str, dict[str, Any]]]:
+                # Phase 1: ALL Firestore transaction reads BEFORE ANY writes
                 guard_snaps: dict[str, Any] = {}
                 for g_id, _, _ in guard_actions:
                     if g_id not in guard_snaps:
                         guard_snaps[g_id] = self.client.collection("uniqueness_guards").document(g_id).get(transaction=tx)
 
-                # Check deleted docs' guards too so deleting releases active locks cleanly
-                del_guard_snaps: list[tuple[str, str, Any]] = []
-                for col, doc_id in refs_to_snapshot:
-                    snap = self.client.collection(col).document(doc_id).get(transaction=tx)
-                    snap_dict = copy.deepcopy(snap.to_dict()) if snap.exists else None
-                    undo_entries.append((col, doc_id, snap_dict))
-                    if f"{col}/{doc_id}" in delete_keys and snap_dict:
-                        for g_id, _ in self._guard_specs(col, doc_id, snap_dict):
-                            gsnap = self.client.collection("uniqueness_guards").document(g_id).get(transaction=tx)
-                            del_guard_snaps.append((f"{col}/{doc_id}", g_id, gsnap))
+                target_snaps: dict[str, Any] = {}
+                for key, col, doc_id, _, _, _ in staged:
+                    target_snaps[key] = self.client.collection(col).document(doc_id).get(transaction=tx)
 
-                # Validate guards using fresh transactional reads (raises IntegrityError on concurrent conflict)
+                del_snaps: dict[str, Any] = {}
+                del_guard_snaps: list[tuple[str, str, Any]] = []
+                for d_key in delete_keys:
+                    d_col, d_id = d_key.split("/", 1)
+                    snap = self.client.collection(d_col).document(d_id).get(transaction=tx)
+                    del_snaps[d_key] = snap
+                    if snap.exists:
+                        snap_dict = snap.to_dict() or {}
+                        for g_id, _ in self._guard_specs(d_col, d_id, snap_dict):
+                            gsnap = self.client.collection("uniqueness_guards").document(g_id).get(transaction=tx)
+                            del_guard_snaps.append((d_key, g_id, gsnap))
+
+                # Authoritative version & uniqueness invariant checks
+                for key, col, doc_id, _, payload, is_new in staged:
+                    snap = target_snaps[key]
+                    if is_new:
+                        if snap.exists:
+                            raise IntegrityError(f"Duplicate document create conflict on {key}")
+                    else:
+                        expected_ver = self._clean_tx_versions.get(key)
+                        if snap.exists and expected_ver is not None:
+                            actual_ver = int((snap.to_dict() or {}).get("tx_version") or 0)
+                            if actual_ver != expected_ver:
+                                raise IntegrityError(
+                                    f"Stale document version conflict on {key}: expected tx_version={expected_ver}, actual={actual_ver}"
+                                )
+
                 pending_claims: dict[str, str] = {}
                 for g_id, owner_key, should_claim in guard_actions:
                     gsnap = guard_snaps[g_id]
@@ -915,10 +976,10 @@ class FirestoreSession:
                     elif effective_owner == owner_key:
                         pending_claims[g_id] = "__DELETE__"
 
-                # Phase 2: ALL writes inside atomic Firestore transaction
+                # Phase 2: ALL writes atomically inside ONE Firestore transaction
+                out_vers: dict[str, int] = {}
+                out_plain: dict[str, dict[str, Any]] = {}
                 for g_id, new_owner in pending_claims.items():
-                    gsnap = guard_snaps[g_id]
-                    undo_entries.append(("uniqueness_guards", g_id, copy.deepcopy(gsnap.to_dict()) if gsnap.exists else None))
                     g_ref = self.client.collection("uniqueness_guards").document(g_id)
                     if new_owner == "__DELETE__":
                         tx.delete(g_ref)
@@ -926,98 +987,144 @@ class FirestoreSession:
                         tx.set(g_ref, {"guard_name": g_id, "owner": new_owner, "schema_version": 1})
                 for owner_key, g_id, gsnap in del_guard_snaps:
                     if gsnap.exists and (gsnap.to_dict() or {}).get("owner") == owner_key and g_id not in pending_claims:
-                        undo_entries.append(("uniqueness_guards", g_id, copy.deepcopy(gsnap.to_dict())))
                         tx.delete(self.client.collection("uniqueness_guards").document(g_id))
 
-                for _, col, doc_id, _, payload, _ in staged:
-                    tx.set(self.client.collection(col).document(doc_id), payload, merge=True)
+                for key, col, doc_id, obj, payload, is_new in staged:
+                    snap = target_snaps[key]
+                    prev_ver = 0 if is_new else int(((snap.to_dict() or {}).get("tx_version") if snap.exists else None) or self._clean_tx_versions.get(key, 0) or 0)
+                    next_ver = prev_ver + 1
+                    dirty_fields = obj.__dict__.get("_dirty_fields")
+                    clean_snap = self._clean_snapshots.get(key)
+                    if not is_new and snap.exists and clean_snap is not None and dirty_fields is not None:
+                        write_payload = {
+                            k: v
+                            for k, v in payload.items()
+                            if k in dirty_fields
+                            or k == "updated_at"
+                            or (isinstance(v, (list, dict)) and v != clean_snap.get(k))
+                            or (k not in clean_snap and v is not None)
+                        }
+                    else:
+                        write_payload = dict(payload)
+                    write_payload["tx_version"] = next_ver
+                    out_vers[key] = next_ver
+                    out_plain[key] = {k: copy.deepcopy(v) for k, v in vars(obj).items() if not k.startswith("_")}
+                    out_plain[key]["tx_version"] = next_ver
+                    tx.set(self.client.collection(col).document(doc_id), write_payload, merge=True)
+
                 for d_key in delete_keys:
                     d_col, d_id = d_key.split("/", 1)
                     tx.delete(self.client.collection(d_col).document(d_id))
-                return undo_entries
+
+                return out_vers, out_plain
+
+            def _is_tx_contention_error(exc: Exception) -> bool:
+                cur: BaseException | None = exc
+                while cur is not None:
+                    name = type(cur).__name__
+                    msg = str(cur).lower()
+                    if (
+                        "Aborted" in name
+                        or "FailedPrecondition" in name
+                        or "lock timeout" in msg
+                        or "failed to commit transaction" in msg
+                    ):
+                        return True
+                    cur = cur.__cause__ or cur.__context__
+                return False
 
             last_tx_exc: Exception | None = None
-            undo_entries: list[tuple[str, str, dict[str, Any] | None]] = []
             for tx_attempt in range(5):
                 try:
                     transaction = self.client.transaction()
-                    undo_entries = _commit_tx(transaction)
+                    new_tx_versions, committed_plain = _commit_tx(transaction)
                     last_tx_exc = None
                     break
                 except IntegrityError:
                     raise
                 except Exception as exc:  # noqa: BLE001
                     last_tx_exc = exc
-                    if tx_attempt < 4 and "Aborted" in type(exc).__name__ or "lock timeout" in str(exc).lower():
-                        time.sleep(0.02 * (tx_attempt + 1) + random.uniform(0, 0.02))
+                    if tx_attempt < 4 and _is_tx_contention_error(exc):
+                        time.sleep(0.025 * (tx_attempt + 1) + random.uniform(0, 0.025))
                         continue
+                    if _is_tx_contention_error(exc) or any(should_claim for _, _, should_claim in guard_actions):
+                        raise IntegrityError(f"Concurrent transaction conflict: {exc}") from exc
                     raise
             if last_tx_exc is not None:
-                if any(should_claim for _, _, should_claim in guard_actions):
+                if _is_tx_contention_error(last_tx_exc) or any(should_claim for _, _, should_claim in guard_actions):
                     raise IntegrityError(f"Concurrent transaction conflict: {last_tx_exc}") from last_tx_exc
                 raise last_tx_exc
 
-        self._undo_log.extend(undo_entries)
+        # Update session clean snapshots & clear staged state ONLY after confirmed transaction commit
         for key, _, _, obj, _, is_new in staged:
+            object.__setattr__(obj, "tx_version", new_tx_versions.get(key, 1))
             object.__setattr__(obj, "_session", self)
+            obj.__dict__.pop("_dirty_fields", None)
+            self._clean_tx_versions[key] = new_tx_versions.get(key, 1)
+            if key in committed_plain:
+                self._clean_snapshots[key] = committed_plain[key]
             if is_new:
                 self._pending.pop(key, None)
             self._dirty.pop(key, None)
+        for d_key in delete_keys:
+            self._clean_snapshots.pop(d_key, None)
+            self._clean_tx_versions.pop(d_key, None)
         self._deleted.clear()
-
-    def commit(self) -> None:
-        self.flush()
-        self._undo_log.clear()
 
     def begin_nested(self) -> _NestedSavepoint:
         return _NestedSavepoint(self)
 
     def _rollback_to_savepoint(
         self,
-        undo_len: int,
-        pending_keys: set[str],
-        dirty_snapshots: dict[str, dict[str, Any]],
+        pending_snapshots: dict[str, tuple[FirestoreModel, dict[str, Any]]],
+        dirty_snapshots: dict[str, tuple[FirestoreModel, dict[str, Any]]],
         deleted_copy: set[str],
     ) -> None:
-        to_revert = self._undo_log[undo_len:]
-        del self._undo_log[undo_len:]
-        if to_revert:
-            batch = self.client.batch()
-            for col, doc_id, prev_data in reversed(to_revert):
-                doc_ref = self.client.collection(col).document(doc_id)
-                if prev_data is None:
-                    batch.delete(doc_ref)
-                else:
-                    batch.set(doc_ref, prev_data)
-            batch.commit()
-        for key in list(self._pending.keys()):
-            if key not in pending_keys:
-                self._pending.pop(key, None)
+        self._pending = {k: obj for k, (obj, attrs) in pending_snapshots.items()}
+        for _, (obj, attrs) in pending_snapshots.items():
+            for fld in list(vars(obj).keys()):
+                if not fld.startswith("_") and fld not in attrs:
+                    delattr(obj, fld)
+            for k, v in attrs.items():
+                object.__setattr__(obj, k, copy.deepcopy(v))
+        restored_dirty: dict[str, FirestoreModel] = {}
         for key, obj in list(self._dirty.items()):
             if key in dirty_snapshots:
-                for k, v in dirty_snapshots[key].items():
-                    object.__setattr__(obj, k, v)
-            else:
-                self._dirty.pop(key, None)
+                orig_obj, attrs = dirty_snapshots[key]
+                for fld in list(vars(orig_obj).keys()):
+                    if not fld.startswith("_") and fld not in attrs:
+                        delattr(orig_obj, fld)
+                for k, v in attrs.items():
+                    object.__setattr__(orig_obj, k, copy.deepcopy(v))
+                restored_dirty[key] = orig_obj
+            elif key in self._clean_snapshots:
+                clean = self._clean_snapshots[key]
+                for k, v in clean.items():
+                    object.__setattr__(obj, k, copy.deepcopy(v))
+        self._dirty = restored_dirty
         self._deleted = set(deleted_copy)
 
     def rollback(self) -> None:
-        if self._undo_log:
-            batch = self.client.batch()
-            for col, doc_id, prev_data in reversed(self._undo_log):
-                doc_ref = self.client.collection(col).document(doc_id)
-                if prev_data is None:
-                    batch.delete(doc_ref)
-                else:
-                    batch.set(doc_ref, prev_data)
-            batch.commit()
-            self._undo_log.clear()
+        """Discard staged uncommitted mutations cleanly without overwriting concurrent Firestore commits."""
+        for key, obj in list(self._dirty.items()):
+            clean = self._clean_snapshots.get(key)
+            if clean is not None:
+                for fld in list(vars(obj).keys()):
+                    if not fld.startswith("_") and fld not in clean:
+                        delattr(obj, fld)
+                for k, v in clean.items():
+                    object.__setattr__(obj, k, copy.deepcopy(v))
+            obj.__dict__.pop("_dirty_fields", None)
+        for obj in list(self._pending.values()):
+            obj.__dict__.pop("_dirty_fields", None)
         self._pending.clear()
         self._dirty.clear()
         self._deleted.clear()
 
     def refresh(self, obj: FirestoreModel) -> None:
         loaded = self.get(type(obj), obj.id)
+        if loaded is obj:
+            return
         if loaded:
             for key, value in vars(loaded).items():
                 object.__setattr__(obj, key, value)
@@ -1045,6 +1152,8 @@ class FirestoreSession:
             return None
         data = snapshot.to_dict() or {}
         data.setdefault("id", snapshot.id)
+        self._clean_tx_versions[key] = int(data.get("tx_version") or 0)
+        self._clean_snapshots[key] = {k: copy.deepcopy(v) for k, v in data.items()}
         record = model(**data)
         object.__setattr__(record, "_session", self)
         return record
@@ -1078,23 +1187,21 @@ class FirestoreSession:
         conditions: list[Any],
     ) -> list[FirestoreModel]:
         collection = getattr(model, "__collection_name__")
-        has_dirty_for_col = any(k.startswith(f"{collection}/") for k in self._dirty)
         query_ref: Any = self.client.collection(collection)
-        if not has_dirty_for_col:
-            # Push safe scalar equality filters to Firestore so collection reads stay indexed and fast
-            pushed = 0
-            for cond in conditions:
-                if (
-                    isinstance(cond, FirestoreCondition)
-                    and cond.operator == "=="
-                    and getattr(cond, "transform", None) is None
-                    and isinstance(cond.value, (str, int, float, bool))
-                    and cond.field != "id"
-                ):
-                    query_ref = query_ref.where(filter=FieldFilter(cond.field, "==", cond.value))
-                    pushed += 1
-                    if pushed >= 3:
-                        break
+        # Always push down safe scalar equality filters (dirty/pending overlay handles mutated fields)
+        pushed = 0
+        for cond in conditions:
+            if (
+                isinstance(cond, FirestoreCondition)
+                and cond.operator == "=="
+                and getattr(cond, "transform", None) is None
+                and isinstance(cond.value, (str, int, float, bool))
+                and cond.field != "id"
+            ):
+                query_ref = query_ref.where(filter=FieldFilter(cond.field, "==", cond.value))
+                pushed += 1
+                if pushed >= 3:
+                    break
         try:
             snapshots = query_ref.stream()
         except Exception:
@@ -1107,6 +1214,9 @@ class FirestoreSession:
             data = snapshot.to_dict() or {}
             data.setdefault("id", snapshot.id)
             try:
+                if key not in self._dirty:
+                    self._clean_tx_versions[key] = int(data.get("tx_version") or 0)
+                    self._clean_snapshots[key] = {k: copy.deepcopy(v) for k, v in data.items()}
                 record = model(**data)
                 object.__setattr__(record, "_session", self)
                 by_key[key] = record

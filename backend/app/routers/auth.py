@@ -3,9 +3,7 @@ import secrets
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from ..db import FirestoreSession as Session
-
-from ..db import get_db
+from ..db import FirestoreSession as Session, IntegrityError, get_db
 from ..models import Doctor, Patient, User
 from ..schemas import LoginIn, RegisterIn
 from ..security import create_token, current_user, hash_password, verify_password
@@ -92,7 +90,11 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
                 authority_verification_status="SELF_ASSERTED",
             )
         )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "E-mail already registered") from exc
     return {"access_token": create_token(user), "user": user_dict(db, user)}
 
 

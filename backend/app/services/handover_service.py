@@ -14,7 +14,7 @@ Strict AI Boundary:
 from datetime import datetime, timezone
 import logging
 from ..sqlalchemy_compat import func
-from ..db import FirestoreSession as Session
+from ..db import FirestoreSession as Session, IntegrityError
 from fastapi import HTTPException, status
 
 from ..models import (
@@ -264,7 +264,14 @@ def generate_clinical_handover(
         created_at=now,
     )
     db.add(log)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Concurrent approval conflict: handover state changed.",
+        ) from exc
     db.refresh(handover)
     broadcast_emergency_event(
         "HANDOVER_GENERATED",
@@ -345,7 +352,14 @@ def approve_clinical_handover(
         created_at=now,
     )
     db.add(log)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Concurrent approval conflict: handover state changed.",
+        ) from exc
     db.refresh(handover)
 
     broadcast_emergency_event(
@@ -393,7 +407,14 @@ def reject_clinical_handover(
         created_at=now,
     )
     db.add(log)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Concurrent approval conflict: handover state changed.",
+        ) from exc
     db.refresh(handover)
 
     broadcast_emergency_event(

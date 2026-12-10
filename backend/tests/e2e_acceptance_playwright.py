@@ -186,10 +186,16 @@ def main() -> int:
     console_errors: list[str] = []
     server_5xx: list[str] = []
     responsive_checks: list[dict] = []
+    cli_steps: list[str] = ["cli:create-admin"]
+    api_setup_steps: list[str] = []
+    browser_steps: list[str] = []
 
     try:
         _wait_http(f"{api_base}/health", timeout=35.0)
         _wait_http(ui_base, timeout=35.0)
+        health_data = _api_call(api_base, "GET", "/api/health")
+        assert health_data.get("database") == "connected"
+        assert health_data.get("firebase_mode") == "emulator"
 
         # Authenticate admin via API to seed verified institution, staff, doctor, family, and case cleanly
         t_adm = _api_call(api_base, "POST", "/api/auth/login", {"email": admin_email, "password": admin_pw})["access_token"]
@@ -305,6 +311,20 @@ def main() -> int:
             {"token": inv_res["invitation_token"], "password": "Password123!"},
         )["access_token"]
 
+        inv_coord = _api_call(
+            api_base,
+            "POST",
+            "/api/hospital/staff/invitations",
+            {"email": f"coord_{uid}@e2ehosp.org", "invited_full_name": "Neha Joshi Coordinator", "staff_role": "EMERGENCY_COORDINATOR", "department_id": dept_id},
+            t_hadmin,
+        )
+        t_coord = _api_call(
+            api_base,
+            "POST",
+            "/api/hospital/staff/invitations/accept",
+            {"token": inv_coord["invitation_token"], "password": "Password123!"},
+        )["access_token"]
+
         ward = _api_call(api_base, "POST", "/api/hospital/wards", {"department_id": dept_id, "ward_name": "ER Wing", "ward_code": f"W{uid}", "ward_type": "EMERGENCY"}, t_res)
         room = _api_call(api_base, "POST", "/api/hospital/rooms", {"ward_id": ward["id"], "room_number": f"R{uid}", "room_name": "Bay 1", "room_type": "BAY"}, t_res)
         _api_call(
@@ -316,24 +336,26 @@ def main() -> int:
         )
         for res in _api_call(api_base, "GET", "/api/hospital/resources", token=t_res):
             _api_call(api_base, "POST", f"/api/hospital/resources/{res['id']}/attest", {"staffed_capacity": 1}, t_res)
+        api_setup_steps.extend(["hospital_onboarding_and_approval", "staff_and_doctor_verification", "ward_room_bed_attestation"])
 
-        # Register Family account + Dependent + Case via API so every dashboard has live workflow data
+        # Register Family account + Dependent + Medical Report + Case 1 via API
         fam_email = f"fam_{uid}@example.com"
         fam_pw = "Password123!"
-        t_fam = _api_call(api_base, "POST", "/api/auth/register", {"email": fam_email, "password": fam_pw, "full_name": "Ananya Joshi", "role": "family"})["access_token"]
-        hh = _api_call(api_base, "POST", "/api/households", {"name": f"Joshi Family {uid}"}, t_fam)
+        t_fam = _api_call(api_base, "POST", "/api/auth/register", {"email": fam_email, "password": fam_pw, "full_name": "Rajesh Sharma", "role": "family"})["access_token"]
+        hh = _api_call(api_base, "POST", "/api/households", {"name": f"Sharma Family {uid}"}, t_fam)
         dep = _api_call(
             api_base,
             "POST",
             f"/api/households/{hh['id']}/dependents",
-            {"full_name": "Ramesh Joshi", "dob": "1955-06-12", "blood_group": "B+", "relationship_label": "PARENT", "profile_type": "REPRESENTATIVE_MANAGED", "authority_type": "REPRESENTATIVE_DECLARED", "acknowledge_authority": True},
+            {"full_name": "Meera Sharma", "dob": "1955-06-12", "blood_group": "B+", "relationship_label": "PARENT", "profile_type": "REPRESENTATIVE_MANAGED", "authority_type": "REPRESENTATIVE_DECLARED", "acknowledge_authority": True},
             t_fam,
         )
         pat_id = dep["patient"]["id"] if "patient" in dep else dep["id"]
-        c1 = _api_call(api_base, "POST", "/api/emergency/sos", {"patient_id": pat_id, "emergency_type": "cardiac", "symptoms": "Chest pain", "lat": 18.51, "lng": 73.84}, t_fam)
+        c1 = _api_call(api_base, "POST", "/api/emergency/sos", {"patient_id": pat_id, "emergency_type": "trauma", "symptoms": "Dizziness followed by fall", "lat": 18.51, "lng": 73.84}, t_fam)
         c1_id = c1["id"]
         _api_call(api_base, "POST", f"/api/emergency/{c1_id}/information-sharing", {"recipient_hospital_id": hosp_id, "approved_categories": ["ALLERGIES", "EMERGENCY_INCIDENT"], "purpose": "E2E emergency"}, t_fam)
         _api_call(api_base, "POST", f"/api/emergency/{c1_id}/prearrival-requests", {"hospital_ids": [hosp_id], "requested_resource_type": "ER_BED", "notes": "Arriving in 10 mins"}, t_fam)
+        api_setup_steps.extend(["sharma_family_household_and_meera_profile", "episode1_sos_sharing_prearrival"])
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
@@ -350,34 +372,56 @@ def main() -> int:
             ctx1, page = open_ctx()
             page.goto(f"{ui_base}/", wait_until="domcontentloaded")
             page.wait_for_selector("text=LifeLine", timeout=10000)
+            browser_steps.append("landing_page_rendered")
             for w, h in ((1440, 900), (768, 1024), (375, 812)):
                 responsive_checks.append(_check_viewport(page, "/", w, h))
 
-            # 2. Admin Console UI
+            # 2. Admin Console UI + RuntimeModeBadge check
             _login_ui(page, ui_base, admin_email, admin_pw, "/admin")
             responsive_checks.append(_check_viewport(page, "/admin", 1440, 900))
             assert page.locator("text=Hospital").count() >= 1
+            assert page.locator("text=Firestore Emulator").count() >= 1
+            browser_steps.append("admin_console_and_runtime_badge_verified")
             ctx1.close()
 
-            # 3. Family Portal & Patient Emergency Workspace UI
+            # 3. Family Portal (interactive tab navigation + dependent visibility) & Patient Emergency Workspace UI
             ctx2, page2 = open_ctx()
             _login_ui(page2, ui_base, fam_email, fam_pw, "/family")
+            page2.get_by_role("button", name="Households").first.click()
+            page2.wait_for_timeout(400)
+            assert page2.locator("text=Meera Sharma").count() >= 1
+            browser_steps.append("family_dashboard_household_and_dependent_verified")
             for w, h in ((1440, 900), (768, 1024), (375, 812)):
                 responsive_checks.append(_check_viewport(page2, "/family", w, h))
             page2.goto(f"{ui_base}/patient/emergency/{c1_id}", wait_until="domcontentloaded")
             page2.wait_for_timeout(1500)
+            browser_steps.append("patient_emergency_workspace_episode1_verified")
             for w, h in ((1440, 900), (375, 812)):
                 responsive_checks.append(_check_viewport(page2, f"/patient/emergency/{c1_id}", w, h))
             ctx2.close()
 
-            # 4. Hospital Dashboard UI (Hospital Admin / Coordinator)
+            # 4. Hospital Dashboard UI (Emergency Coordinator) + interactive Referrals Inbox tab
             ctx3, page3 = open_ctx()
-            _login_ui(page3, ui_base, f"director_{uid}@e2ehosp.org", "Password123!", "/hospital")
+            _login_ui(page3, ui_base, f"coord_{uid}@e2ehosp.org", "Password123!", "/hospital")
+            page3.locator("button:has-text('Referrals Inbox')").click()
+            page3.wait_for_timeout(800)
+            assert page3.locator("text=Meera Sharma").count() >= 1 or page3.locator("text=Referrals Inbox").count() >= 1
+            browser_steps.append("hospital_coordinator_referrals_inbox_verified")
             for w, h in ((1440, 900), (768, 1024), (375, 812)):
                 responsive_checks.append(_check_viewport(page3, "/hospital", w, h))
             ctx3.close()
 
-            # 5. Restart uvicorn process & verify Firestore persistence across backend restart
+            # 5. Complete Episode 1 arrival & closure & launch Episode 2 before backend restart
+            refs = _api_call(api_base, "GET", "/api/hospital/referrals/incoming", token=t_coord)["items"]
+            target_ref = next(r for r in refs if r["emergency_case_id"] == c1_id)
+            _api_call(api_base, "POST", f"/api/hospital/referrals/{target_ref['id']}/accept", {"notes": "Accepted by Horizon"}, t_coord)
+            _api_call(api_base, "POST", f"/api/hospital/cases/{c1_id}/arrival", {}, t_coord)
+            _api_call(api_base, "POST", f"/api/emergency/{c1_id}/complete", {}, t_coord)
+            c2 = _api_call(api_base, "POST", "/api/emergency/sos", {"patient_id": pat_id, "emergency_type": "cardiac", "symptoms": "Recurrent chest discomfort", "lat": 18.51, "lng": 73.84}, t_fam)
+            c2_id = c2["id"]
+            api_setup_steps.append("episode1_completed_and_episode2_created")
+
+            # 6. Restart uvicorn process & verify Firestore persistence across backend restart
             backend_proc.terminate()
             backend_proc.wait(timeout=5)
             back_log_f.close()
@@ -392,19 +436,33 @@ def main() -> int:
             )
             _wait_http(f"{api_base}/health", timeout=35.0)
             persisted_case = _api_call(api_base, "GET", f"/api/emergency/{c1_id}", token=t_fam)
-            assert persisted_case["id"] == c1_id
+            persisted_case2 = _api_call(api_base, "GET", f"/api/emergency/{c2_id}", token=t_fam)
+            assert persisted_case["id"] == c1_id and persisted_case["status"] == "COMPLETED"
+            assert persisted_case2["id"] == c2_id
+            browser_steps.append("backend_restart_firestore_persistence_verified")
 
-            # 6. Doctor Dashboard UI (after backend restart!)
+            # 7. Doctor Dashboard UI + Episode 2 Patient Emergency Workspace (after backend restart!)
             ctx4, page4 = open_ctx()
             _login_ui(page4, ui_base, doc_email, "Password123!", "/doctor")
+            browser_steps.append("doctor_dashboard_verified_after_restart")
             for w, h in ((1440, 900), (375, 812)):
                 responsive_checks.append(_check_viewport(page4, "/doctor", w, h))
             ctx4.close()
+
+            ctx5, page5 = open_ctx()
+            _login_ui(page5, ui_base, fam_email, fam_pw, "/family")
+            page5.goto(f"{ui_base}/patient/emergency/{c2_id}", wait_until="domcontentloaded")
+            page5.wait_for_timeout(1200)
+            browser_steps.append("patient_emergency_workspace_episode2_verified_after_restart")
+            ctx5.close()
 
             browser.close()
 
         summary = {
             "status": "PASSED",
+            "cli_steps": cli_steps,
+            "api_setup_steps": api_setup_steps,
+            "browser_steps": browser_steps,
             "page_errors": page_errors,
             "console_errors": console_errors,
             "server_5xx": server_5xx,

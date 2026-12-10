@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import HTTPException, status
-from ..db import FirestoreSession as Session
+from ..db import FirestoreSession as Session, IntegrityError
 
 from ..models import (
     Doctor,
@@ -344,7 +344,14 @@ def accept_staff_invitation(
         new_status="ACCEPTED",
         notes=f"Invitation #{inv.id} accepted by {target_user.email} for role {inv.staff_role} (Membership #{membership.id}).",
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Concurrent conflict: invitation was already accepted or staff membership already exists.",
+        ) from exc
     db.refresh(membership)
     db.refresh(target_user)
 
@@ -441,7 +448,14 @@ def update_staff_role(
         new_status=payload.staff_role,
         notes=f"Updated user #{membership.user_id} role from {prev_role} to {payload.staff_role} (Membership #{membership.id}).",
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Concurrent conflict: staff membership state changed concurrently.",
+        ) from exc
     db.refresh(membership)
     _emit_ws_event(
         "STAFF_ROLE_UPDATED",
@@ -496,7 +510,14 @@ def suspend_staff_membership(
         "Hospital Staff Access Suspended",
         f"Your staff membership at {hospital.name} has been suspended: {membership.status_reason}",
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Concurrent conflict: staff membership state changed concurrently.",
+        ) from exc
     db.refresh(membership)
     _emit_ws_event(
         "STAFF_MEMBERSHIP_SUSPENDED",
@@ -558,7 +579,14 @@ def restore_staff_membership(
         "Hospital Staff Access Restored",
         f"Your staff membership at {hospital.name} is now ACTIVE.",
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Concurrent conflict: staff membership state changed concurrently.",
+        ) from exc
     db.refresh(membership)
     _emit_ws_event(
         "STAFF_MEMBERSHIP_RESTORED",
@@ -614,7 +642,14 @@ def revoke_staff_membership(
         "Hospital Staff Access Revoked",
         f"Your staff membership at {hospital.name} has been revoked: {membership.status_reason}",
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Concurrent conflict: staff membership state changed concurrently.",
+        ) from exc
     db.refresh(membership)
     _emit_ws_event(
         "STAFF_MEMBERSHIP_REVOKED",

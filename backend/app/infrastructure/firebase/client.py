@@ -21,8 +21,13 @@ def get_firestore_client():
     mode = settings.firebase_mode.strip().lower()
 
     if mode == "emulator":
-        os.environ["FIRESTORE_EMULATOR_HOST"] = settings.firestore_emulator_host
-        project_id = settings.firebase_project_id or "demo-lifeline-ai"
+        host = (settings.firestore_emulator_host or "").strip()
+        if not host or not (host.startswith("127.0.0.1:") or host.startswith("localhost:")):
+            raise FirebaseConfigurationError("Emulator mode requires localhost FIRESTORE_EMULATOR_HOST")
+        project_id = (settings.firebase_project_id or "demo-lifeline-ai").strip()
+        if project_id.lower() == "lifeline-ai-cdabc":
+            raise FirebaseConfigurationError("Emulator mode cannot target live project 'lifeline-ai-cdabc'")
+        os.environ["FIRESTORE_EMULATOR_HOST"] = host
         options = {"projectId": project_id}
         app = (
             firebase_admin.initialize_app(AnonymousCredentials(), options=options)
@@ -32,14 +37,19 @@ def get_firestore_client():
         return firestore.client(app=app), "emulator", project_id
 
     if mode == "live":
+        if (settings.firestore_emulator_host or "").strip() or os.environ.get("FIRESTORE_EMULATOR_HOST", "").strip():
+            raise FirebaseConfigurationError(
+                "Active FIRESTORE_EMULATOR_HOST is forbidden when FIREBASE_MODE=live"
+            )
         os.environ.pop("FIRESTORE_EMULATOR_HOST", None)
         if not settings.firebase_project_id:
             raise FirebaseConfigurationError("FIREBASE_PROJECT_ID is required in live mode")
         credential = None
-        if settings.firebase_credentials_path:
-            if not os.path.isfile(settings.firebase_credentials_path):
-                raise FirebaseConfigurationError("FIREBASE_CREDENTIALS_PATH does not point to a readable file")
-            credential = credentials.Certificate(settings.firebase_credentials_path)
+        cred_path = (settings.firebase_credentials_path or "").strip() or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+        if cred_path:
+            if not os.path.isfile(cred_path):
+                raise FirebaseConfigurationError("Firebase credentials path does not point to a readable file")
+            credential = credentials.Certificate(cred_path)
         app = (
             firebase_admin.initialize_app(credential, options={"projectId": settings.firebase_project_id})
             if not firebase_admin._apps

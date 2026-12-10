@@ -1,118 +1,139 @@
-# LifeLine AI — Clean-Start Demo & Operator Verification Runbook
+# LifeLine AI — Reproducible Manual Demonstration & Operator Runbook
 
-> **Principle:** *Move Information Before the Patient, Not After.*  
-> **Zero Pre-Seeded Accounts:** LifeLine AI ships with an empty transactional SQLite database (`backend/lifeline.db` at Alembic head `014_post_emergency_continuity`, 64 tables, 0 business rows) and no default hospital, doctor, or admin accounts.
-
----
-
-## 1. Prerequisites & Environment Setup
-
-- **Python:** 3.11+ (verified locally on Python 3.14.2) with `pip install -r backend/requirements.txt`
-- **Node.js:** 20+ with `cd frontend && npm ci && npm run build`
-- **Environment:** Copy `.env.example` to `.env` if customizing settings. By default:
-  - Database uses local SQLite (`backend/lifeline.db`)
-  - Missing `OPENAI_API_KEY`, `GOOGLE_MAPS_API_KEY`, Redis, or Firebase Admin SDK gracefully operate in documented offline fallback / local modes without synthetic medical data fabrication.
-  - `LLM_PROVIDER=ollama` is the native local AI default. Install Ollama and pull `qwen2.5:1.5b`, or configure an already-installed model. OpenAI is optional.
+> **Core Principle:** *Move Information Before the Patient, Not After.*  
+> **Operational Database:** Google Cloud Firestore (Emulator `127.0.0.1:8081` for isolated local demo; Live Firebase `lifeline-ai-cdabc` when authorized). Zero SQLite, PostgreSQL, SQLAlchemy, Alembic, or Docker required.
 
 ---
 
-## 2. Clean-Start Bootstrap (Platform Administrator)
+## 1. Startup Commands & Environment Selection
 
-1. Confirm database schema is at latest Alembic head:
+### Option A — Local Demonstration Mode (Firestore Emulator + Ollama + Nomic)
+
+1. Verify local Ollama models are installed:
    ```powershell
-   alembic current
-   # Expected: 014_post_emergency_continuity (head)
+   ollama list
+   # Confirm both gemma3:1b and nomic-embed-text:latest are present
    ```
-   *(For a brand-new database file: `alembic upgrade head`)*
+2. Ensure `.env` specifies isolated emulator mode:
+   ```dotenv
+   APP_ENV=development
+   DATABASE_PROVIDER=firestore
+   FIREBASE_MODE=emulator
+   FIREBASE_PROJECT_ID=demo-lifeline-ai
+   FIRESTORE_EMULATOR_HOST=127.0.0.1:8081
+   FIREBASE_CREDENTIALS_PATH=
+   LLM_PROVIDER=ollama
+   OLLAMA_BASE_URL=http://127.0.0.1:11434
+   OLLAMA_MODEL=gemma3:1b
+   EMBEDDING_PROVIDER=ollama
+   OLLAMA_EMBEDDING_MODEL=nomic-embed-text:latest
+   ```
+3. Start the **Firestore Emulator** with optional persistent export/import directory (`Terminal 1`):
+   ```powershell
+   firebase emulators:start --only firestore --project demo-lifeline-ai --import=./demo_firestore_data --export-on-exit=./demo_firestore_data
+   ```
+   *(Omit `--import` on the very first clean start; add it afterwards to persist demonstration records across restarts.)*
+4. Start the **FastAPI Backend (`--workers 1`)** (`Terminal 2`):
+   ```powershell
+   uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --workers 1
+   ```
+   > **Single-Worker Note:** Real-time WebSocket connections (`events.py`) and the 30-second medication reminder ticker (`reminder_service.py`) run in process memory; always run `--workers 1` in single-node mode.
+5. Start the **Vite Frontend** (`Terminal 3`):
+   ```powershell
+   cd frontend
+   npm run dev
+   ```
+6. Verify `http://127.0.0.1:8000/api/health` returns `"database": "connected"`, `"firebase_mode": "emulator"`, `"ai_provider": "ollama"`, `"embedding_provider": "ollama"`.
 
-2. Explicitly provision a Platform Administrator using the operator CLI:
+### Option B — Live Firebase Mode (`lifeline-ai-cdabc`)
+
+> **Guardrail:** Live mode strictly refuses any active `FIRESTORE_EMULATOR_HOST`. Never run automated tests or destructive cleanup against `lifeline-ai-cdabc`.
+
+```dotenv
+DATABASE_PROVIDER=firestore
+FIREBASE_MODE=live
+FIREBASE_PROJECT_ID=lifeline-ai-cdabc
+FIREBASE_CREDENTIALS_PATH=C:\secure\lifeline-admin.json
+# Ensure FIRESTORE_EMULATOR_HOST is unset/empty
+```
+Start backend & frontend directly (no emulator required).
+
+---
+
+## 2. Clean-Start Bootstrap & Institutional Onboarding (Steps 1–11)
+
+1. **Provision Platform Administrator (CLI):**
    ```powershell
    python -m backend.app.cli create-admin --email admin@lifeline.local --full-name "Platform Administrator"
    ```
-   Follow the interactive masked password prompt (`min 8 chars`), or pipe cleanly via `--password-stdin`.
-
-3. Start the Backend API and Frontend UI natively in two terminals:
-   ```powershell
-   # Terminal 1 (Backend — single process recommended for SQLite WAL)
-   uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
-
-   # Terminal 2 (Frontend Vite dev or production preview)
-   cd frontend
-   npm run preview -- --port 4173 --host 127.0.0.1
-   ```
-   Verify `/health` (`http://127.0.0.1:8000/health`) returns `status: "ok"`, `database: "connected"`, `storage: "ready"`, and honest `capabilities`.
-
----
-
-## 3. Institutional Hospital Onboarding & Clinical Verification
-
-1. **Submit Institutional Application (`/hospital/apply`):**
-   - Applicant fills legal entity details, registration number, address/coordinates, and director credentials, then uploads institutional verification evidence (`.pdf` or image — executable/script uploads are strictly rejected HTTP 415).
-   - Submit the application (`SUBMITTED`).
-
-2. **Platform Admin Verification (`/admin`):**
-   - Sign in with the CLI-created `admin@lifeline.local` account.
-   - Open the submitted hospital application -> **Start Review** -> inspect verification evidence -> **Approve**.
-   - Approving atomically provisions the `VERIFIED` Hospital and promotes the applicant to `HOSPITAL_ADMIN` with **zero synthetic departments, beds, or doctors**.
-
-3. **Facility Setup (`/hospital` as Hospital Admin & Resource Manager):**
-   - Create Department (`Emergency & Trauma` / `Cardiology ICU`).
-   - Invite staff via Staff Management (`/hospital` -> **Staff Invitations**): `RESOURCE_MANAGER`, `EMERGENCY_COORDINATOR`, `RECEPTIONIST`, Junior `DOCTOR`, Senior `DOCTOR` (returns single-use expiring token).
-   - Each staff member accepts their invite at `/hospital/accept-invite`.
-   - Doctors submit license evidence (`/doctor` -> Credentials); Platform Admin verifies credentials at `/admin`.
-   - Hospital Admin assigns active **Doctor Shifts** (`MORNING` / `NIGHT`); doctors attest `AVAILABLE` status at `/doctor`.
-   - Resource Manager creates **Wards**, **Rooms**, and **Physical Beds** (`ER_BED`, `ICU_BED` as `OPERATIONAL` + `STAFFED`), attesting staffed capacity cleanly.
+   - Role: `admin` | Workspace: `/admin` | DB state: `users` doc created (`role="admin"`), `access_audit_events` logged.
+2. **Register & Onboard Hospital A (Sunrise) & Hospital B (Horizon) (`/hospital/apply`):**
+   - Applicant creates institution onboarding application (name, address, valid city & lat/lng coordinates, official email/phone, license ref), uploads supporting verification PDF/image, and clicks **Submit**.
+   - Note: Never use `/register` to create hospital admins directly; `/hospital/apply` enforces institutional review.
+3. **Approve Hospitals (`/admin`):**
+   - Sign in as Platform Admin -> navigate to `/admin` -> select application -> **Start Review** -> **Approve**.
+   - Expected: `Hospital(status="VERIFIED", operational_status="ACTIVE")` created and founder activated as `HOSPITAL_ADMIN`.
+4. **Configure Departments, Wards, Rooms, Beds & Staff (`/hospital`):**
+   - Sign in as Hospital Admin -> open **Departments** tab -> create `Emergency` and `ICU`.
+   - Open **Staff** tab -> generate single-use invite tokens for `RESOURCE_MANAGER`, `EMERGENCY_COORDINATOR`, `RECEPTIONIST`, Junior `DOCTOR`, Senior `DOCTOR`.
+   - Staff accept invites via `/hospital/accept-invite`.
+5. **Doctor Credential Verification & Availability (`/doctor` & `/admin`):**
+   - Doctors sign in at `/doctor` -> **Credentials** -> upload registration certificate.
+   - Platform Admin verifies credentials at `/admin` -> Doctors become `VERIFIED`.
+   - Hospital Admin/Coordinator creates doctor shifts (`/hospital` -> **Roster & Shifts**); Doctors toggle status to `AVAILABLE` on `/doctor`.
+6. **Physical Beds & Attestation (`/hospital`):**
+   - Resource Manager creates **Wards** (`ER Wing`, `ICU`), **Rooms**, and **Physical Resource Units** (`ER_BED`, `ICU_BED`, `CT_SCANNER`).
+   - Attest operational readiness & `staffed_capacity` on `/hospital` -> **Resources**.
+   - For the **Hospital A (`Sunrise`)** zero-capacity demo: create legitimate fictional walk-in encounters on `/hospital` (**Encounters & Beds**) occupying 4 ER beds, mark 1 ER bed `UNSTAFFED`, and place `CT_SCANNER` under `MAINTENANCE` so Hospital A honestly shows **0 usable ER beds**.
 
 ---
 
-## 4. Family Household Setup & Dependent Health Profile
+## 3. Family Household, Vault & Reminders (Steps 12–17)
 
-1. Navigate to `/register`, create a **Family** account (e.g., primary caregiver), and sign in to `/family`.
-2. Create a **Household** (e.g., *Sharma Family*), optionally invite adult members, and create a **Dependent / Representative-Managed Health Profile** (acknowledging caregiving authority).
-3. Open the dependent's **Health Vault**:
-   - Record allergies (e.g., `Penicillin Anaphylaxis`), chronic conditions, and active prescriptions.
-   - Upload a baseline medical report (`.txt` / `.pdf`); inspect OCR processing status (`PROCESSED` + chunk count) and create a recurring **Medication Reminder Schedule**.
-
----
-
-## 5. Episode 1 Walkthrough (SOS -> Discovery -> Pre-Arrival -> Bed -> Assessment -> Discharge -> Continuity)
-
-1. **Emergency SOS (`/family`):** Select the dependent profile -> click **Trigger SOS** (location coordinates optional). Instantly navigates to `/patient/emergency/:caseId` (`CREATED`, zero autonomous hospital or doctor assigned).
-2. **Hospital Discovery & Scoped Sharing (`/patient/emergency/:caseId`):**
-   - Inspect nearby `VERIFIED + ACTIVE` hospitals with attested readiness and distance estimate.
-   - Grant **Emergency Information Sharing** (`ALLERGIES`, `EMERGENCY_INCIDENT`, `MEDICATIONS`) explicitly to the chosen hospital.
-   - Send a **Pre-Arrival Intake Request** (`GENERAL_EMERGENCY` / `ICU_BED`).
-3. **Hospital Pre-Arrival Acceptance (`/hospital` as Coordinator):**
-   - Inspect incoming request + caregiver-shared packet (allergies visible; unshared records omitted).
-   - Click **Accept & Reserve Resource** -> atomically binds reservation hold and transitions case to `ACCEPTED`.
-4. **Physical Arrival & Bed Occupancy (`/hospital` as Receptionist):**
-   - Confirm **Patient Arrival** -> creates `PatientEncounter(ARRIVED)` and consumes reservation hold without double counting.
-   - Assign & occupy an eligible physical `ICU_BED` unit (`RESERVED -> OCCUPIED`).
-5. **Doctor Assignment, Assessment & Escalation (`/doctor`):**
-   - Coordinator assigns the shift-active `AVAILABLE` Junior Doctor -> doctor acknowledges -> records and signs `INITIAL_ASSESSMENT`.
-   - Request a Senior Specialist consultation if escalation is needed -> Senior Doctor reviews scoped consultation handover and completes review.
-   - Generate **Six-Agent Clinical Context Draft** -> inspect cited source evidence and verify/approve **Clinical Handover**.
-6. **Verified Clinical Outcome, Discharge & Continuity (`/doctor`):**
-   - Record/verify disposition (`ADMITTED` preserves occupied bed; `DISCHARGED` releases occupied bed to `CLEANING` turnaround; planned `TRANSFERRED` preserves occupied bed until `confirm_physical_departure=true`).
-   - Generate & approve the **12-section Discharge Summary**.
-   - Reconcile medications (`START` new post-discharge drug, `STOP`/`CHANGE` previous drug -> verifies promotion to Health Vault & automatically pauses obsolete **Medication Reminder Schedules** and cancels future occurrences).
-   - Create Follow-Up Care Plan -> schedule appointment cleanly on `/family`.
+7. **Create Primary Caregiver & Household (`/register` -> `/family`):**
+   - Register Rajesh Sharma (`role: "family"`), Priya Sharma (`role: "family"`), create **Sharma Family** household on **Households** tab, invite Priya via single-use invite token.
+8. **Create Member & Dependent Profiles (`/family`):**
+   - Add **Meera Sharma** (`REPRESENTATIVE_MANAGED` / elderly dependent) and **Aarav Sharma** (guardian-managed child) on **Households**.
+   - Verify Rajesh/Priya cannot access unauthorized adult records without explicit `PatientAccessGrant`.
+   - Grant Rajesh explicit caregiver permissions (`MEDICAL_REPORT_READ`, `EMERGENCY_TRIGGER`, `MEDICATION_REMINDER_READ`, etc.).
+9. **Upload Baseline Medical Documents & Clinical Facts (`/family` -> Member Health Vault):**
+   - Upload fictional watermarked PDF/text/image documents (allergy record, diabetes/hypertension history, prior discharge summary).
+   - Confirm OCR extracts text (`processing_status: "PROCESSED"`) and generates 768-d `nomic-embed-text:latest` vectors in `medical_document_chunks`.
+   - Add prescriptions, recurring **Medication Reminder Schedules** (`08:00`, `20:00`), care note, and upcoming appointment.
 
 ---
 
-## 6. Episode 2 Walkthrough (Longitudinal Retrieval & Live Revocation)
+## 4. Episode 1 Walkthrough (Steps 18–28)
 
-1. Trigger a **second SOS episode** for the same dependent from `/family`.
-2. Verify `/patient/emergency/:case2Id` and authorized doctor views retrieve Episode 1 verified outcome, approved discharge summary, and **active** vs **discontinued** medication reconciliation provenance cleanly.
-3. Grant **Emergency Information Sharing** to a hospital on Episode 2, then click **Revoke** -> confirm live WebSocket updates and REST packet endpoints immediately block access (`HTTP 403` / `shared_packet: null`).
+10. **Trigger SOS (`/family`):** Select Meera Sharma -> click **Trigger SOS** -> redirects immediately to `/patient/emergency/:caseId` (`CREATED`).
+11. **Submit Live Incident Observation (`/patient/emergency/:caseId`):** Enter `"Meera felt dizzy and fell 10 minutes ago"` -> confirm saved as caregiver report with zero autonomous AI diagnosis.
+12. **Discover Hospitals & Send Pre-Arrival Request (`/patient/emergency/:caseId`):**
+    - Compare **Hospital A (Sunrise)** showing `0 usable ER beds` vs **Hospital B (Horizon)** showing `3 usable ER beds` and `2 usable ICU beds`.
+    - Authorize **Emergency Information Sharing** (`ALLERGIES`, `EMERGENCY_INCIDENT`, `MEDICATIONS`) for Horizon, then submit **Pre-Arrival Request** (`ER_BED`).
+13. **Coordinator Acceptance & Reservation (`/hospital`):** Coordinator inspects incoming referral and shared packet -> clicks **Accept Referral** -> atomically reserves capacity (`ACCEPTED`).
+14. **Arrival, Encounter & Bed Occupancy (`/hospital`):** Receptionist/Staff clicks **Confirm Arrival**, opens **Encounters & Beds**, allocates eligible Horizon `ER_BED`, marks **Occupy Bed**.
+15. **Junior Doctor Assessment & Specialist Escalation (`/doctor`):**
+    - Assign Junior Doctor (`Dr. Aditya Rao`) -> Doctor acknowledges -> records & signs initial assessment -> requests Senior Specialist consultation (`Dr. Kavita Mehta`).
+    - Generate **AI Context Draft** (`gemma3:1b` + Nomic FAISS citations) -> inspect clickable source references -> **Approve Handover**.
+16. **Outcome, Discharge, Med Reconciliation & Follow-Up (`/doctor` -> `/family`):**
+    - Record **ADMITTED** outcome (confirm inpatient bed stays `OCCUPIED` even if emergency coordination closes).
+    - Later record **DISCHARGED** -> release bed (`CLEANING` turnaround state), upload/generate & **Approve Discharge Summary**, run **Medication Reconciliation** (`STOP` discontinued med / `START` new med -> verify automated reminder schedule update), create **Follow-Up Plan**, and confirm updates in Meera's **Health Vault** (`/family`).
 
 ---
 
-## 7. Resetting Local Demo State After Demonstration
+## 5. Episode 2 Walkthrough — Longitudinal Intelligence (Step 29)
 
-To restore a clean zero-seed database after testing:
+17. Trigger a **second SOS** for Meera Sharma on `/family`.
+18. Verify `/patient/emergency/:case2Id` and Doctor AI Context retrieve Episode 1 verified outcome, approved discharge documentation, documented Penicillin allergy, and distinguish active vs. discontinued medications—without automatically granting Episode 1 hospital sharing permissions to Hospital B unless re-authorized (and verify live revocation immediately blocks `/api/emergency/:case2Id/ai-context`).
+
+---
+
+## 6. Safe Demonstration Reset (Step 30)
+
+To reset the **local Firestore Emulator + private uploads** cleanly after a demonstration (NEVER run against `lifeline-ai-cdabc`):
 ```powershell
-Remove-Item backend/lifeline.db
-Remove-Item -Recurse -Force backend/uploads/* -ErrorAction SilentlyContinue
-alembic upgrade head
+# Stop backend, frontend, and Firestore emulator, then remove local emulator export & uploads:
+Remove-Item -Recurse -Force ./demo_firestore_data -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force ./backend/uploads/* -ErrorAction SilentlyContinue
 ```
+Restart Firestore Emulator, provision admin via CLI, and re-run cleanly.

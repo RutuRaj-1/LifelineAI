@@ -92,9 +92,16 @@ class RagPipeline:
                 missing_vecs.append(len(filtered) - 1)
 
         if not filtered:
-            return VectorStore(384)
+            return VectorStore(getattr(self.embedder, "dim", 384))
 
-        if missing_vecs or len(vectors) != len(filtered):
+        active_name = getattr(self.embedder, "name", "unknown")
+        # Never mix incompatible embedding dimensions/spaces (e.g. 384-d hashing vs 768-d nomic).
+        incompatible = any(
+            getattr(m, "get", lambda *_: None)("embedding_model") != active_name
+            for m in filtered
+        ) or len({len(v) for v in vectors}) > 1
+
+        if missing_vecs or len(vectors) != len(filtered) or incompatible:
             mat = self.embedder.embed([m["text"] for m in filtered])
         else:
             mat = np.array(vectors, dtype="float32")

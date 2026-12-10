@@ -1,9 +1,9 @@
-# LifeLine AI — Release Readiness Assessment (Prompt 11/11)
+# LifeLine AI — Release Readiness Assessment (Firestore Phase 03)
 
 ## Release Determination
 
-**Overall Determination:** **PROTOTYPE ACCEPTED WITH DOCUMENTED LIMITATIONS**  
-All core architectural, clinical authority, security isolation, database integrity, clean-start onboarding, and cross-dashboard continuity workflows execute reliably on SQLite with **138/139 automated backend tests passing (1 PostgreSQL live-concurrency skip)**, **0 TypeScript/compileall errors**, and no live PostgreSQL credentials were available for migration or concurrency verification.
+**Overall Determination:** **FIRESTORE PROTOTYPE ACCEPTED — DEMONSTRATION READY WITH DOCUMENTED SINGLE-NODE LIMITATIONS**  
+All core healthcare workflows, staged atomic Firestore commits (`tx_version` optimistic locking + distributed `uniqueness_guards`), environment separation (Emulator vs. Live), deny-by-default Firestore security rules verification, Ollama `gemma3:1b` + 768-d `nomic-embed-text:latest` semantic retrieval, and cross-dashboard Playwright Chromium acceptance execute cleanly against Firestore Emulator (`127.0.0.1:8081`), with read-only live connectivity confirmed against Firebase project `lifeline-ai-cdabc`.
 
 ---
 
@@ -11,19 +11,18 @@ All core architectural, clinical authority, security isolation, database integri
 
 | Component / Track | Classification | Evidence & Rationale |
 |---|---|---|
-| **A. Local Prototype & Clean-Start Demo** | **READY** | Clean `backend/lifeline.db` at Alembic `014_post_emergency_continuity` (`64` tables, `0` business rows); CLI `create-admin` verified; end-to-end 4-dashboard + Admin workflows verified in pytest & Playwright Chromium |
-| **B. SQLite Single-Process Native Deployment** | **READY_WITH_CONSTRAINTS** | Clean WAL mode + online `.backup()` verified; must run strictly `--workers 1` (`uvicorn`) due to single-writer SQLite lock semantics, process-local login rate-limit buckets, and single-process WS `Hub` / reminder ticker |
-| **C. Multi-Worker PostgreSQL Concurrency** | **NOT_VERIFIED_LIVE** | PostgreSQL 17 service is accepting TCP connections, and Psycopg 3 is installed. Live migration/concurrency remains blocked because the PostgreSQL administrator/password and `lifeline_app` credentials were unavailable, so no database or role was created and no test claims were fabricated. |
-| **D. External AI, Maps, Redis & SMS/Push** | **FALLBACK_VERIFIED_GEOAPIFY_ACTIVE_LOCAL** | Geoapify Routing & Geocoding verified live against configured local `.env` key (`GEOAPIFY_ROUTING` / `GEOAPIFY_GEOCODING`, falling back cleanly to Google Distance Matrix or haversine `STRAIGHT_LINE_DISTANCE`); offline `DETERMINISTIC_FALLBACK`, in-memory cache, and mock SMS/push loggers remain active while live `OPENAI_API_KEY` is unconfigured |
-| **E. Firebase Firestore / Storage Rules** | **LOCAL_REVIEW_ONLY** | [firestore.rules](file:///c:/Users/bhome/OneDrive/Desktop/VIT/EDI/EDI%205_Conference/LifeLineAI/firestore.rules) & [storage.rules](file:///c:/Users/bhome/OneDrive/Desktop/VIT/EDI/EDI%205_Conference/LifeLineAI/storage.rules) reviewed as fail-closed; `storage.firebase_signed_url()` fails closed `HTTP 503` without unauthenticated public URL fallback; remote Firebase deployment not exercised |
-| **F. Frontend Tooling & Dependency Posture** | **TSC_STRICT_PASS_ESLINT_MISSING** | Strict `tsc --noUnusedLocals --noUnusedParameters` (`0` errors) and Vite production bundle (`2.46s`, `0` errors) pass; `npm run lint` fails locally (`eslint` omitted from `devDependencies`); `npm audit` documents 11 non-critical advisories (`7` omit-dev) |
+| **A. Clean-Start Firestore Prototype & Manual Demo** | **READY** | Zero seeded records; CLI `create-admin` verified; Sharma Family + Dual Hospital onboarding + Episode 1 & Episode 2 continuity verified in pytest & Chromium Playwright across backend restart |
+| **B. Firestore Transaction Integrity & Rules** | **EMULATOR_VERIFIED** | Deferred staged `flush()`, single atomic `@firestore.transactional` `commit()`, `tx_version` conflict rejection, zero compensating overwrites on `rollback()`, and HTTP `401/403` direct-client denial via `firestore.rules` |
+| **C. Live Firebase Connectivity (`lifeline-ai-cdabc`)** | **READ_ONLY_VERIFIED** | Minimal read-only query against `lifeline-ai-cdabc` via Firebase Admin SDK succeeded (`LIVE_READ_ONLY_OK`); destructive tests strictly confined to isolated emulator; `firebase deploy --only firestore:rules,firestore:indexes` deferred for owner execution |
+| **D. Local AI (`gemma3:1b` + `nomic-embed-text:latest`) & Maps** | **ACTIVE_AND_VERIFIED** | Ollama `gemma3:1b` generation, 768-d `nomic-embed-text:latest` embeddings, FAISS retrieval, dimension mismatch auto-reindexing, and Geoapify routing verified; deterministic offline fallback preserves emergency workflows |
+| **E. Single-Worker Process Constraints** | **DOCUMENTED_LIMITATION** | Uvicorn must run `--workers 1` for in-process WebSocket `Hub` (`events.py`), reminder ticker (`reminder_service.py`), and login brute-force sliding window |
+| **F. Frontend Tooling & Dependency Posture** | **TSC_STRICT_PASS_AUDIT_DOCUMENTED** | Strict `tsc --noEmit --noUnusedLocals --noUnusedParameters` (`0` errors) and Vite production bundle (`0` errors) pass; `npm audit fix` applied cleanly leaving only breaking-major upstream advisories (`react-router-dom@7`, dev `vite@8`); `eslint` not installed locally |
 
 ---
 
 ## Pre-Production Checklist (Before Live Clinical Rollout)
 
-1. Provision PostgreSQL and execute `alembic upgrade head` + `backend/tests/test_prompt11_postgresql_concurrency.py` with `POSTGRES_TEST_URL` set.
-2. Replace dev `JWT_SECRET` with >= 32-byte cryptographically random secret (`APP_ENV=production` enforces this at startup).
-3. Move login rate-limiting and WebSocket fanout (`events.py`) to shared Redis if running `--workers > 1`.
-4. Provision Antivirus/malware scanning (e.g., ClamAV) in front of `upload_security.py` and configure signed Firebase Admin credentials if switching away from `STORAGE_BACKEND=local`.
-5. Configure monitored SMS/Push gateway adapters to replace mock notification logging (`notifier.py`).
+1. Deploy security rules and indexes explicitly: `firebase deploy --only firestore:rules,firestore:indexes --project lifeline-ai-cdabc`.
+2. Move Firebase Admin service account credentials to a protected path outside any workspace (`GOOGLE_APPLICATION_CREDENTIALS` / `FIREBASE_CREDENTIALS_PATH`) and set a strong >= 32-byte `JWT_SECRET` with `APP_ENV=production`.
+3. Externalize WebSocket fanout (`events.py`), login rate limiting, and reminder scheduling if scaling beyond `--workers 1`.
+4. Add server-side malware scanning ahead of `upload_security.py` and configure real SMS/push providers in `notifier.py`.

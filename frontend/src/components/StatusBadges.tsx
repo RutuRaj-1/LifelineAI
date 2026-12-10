@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { STATUS_LABEL, REFERRAL_STATUS_LABEL, HANDOVER_STATUS_LABEL } from "../lib/format";
 import { useWsConnectionStatus } from "../lib/ws";
 
@@ -144,6 +145,56 @@ export function ConnectionStatusBadge() {
     <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-300 border border-rose-500/20" title="WebSocket disconnected">
       <span className="h-2 w-2 rounded-full bg-rose-400" />
       <span className="hidden sm:inline">OFFLINE</span>
+    </span>
+  );
+}
+
+interface HealthRuntimeSnapshot {
+  firebase_mode?: string;
+  capabilities?: {
+    ai_provider?: string;
+    embedding_provider?: string;
+    ollama?: { reachable?: boolean; model?: string; embedding_model?: string };
+  };
+}
+
+export function RuntimeModeBadge() {
+  const [info, setInfo] = useState<HealthRuntimeSnapshot | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/health")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) setInfo(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (!info) return null;
+  const dbLabel = info.firebase_mode === "live" ? "Firestore Live" : "Firestore Emulator";
+  const ol = info.capabilities?.ollama;
+  const aiLabel =
+    info.capabilities?.ai_provider === "ollama"
+      ? ol?.reachable
+        ? `Ollama ${ol.model || "local"}`
+        : "AI Fallback"
+      : info.capabilities?.ai_provider || "Fallback";
+  const embLabel = info.capabilities?.embedding_provider === "ollama" ? "Nomic" : "Hash";
+
+  return (
+    <span
+      className="hidden lg:inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-medium text-white/85 border border-white/15"
+      title={`DB: ${dbLabel} | LLM: ${aiLabel} | Embeddings: ${embLabel}`}
+    >
+      <span>{dbLabel}</span>
+      <span className="text-white/40">·</span>
+      <span>{aiLabel}</span>
+      <span className="text-white/40">·</span>
+      <span>{embLabel}</span>
     </span>
   );
 }

@@ -149,7 +149,7 @@ FIRESTORE_EMULATOR_HOST=127.0.0.1:8081
 LLM_PROVIDER=ollama
 OLLAMA_BASE_URL=http://127.0.0.1:11434
 OLLAMA_MODEL=gemma3:1b
-EMBEDDING_PROVIDER=hashing
+EMBEDDING_PROVIDER=ollama
 OLLAMA_EMBEDDING_MODEL=nomic-embed-text:latest
 ```
 
@@ -245,13 +245,13 @@ pytest backend/tests -v
 ```
 
 ```
-138 passed, 0 failed across Firestore Emulator test suites + Playwright Chromium E2E acceptance across Admin Console, Family, Patient Emergency, Hospital, and Doctor dashboards with backend restart persistence (0 page errors, 0 5xx)
+Complete Firestore Emulator regression, staged-transaction, concurrency, Firestore rules & Ollama RAG/LLM suites (`test_migrations.py` skipped as retired SQL/Alembic suite) + Playwright Chromium E2E acceptance across Admin Console, Family, Patient Emergency, Hospital, and Doctor dashboards with Episode 1 & 2 and backend restart persistence (0 page errors, 0 5xx)
 ```
 
 - **Frontend Compilation:** `npx tsc --noEmit --noUnusedLocals --noUnusedParameters` & `npm run build` pass with **0 errors** (68 modules).
 - **Playwright Chromium E2E:** `python backend/tests/e2e_acceptance_playwright.py` verifies clean-start Firestore CLI bootstrap (`create-admin`), hospital onboarding, emergency coordination, backend restart persistence, and all dashboards across `1440px`, `768px`, and `375px` viewports (**0 horizontal overflow**, **0 page errors**, **0 5xx**).
 - **Zero SQL Runtime Dependencies:** SQLAlchemy/SQLite/PostgreSQL runtime dependencies removed; Firestore serves as the sole operational database.
-- **Release Documentation:** See [Demo Runbook](docs/DEMO_RUNBOOK.md), [Deployment Guide](docs/DEPLOYMENT.md), [Security Report](docs/SECURITY.md), [Test Report](docs/TEST_REPORT.md), and [Release Readiness](docs/RELEASE_READINESS.md).
+- **Release & Demo Documentation:** See [Demo Runbook](docs/DEMO_RUNBOOK.md), [Demo Scenario](docs/DEMO_SCENARIO.md), [Deployment Guide](docs/DEPLOYMENT.md), [Firebase Setup](docs/FIREBASE_SETUP.md), [Security Report](docs/SECURITY.md), [Test Report](docs/TEST_REPORT.md), and [Release Readiness](docs/RELEASE_READINESS.md).
 
 ---
 

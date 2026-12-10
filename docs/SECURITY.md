@@ -18,13 +18,13 @@
 
 ## 2. Dependency & Secret Audit Results
 
-- **Source Secret Scan:** Scanned all Python, TypeScript, JSX/TSX, CI workflows, and `.env.example` files for API keys (`sk-*`), AWS keys, and PEM private keys — **0 hardcoded secrets committed** (`git-secrets` pattern check: `Count: 0`).
-- **Frontend Dependency Audit (`cd frontend && npm audit`):**
-  - `npm audit`: **11 advisories** (`0 critical`, `8 high`, `3 moderate`, `0 low`).
-  - `npm audit --omit=dev`: **7 advisories** (`0 critical`, `6 high`, `1 moderate`) in transitive dependencies of `firebase` (`@grpc/grpc-js`, `websocket-driver`) and `react-router` (`react-router-dom`).
-  - **Runtime Reachability & Rationale:** Server-side SSR Hydration advisory in `react-router` is not reachable (client-only Vite SPA without SSR); Firebase runtime features remain optional and fail-closed on unconfigured backends. Major-version upgrades (`vite` 5 -> 8, `react-router-dom` 6 -> 7, `firebase` breaking downgrade/major shift) were deferred intentionally to preserve release stability without breaking tested builds.
-- **Python Vulnerability Scanner (`pip-audit`):** Not installed in local Windows environment (`NOT_EXECUTED`). Core dependency constraints pinned cleanly in `backend/requirements.txt`.
-- **Firebase Rules Review:** [firestore.rules](file:///c:/Users/bhome/OneDrive/Desktop/VIT/EDI/EDI%205_Conference/LifeLineAI/firestore.rules) and [storage.rules](file:///c:/Users/bhome/OneDrive/Desktop/VIT/EDI/EDI%205_Conference/LifeLineAI/storage.rules) enforce fail-closed custom-claim & ownership rules in repository source; **not deployed or tested against a remote live Firebase project** (`LOCAL_REVIEW_ONLY`).
+- **Source Secret Scan:** Scanned all Python, TypeScript, JSX/TSX, CI workflows, and `.env.example` files for hardcoded API keys or private keys — **0 hardcoded secrets committed**. Service account JSON (`firebase-admin.json`) and local `.env` are excluded via `.gitignore`.
+- **Frontend Dependency Audit (`cd frontend && npm audit` after `npm audit fix`):**
+  - `npm audit`: **4 advisories** (`2 moderate, 2 high, 0 critical`).
+  - `npm audit --omit=dev`: **2 advisories** (`0 critical`, `1 high`, `1 moderate`) inside `react-router` / `react-router-dom`.
+  - **Runtime Reachability & Rationale:** Server-side SSR Hydration advisory in `react-router` is not reachable (client-only Vite SPA without SSR); dev-only `esbuild` advisory applies only to local Vite dev server (`vite@8` and `react-router-dom@7` are breaking major upgrades intentionally deferred to keep tested behavior intact).
+- **Python Vulnerability Scanner (`pip-audit`):** Not installed in local Windows environment (`NOT_EXECUTED`). Core dependency constraints pinned cleanly in `backend/requirements.txt` (zero SQLAlchemy/Alembic dependencies).
+- **Firestore Security Rules Verification:** [firestore.rules](file:///c:/Users/bhome/OneDrive/Desktop/VIT/EDI/EDI%205_Conference/LifeLineAI/firestore.rules) (`allow read, write: if false`) verified live against the Firestore Emulator REST API (`HTTP 401/403` denying unauthenticated/direct client reads & writes in `test_firestore_security_rules_deny_direct_client_access`); [storage.rules](file:///c:/Users/bhome/OneDrive/Desktop/VIT/EDI/EDI%205_Conference/LifeLineAI/storage.rules) reviewed locally; remote rule deployment requires explicit owner execution of `firebase deploy --only firestore:rules,firestore:indexes --project lifeline-ai-cdabc`.
 
 ---
 

@@ -3,7 +3,7 @@
 > **Core Principle:** *Move Information Before the Patient, Not After.*  
 > **System Category:** Agentic AI-Powered Emergency Healthcare Readiness, Referral Coordination & Clinical Continuity Platform  
 > **Repository:** `https://github.com/RutuRaj-1/LifelineAI.git` (`main` branch, Zero-Docker native runtime)  
-> **API Version:** `0.6.0` | **Status:** Firestore Migration Phase 02 Complete — Cloud Firestore serves as the sole operational database (`emulator` on `127.0.0.1:8081` and live Firebase readiness configured via `lifeline-ai-cdabc`), transactional uniqueness guards enforced, configurable Ollama (`gemma3:1b` / `nomic-embed-text:latest`), OpenAI, or deterministic LLM/embedding providers, and complete backend + Playwright Chromium E2E acceptance verified.
+> **API Version:** `0.6.0` | **Status:** Firestore Migration Phase 03 Complete — Native staged-until-`commit()` Firestore transactions (`tx_version` optimistic locking + distributed `uniqueness_guards`), strict emulator vs. live Firebase (`lifeline-ai-cdabc`) isolation, deny-by-default Firestore rules verification, local Ollama (`gemma3:1b` + 768-d `nomic-embed-text:latest` FAISS retrieval), complete backend suite + Playwright Chromium E2E acceptance verified.
 
 ---
 

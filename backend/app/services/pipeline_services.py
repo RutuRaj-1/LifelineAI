@@ -682,8 +682,6 @@ class DbServices:
             if case_id is not None and draft_type in ("EMERGENCY_CONTEXT", "HANDOVER_BRIEF"):
                 c = db.get(EmergencyCase, case_id)
                 if c:
-                    c.ai_summary = synthesis["compat_projection"]
-                    c.updated_at = now
                     ops.log_event(
                         db,
                         case_id,
@@ -711,6 +709,8 @@ class DbServices:
 
         res = await _in_db(work)
         if not res.get("cancelled") and case_id is not None:
+            if draft_type in ("EMERGENCY_CONTEXT", "HANDOVER_BRIEF"):
+                await self._set_case_ai_summary_compat(case_id, synthesis["compat_projection"])
             await self._emit(
                 "SummaryGenerated",
                 case_id,
@@ -721,13 +721,22 @@ class DbServices:
             )
         return res
 
+    async def _set_case_ai_summary_compat(self, case_id: int, summary_payload: dict[str, Any]) -> None:
+        """Update compatibility projection without colliding with foreground EmergencyCase tx_version."""
+        def _write():
+            with SessionLocal() as db:
+                ref = db.client.collection("emergency_cases").document(str(case_id))
+                if ref.get().exists:
+                    ref.set({"ai_summary": summary_payload}, merge=True)
+
+        await asyncio.to_thread(_write)
+
     async def save_summary(self, case_id: int, brief: dict):
         """Legacy helper preserved for tests calling save_summary directly."""
         def work(db):
             c = db.get(EmergencyCase, case_id)
             if not c:
                 return None
-            c.ai_summary = brief
             ops.log_event(
                 db,
                 case_id,
@@ -739,6 +748,7 @@ class DbServices:
 
         generated_by = await _in_db(work)
         if generated_by is not None:
+            await self._set_case_ai_summary_compat(case_id, brief)
             await self._emit("SummaryGenerated", case_id, generated_by=generated_by, draft=True)
 
     async def load_hospital_readiness(self, hospital_id: int, case_id: int | None = None) -> dict[str, Any]:
