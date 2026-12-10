@@ -6,7 +6,7 @@ import asyncio
 import uuid
 import pytest
 from fastapi import HTTPException
-from sqlalchemy.exc import IntegrityError
+from app.sqlalchemy_compat import IntegrityError
 
 from app.db import SessionLocal
 from app.models import (

@@ -271,14 +271,24 @@ def get_case_ai_context(db: Session, case_id: int, user: User) -> dict:
             grant = emergency_sharing_service.get_active_hospital_grant(db, case.id, hosp.id)
             if not grant:
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "Pre-arrival AI packet unavailable without active sharing grant.")
-            pre_draft = (
-                draft_q.join(AiIntelligenceTask, AiContextDraft.task_id == AiIntelligenceTask.id)
+            hosp_task_ids = [
+                t.id
+                for t in db.query(AiIntelligenceTask)
                 .filter(
-                    AiContextDraft.draft_type == "HOSPITAL_PREARRIVAL",
+                    AiIntelligenceTask.emergency_case_id == case.id,
                     AiIntelligenceTask.recipient_hospital_id == hosp.id,
+                )
+                .all()
+            ]
+            pre_draft = (
+                draft_q.filter(
+                    AiContextDraft.draft_type == "HOSPITAL_PREARRIVAL",
+                    AiContextDraft.task_id.in_(hosp_task_ids),
                 )
                 .order_by(AiContextDraft.created_at.desc())
                 .first()
+                if hosp_task_ids
+                else None
             )
             if not pre_draft or (grant.updated_at and pre_draft.created_at and pre_draft.created_at < grant.updated_at):
                 res = generate_context_draft(
@@ -514,9 +524,18 @@ def get_case_ai_history(db: Session, case_id: int, user: User) -> dict:
     if user.role == "hospital":
         _, hosp = institution_access_service.require_hospital_permission(db, user, "REFERRAL_REVIEW")
         if case.hospital_id != hosp.id:
-            q = q.join(AiIntelligenceTask, AiContextDraft.task_id == AiIntelligenceTask.id).filter(
+            hosp_task_ids = [
+                t.id
+                for t in db.query(AiIntelligenceTask)
+                .filter(
+                    AiIntelligenceTask.emergency_case_id == case.id,
+                    AiIntelligenceTask.recipient_hospital_id == hosp.id,
+                )
+                .all()
+            ]
+            q = q.filter(
                 AiContextDraft.draft_type == "HOSPITAL_PREARRIVAL",
-                AiIntelligenceTask.recipient_hospital_id == hosp.id,
+                AiContextDraft.task_id.in_(hosp_task_ids),
             )
     else:
         q = q.filter(AiContextDraft.draft_type != "HOSPITAL_PREARRIVAL")

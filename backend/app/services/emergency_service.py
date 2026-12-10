@@ -1187,14 +1187,21 @@ def complete_case(db: Session, case_id: int, user: User) -> EmergencyCase:
         doctor_availability_service.reconcile_doctor_projection(db, case.doctor)
 
     # Release only unconsumed active reservation holds via resource_service
+    case_ref_ids = [
+        r.id
+        for r in db.query(ReferralRequest)
+        .filter(ReferralRequest.emergency_case_id == case.id)
+        .all()
+    ]
     unconsumed = (
         db.query(ResourceReservation)
-        .join(ReferralRequest, ResourceReservation.referral_request_id == ReferralRequest.id)
         .filter(
-            ReferralRequest.emergency_case_id == case.id,
+            ResourceReservation.referral_request_id.in_(case_ref_ids),
             ResourceReservation.reservation_status.in_(["HELD", "CONFIRMED"]),
         )
         .all()
+        if case_ref_ids
+        else []
     )
     released_resources: list[HospitalResource] = []
     for resv in unconsumed:

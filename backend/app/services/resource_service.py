@@ -138,28 +138,35 @@ def get_active_reserved_holds(db: Session, resource_id: int) -> int:
     if not resource or getattr(resource, "tracking_mode", "AGGREGATE_ONLY") != "UNIT_TRACKED":
         return referral_holds
 
-    covered_res_subq = (
-        db.query(ResourceReservation.id)
+    covered_res_ids = [
+        rid
+        for (rid,) in db.query(ResourceReservation.id)
         .filter(ResourceReservation.reservation_status.in_(["HELD", "CONFIRMED"]))
-    )
-    unit_only_holds = int(
-        db.query(func.count(ResourceAllocation.id))
-        .join(
-            PhysicalResourceUnit,
-            ResourceAllocation.physical_resource_unit_id == PhysicalResourceUnit.id,
-        )
+        .all()
+    ]
+    res_unit_ids = [
+        u.id
+        for u in db.query(PhysicalResourceUnit)
         .filter(
             PhysicalResourceUnit.hospital_resource_id == resource_id,
             PhysicalResourceUnit.archived_at.is_(None),
-            ResourceAllocation.allocation_status.in_(["HELD", "RESERVED"]),
+        )
+        .all()
+    ]
+    if not res_unit_ids:
+        return referral_holds
+    alloc_q = db.query(func.count(ResourceAllocation.id)).filter(
+        ResourceAllocation.physical_resource_unit_id.in_(res_unit_ids),
+        ResourceAllocation.allocation_status.in_(["HELD", "RESERVED"]),
+    )
+    if covered_res_ids:
+        alloc_q = alloc_q.filter(
             or_(
                 ResourceAllocation.resource_reservation_id.is_(None),
-                ~ResourceAllocation.resource_reservation_id.in_(covered_res_subq),
-            ),
+                ~ResourceAllocation.resource_reservation_id.in_(covered_res_ids),
+            )
         )
-        .scalar()
-        or 0
-    )
+    unit_only_holds = int(alloc_q.scalar() or 0)
     return referral_holds + unit_only_holds
 
 
@@ -758,15 +765,24 @@ def set_resource_tracking_mode(
         return resource
 
     if norm == "AGGREGATE_ONLY":
-        active_unit_allocs = (
-            db.query(ResourceAllocation)
-            .join(PhysicalResourceUnit, ResourceAllocation.physical_resource_unit_id == PhysicalResourceUnit.id)
+        type_unit_ids = [
+            u.id
+            for u in db.query(PhysicalResourceUnit)
             .filter(
                 PhysicalResourceUnit.hospital_id == resource.hospital_id,
                 PhysicalResourceUnit.resource_type == resource.resource_type,
+            )
+            .all()
+        ]
+        active_unit_allocs = (
+            db.query(ResourceAllocation)
+            .filter(
+                ResourceAllocation.physical_resource_unit_id.in_(type_unit_ids),
                 ResourceAllocation.allocation_status.in_(["HELD", "RESERVED", "OCCUPIED"]),
             )
             .count()
+            if type_unit_ids
+            else 0
         )
         if active_unit_allocs > 0:
             raise HTTPException(

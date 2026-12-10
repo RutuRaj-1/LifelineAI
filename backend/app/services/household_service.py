@@ -192,13 +192,20 @@ def create_household(
 
 
 def list_user_households(db: Session, user: User) -> list[Household]:
-    return (
-        db.query(Household)
-        .join(HouseholdAccountMembership, HouseholdAccountMembership.household_id == Household.id)
+    hh_ids = [
+        m.household_id
+        for m in db.query(HouseholdAccountMembership)
         .filter(
             HouseholdAccountMembership.user_id == user.id,
             HouseholdAccountMembership.status == "ACTIVE",
         )
+        .all()
+    ]
+    if not hh_ids:
+        return []
+    return (
+        db.query(Household)
+        .filter(Household.id.in_(hh_ids))
         .order_by(Household.created_at.desc())
         .all()
     )

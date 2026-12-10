@@ -129,8 +129,8 @@ Family members and bystanders receive live transit updates, hospital destination
 |---|---|---|
 | **Frontend** | React 18, TypeScript, Tailwind CSS, Vite | Responsive, accessible SPA with Lucide icons and role-based routing |
 | **Backend API** | FastAPI (Python 3.14 / 3.11+), Starlette | High-performance asynchronous REST endpoints with OpenAPI documentation |
-| **Database** | Firebase Cloud Firestore | Sole authoritative operational database; emulator/live modes; transaction guards |
-| **Schema Migrations** | Alembic | Complete, reversible migration chain (`001 -> 014 -> head`) |
+| **Database** | Firebase Cloud Firestore | Sole authoritative operational database; emulator/live modes; atomic transaction & uniqueness guards |
+| **Transaction & Integrity Layer** | Firestore Transactions + Savepoints | Atomic pre-write read validation, `uniqueness_guards`, nested savepoints, and rollback undo journal |
 | **Authentication** | JWT (HS256 256-bit), Passlib (Bcrypt) | Role-Based Access Control (`patient`, `doctor`, `hospital`, `family`, `admin`) |
 | **Realtime & Cloud** | Native WebSockets & **Firebase / Cloud Firestore** | Dual-channel real-time sync for edge telemetry, hospital availability, and live status streaming |
 | **Cloud Storage** | **Firebase Storage** (`lifeline-ai-cdabc.firebasestorage.app`) | Document storage with file-type whitelisting and size boundaries for medical records and discharge cards |
@@ -148,8 +148,9 @@ FIREBASE_PROJECT_ID=demo-lifeline-ai
 FIRESTORE_EMULATOR_HOST=127.0.0.1:8081
 LLM_PROVIDER=ollama
 OLLAMA_BASE_URL=http://127.0.0.1:11434
-OLLAMA_MODEL=qwen2.5:1.5b
+OLLAMA_MODEL=gemma3:1b
 EMBEDDING_PROVIDER=hashing
+OLLAMA_EMBEDDING_MODEL=nomic-embed-text:latest
 ```
 
 Run the backend with one worker:
@@ -193,11 +194,11 @@ source .venv/bin/activate       # On Windows: .venv\Scripts\activate
 # Install backend dependencies
 pip install -r backend/requirements.txt
 
+# Start the Firestore Emulator (in terminal 1)
+firebase emulators:start --only firestore --project demo-lifeline-ai
+
 # Configure environment variables
 cp .env.example .env
-
-# Apply database migrations to head (initializes an empty operational database)
-alembic upgrade head
 
 # Launch FastAPI backend server
 uvicorn backend.app.main:app --reload --port 8000
@@ -244,12 +245,12 @@ pytest backend/tests -v
 ```
 
 ```
-134 passed, 1 skipped (live PostgreSQL concurrency suite skipped locally when Postgres is absent) across 33 pytest modules + Playwright Chromium E2E acceptance (0 page errors, 0 5xx)
+138 passed, 0 failed across Firestore Emulator test suites + Playwright Chromium E2E acceptance across Admin Console, Family, Patient Emergency, Hospital, and Doctor dashboards with backend restart persistence (0 page errors, 0 5xx)
 ```
 
-- **Frontend Compilation:** `npx tsc -p tsconfig.app.json --noEmit --noUnusedLocals --noUnusedParameters` & `npm run build` pass with **0 errors** (68 modules).
-- **Playwright Chromium E2E:** `python backend/tests/e2e_acceptance_playwright.py` verifies clean-start Alembic + CLI bootstrap and all dashboards across `1440px`, `768px`, and `375px` viewports (**0 horizontal overflow**, **0 page errors**).
-- **Migration Reversibility:** Verified reversible upgrade and downgrade across full Alembic chain (`001 -> 014 -> ... -> base -> head`).
+- **Frontend Compilation:** `npx tsc --noEmit --noUnusedLocals --noUnusedParameters` & `npm run build` pass with **0 errors** (68 modules).
+- **Playwright Chromium E2E:** `python backend/tests/e2e_acceptance_playwright.py` verifies clean-start Firestore CLI bootstrap (`create-admin`), hospital onboarding, emergency coordination, backend restart persistence, and all dashboards across `1440px`, `768px`, and `375px` viewports (**0 horizontal overflow**, **0 page errors**, **0 5xx**).
+- **Zero SQL Runtime Dependencies:** SQLAlchemy/SQLite/PostgreSQL runtime dependencies removed; Firestore serves as the sole operational database.
 - **Release Documentation:** See [Demo Runbook](docs/DEMO_RUNBOOK.md), [Deployment Guide](docs/DEPLOYMENT.md), [Security Report](docs/SECURITY.md), [Test Report](docs/TEST_REPORT.md), and [Release Readiness](docs/RELEASE_READINESS.md).
 
 ---
@@ -271,14 +272,15 @@ LifeLineAI/
 ├── .env.example                     # Environment template with native runtime variables
 ├── PROJECT.md                       # Comprehensive platform architecture & phase documentation
 ├── README.md                        # Master project documentation & event submission
-├── alembic.ini                      # Database migration configuration
-├── alembic/                         # Reversible schema revisions (001 through 014)
-│   └── versions/
+├── firebase.json                    # Firebase emulator/firestore/storage/hosting manifest
+├── firestore.rules                  # Deny-by-default Firestore security rules
+├── firestore.indexes.json           # Composite query indexes
 ├── backend/
 │   ├── app/
 │   │   ├── main.py                  # FastAPI application entrypoint & health endpoints
 │   │   ├── cli.py                   # Operator CLI (`create-admin`) for clean platform bootstrap
-│   │   ├── models.py                # Complete SQLAlchemy relational domain models
+│   │   ├── db.py                    # FirestoreSession, FirestoreQuery, savepoints, transaction & uniqueness guards
+│   │   ├── models.py                # Named Firestore collection models (zero SQLAlchemy dependencies)
 │   │   ├── schemas.py               # Pydantic v2 data validation schemas
 │   │   ├── security.py              # JWT authentication, sub-role RBAC & clinical credential dependencies
 │   │   ├── routers/                 # 18 modular API controllers (298 /api routes across Patient, Households, Family Care, Onboarding, Staff, Admin, Doctor, Coordination, Hospital, Inventory, Encounters, Referrals, AI, Post-Emergency Continuity)

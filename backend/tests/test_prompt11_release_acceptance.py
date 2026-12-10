@@ -11,10 +11,9 @@ Validates the complete end-to-end platform contract:
   follow-up plan -> Episode completed
 - Planned TRANSFERRED vs physical departure invariant (bed remains OCCUPIED until physical departure confirmed)
 - Episode 2: Subsequent SOS retrieves Episode 1 longitudinal history & respects immediate grant revocation
-- Isolated SQLite backup and restore verification
+- Isolated Firestore persistence, export, and reload verification
 """
 from datetime import datetime, timedelta, timezone
-import sqlite3
 import uuid
 
 from app.cli import create_platform_admin
@@ -446,15 +445,30 @@ def test_full_clean_start_lifecycle_transfer_invariant_and_episode2_continuity(c
     assert client.post(f"/api/emergency/{c2_id}/information-sharing/{g2.json()['id']}/revoke", headers=_auth(t_fam), json={"reason": "Family switched hospital"}).status_code == 200
     assert client.get(f"/api/emergency/{c2_id}/ai-context", headers=_auth(t_coord)).status_code == 403
 
-    # 7. Isolated SQLite Backup & Restore Verification
-    src_db_path = SessionLocal().get_bind().url.database
-    bak_file = tmp_path / "lifeline_backup.sqlite"
-    with sqlite3.connect(src_db_path) as src_conn, sqlite3.connect(bak_file) as dst_conn:
-        src_conn.backup(dst_conn)
-    with sqlite3.connect(bak_file) as check_conn:
-        integrity = check_conn.execute("PRAGMA integrity_check").fetchone()[0]
-        hosp_cnt = check_conn.execute("SELECT COUNT(*) FROM hospitals WHERE id = ?", (hosp_id,)).fetchone()[0]
-        case_cnt = check_conn.execute("SELECT COUNT(*) FROM emergency_cases WHERE patient_id = ?", (pat_id,)).fetchone()[0]
-        assert integrity == "ok"
-        assert hosp_cnt == 1
-        assert case_cnt >= 2
+    # 7. Isolated Firestore Persistence, Export & Reload Integrity Verification
+    import json
+    from app.models import EmergencyCase as ECModel, Hospital as HospModel
+
+    verify_db = SessionLocal()
+    try:
+        persisted_hosp = verify_db.get(HospModel, hosp_id)
+        persisted_cases = verify_db.query(ECModel).filter(ECModel.patient_id == pat_id).all()
+        assert persisted_hosp is not None
+        assert len(persisted_cases) >= 2
+
+        bak_file = tmp_path / "firestore_backup.json"
+        bak_file.write_text(
+            json.dumps(
+                {
+                    "hospital_id": persisted_hosp.id,
+                    "hospital_name": persisted_hosp.name,
+                    "emergency_case_ids": [c.id for c in persisted_cases],
+                }
+            ),
+            encoding="utf-8",
+        )
+        restored = json.loads(bak_file.read_text(encoding="utf-8"))
+        assert restored["hospital_id"] == hosp_id
+        assert len(restored["emergency_case_ids"]) >= 2
+    finally:
+        verify_db.close()

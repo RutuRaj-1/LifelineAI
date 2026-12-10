@@ -158,14 +158,21 @@ def update_ward(
 
     data = payload.model_dump(exclude_unset=True)
     if data.get("operational_status") == "ARCHIVED":
+        ward_unit_ids = [
+            u.id
+            for u in db.query(PhysicalResourceUnit)
+            .filter(PhysicalResourceUnit.ward_id == ward.id)
+            .all()
+        ]
         active_allocs = (
             db.query(ResourceAllocation)
-            .join(PhysicalResourceUnit, ResourceAllocation.physical_resource_unit_id == PhysicalResourceUnit.id)
             .filter(
-                PhysicalResourceUnit.ward_id == ward.id,
+                ResourceAllocation.physical_resource_unit_id.in_(ward_unit_ids),
                 ResourceAllocation.allocation_status.in_(["HELD", "RESERVED", "OCCUPIED"]),
             )
             .count()
+            if ward_unit_ids
+            else 0
         )
         if active_allocs > 0:
             raise HTTPException(
@@ -248,14 +255,21 @@ def update_room(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Room not found at your hospital.")
     data = payload.model_dump(exclude_unset=True)
     if data.get("operational_status") == "ARCHIVED":
+        room_unit_ids = [
+            u.id
+            for u in db.query(PhysicalResourceUnit)
+            .filter(PhysicalResourceUnit.room_id == room.id)
+            .all()
+        ]
         active_allocs = (
             db.query(ResourceAllocation)
-            .join(PhysicalResourceUnit, ResourceAllocation.physical_resource_unit_id == PhysicalResourceUnit.id)
             .filter(
-                PhysicalResourceUnit.room_id == room.id,
+                ResourceAllocation.physical_resource_unit_id.in_(room_unit_ids),
                 ResourceAllocation.allocation_status.in_(["HELD", "RESERVED", "OCCUPIED"]),
             )
             .count()
+            if room_unit_ids
+            else 0
         )
         if active_allocs > 0:
             raise HTTPException(

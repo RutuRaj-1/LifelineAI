@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy.exc import IntegrityError
+from app.sqlalchemy_compat import IntegrityError
 from app.models import EmergencyCase, Hospital, Patient, ReferralRequest, ReferralResponse, User
 
 

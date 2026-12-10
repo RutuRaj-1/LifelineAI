@@ -401,16 +401,23 @@ class DbServices:
                         })
 
                     # Also include clinician-signed assessments from prior episode if not superseded
+                    prior_enc_ids = [
+                        enc.id
+                        for enc in db.query(PatientEncounter)
+                        .filter(PatientEncounter.emergency_case_id == pc.id)
+                        .all()
+                    ]
                     signed_assess = (
                         db.query(ClinicalAssessment)
-                        .join(PatientEncounter, ClinicalAssessment.patient_encounter_id == PatientEncounter.id)
                         .filter(
-                            PatientEncounter.emergency_case_id == pc.id,
+                            ClinicalAssessment.patient_encounter_id.in_(prior_enc_ids),
                             ClinicalAssessment.assessment_status == "SIGNED",
                         )
                         .order_by(ClinicalAssessment.signed_at.desc())
                         .limit(2)
                         .all()
+                        if prior_enc_ids
+                        else []
                     )
                     for sa_row in signed_assess:
                         if sa_row.clinician_findings:

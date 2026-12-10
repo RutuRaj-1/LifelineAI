@@ -551,16 +551,25 @@ def process_due_reminders(db: Session, *, now: datetime | None = None) -> dict[s
     db.flush()
 
     # 2. Promote SCHEDULED -> DUE
-    scheduled_due = (
-        db.query(MedicationReminderOccurrence)
-        .join(MedicationReminderSchedule, MedicationReminderSchedule.id == MedicationReminderOccurrence.schedule_id)
+    active_sched_ids = [
+        s.id
+        for s in db.query(MedicationReminderSchedule)
         .filter(
-            MedicationReminderOccurrence.status == "SCHEDULED",
-            MedicationReminderOccurrence.due_at <= ref_now,
             MedicationReminderSchedule.status == "ACTIVE",
             MedicationReminderSchedule.review_flagged.is_(False),
         )
         .all()
+    ]
+    scheduled_due = (
+        db.query(MedicationReminderOccurrence)
+        .filter(
+            MedicationReminderOccurrence.status == "SCHEDULED",
+            MedicationReminderOccurrence.due_at <= ref_now,
+            MedicationReminderOccurrence.schedule_id.in_(active_sched_ids),
+        )
+        .all()
+        if active_sched_ids
+        else []
     )
     for occ in scheduled_due:
         occ.status = "DUE"
@@ -570,14 +579,14 @@ def process_due_reminders(db: Session, *, now: datetime | None = None) -> dict[s
     # 3. Dispatch notifications for DUE occurrences with live access & status verification
     due_unnotified = (
         db.query(MedicationReminderOccurrence)
-        .join(MedicationReminderSchedule, MedicationReminderSchedule.id == MedicationReminderOccurrence.schedule_id)
         .filter(
             MedicationReminderOccurrence.status == "DUE",
             MedicationReminderOccurrence.notified_at.is_(None),
-            MedicationReminderSchedule.status == "ACTIVE",
-            MedicationReminderSchedule.review_flagged.is_(False),
+            MedicationReminderOccurrence.schedule_id.in_(active_sched_ids),
         )
         .all()
+        if active_sched_ids
+        else []
     )
     for occ in due_unnotified:
         patient = db.get(Patient, occ.patient_id)

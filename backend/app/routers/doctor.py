@@ -90,17 +90,28 @@ def my_cases(
     conds = []
     if d:
         conds.append(EmergencyCase.doctor_id == d.id)
-        assigned_case_ids = [
-            cid
-            for (cid,) in db.query(PatientEncounter.emergency_case_id)
-            .join(DoctorAssignment, DoctorAssignment.patient_encounter_id == PatientEncounter.id)
+        assigned_enc_ids = [
+            eid
+            for (eid,) in db.query(DoctorAssignment.patient_encounter_id)
             .filter(
                 DoctorAssignment.doctor_id == d.id,
                 DoctorAssignment.assignment_status.in_(["REQUESTED", "ASSIGNED", "ACKNOWLEDGED", "IN_PROGRESS"]),
-                PatientEncounter.emergency_case_id.isnot(None),
             )
             .all()
         ]
+        assigned_case_ids = (
+            [
+                cid
+                for (cid,) in db.query(PatientEncounter.emergency_case_id)
+                .filter(
+                    PatientEncounter.id.in_(assigned_enc_ids),
+                    PatientEncounter.emergency_case_id.isnot(None),
+                )
+                .all()
+            ]
+            if assigned_enc_ids
+            else []
+        )
         consult_case_ids = [
             cid
             for (cid,) in db.query(SpecialistConsultationRequest.emergency_case_id)

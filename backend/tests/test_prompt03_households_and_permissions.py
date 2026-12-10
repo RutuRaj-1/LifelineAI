@@ -5,9 +5,7 @@ from datetime import datetime, timedelta, timezone
 import asyncio
 import uuid
 
-from sqlalchemy.orm import Session
-
-from app.db import SessionLocal
+from app.db import FirestoreSession as Session, SessionLocal
 from app.events import hub
 from app.models import (
     AccessAuditEvent,

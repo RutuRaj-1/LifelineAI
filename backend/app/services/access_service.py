@@ -531,15 +531,22 @@ def can_access_case(
         if d and case.doctor_id == d.id:
             return True
         if d:
+            enc_ids = [
+                eid
+                for (eid,) in db.query(PatientEncounter.id)
+                .filter(PatientEncounter.emergency_case_id == case.id)
+                .all()
+            ]
             active_assign = (
                 db.query(DoctorAssignment.id)
-                .join(PatientEncounter, DoctorAssignment.patient_encounter_id == PatientEncounter.id)
                 .filter(
                     DoctorAssignment.doctor_id == d.id,
-                    PatientEncounter.emergency_case_id == case.id,
+                    DoctorAssignment.patient_encounter_id.in_(enc_ids),
                     DoctorAssignment.assignment_status.in_(["REQUESTED", "ASSIGNED", "ACKNOWLEDGED", "IN_PROGRESS"]),
                 )
                 .first()
+                if enc_ids
+                else None
             )
             if active_assign is not None:
                 return True

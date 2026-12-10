@@ -395,14 +395,21 @@ def _transition_encounter_on_outcome(
 
 
 def _release_unconsumed_holds(db: Session, case_id: int, reason: str) -> None:
+    case_ref_ids = [
+        r.id
+        for r in db.query(ReferralRequest)
+        .filter(ReferralRequest.emergency_case_id == case_id)
+        .all()
+    ]
     holds = (
         db.query(ResourceReservation)
-        .join(ReferralRequest, ReferralRequest.id == ResourceReservation.referral_request_id)
         .filter(
-            ReferralRequest.emergency_case_id == case_id,
+            ResourceReservation.referral_request_id.in_(case_ref_ids),
             ResourceReservation.reservation_status.in_(["HELD", "CONFIRMED"]),
         )
         .all()
+        if case_ref_ids
+        else []
     )
     for resv in holds:
         resource_service.release_reservation(db, resv.id, reason=reason, commit=False)
@@ -463,14 +470,21 @@ def record_emergency_outcome(
     src_refs = []
     if encounter:
         src_refs.append({"source_type": "PATIENT_ENCOUNTER", "source_id": encounter.id, "ref": encounter.encounter_reference})
+    case_enc_ids = [
+        enc.id
+        for enc in db.query(PatientEncounter)
+        .filter(PatientEncounter.emergency_case_id == case_id)
+        .all()
+    ]
     for a in (
         db.query(ClinicalAssessment)
-        .join(PatientEncounter, ClinicalAssessment.patient_encounter_id == PatientEncounter.id)
         .filter(
-            PatientEncounter.emergency_case_id == case_id,
+            ClinicalAssessment.patient_encounter_id.in_(case_enc_ids),
             ClinicalAssessment.assessment_status == "SIGNED",
         )
         .all()
+        if case_enc_ids
+        else []
     ):
         src_refs.append({"source_type": "CLINICAL_ASSESSMENT", "source_id": a.id})
 
@@ -755,12 +769,19 @@ def generate_discharge_summary_draft(
         .order_by(EmergencyIncidentReport.received_at.asc())
         .all()
     )
+    case_enc_ids = [
+        enc.id
+        for enc in db.query(PatientEncounter)
+        .filter(PatientEncounter.emergency_case_id == case_id)
+        .all()
+    ]
     assessments = (
         db.query(ClinicalAssessment)
-        .join(PatientEncounter, ClinicalAssessment.patient_encounter_id == PatientEncounter.id)
-        .filter(PatientEncounter.emergency_case_id == case_id)
+        .filter(ClinicalAssessment.patient_encounter_id.in_(case_enc_ids))
         .order_by(ClinicalAssessment.created_at.asc())
         .all()
+        if case_enc_ids
+        else []
     )
     case_reports = (
         db.query(MedicalReport)

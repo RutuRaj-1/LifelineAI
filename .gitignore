@@ -23,6 +23,9 @@ frontend/dist/
 frontend/.env
 *service-account*.json
 firebase-adminsdk*.json
+firebase-admin.json
+*-debug.log
+*.backup
 
 # OS
 .DS_Store

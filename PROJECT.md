@@ -3,7 +3,7 @@
 > **Core Principle:** *Move Information Before the Patient, Not After.*  
 > **System Category:** Agentic AI-Powered Emergency Healthcare Readiness, Referral Coordination & Clinical Continuity Platform  
 > **Repository:** `https://github.com/RutuRaj-1/LifelineAI.git` (`main` branch, Zero-Docker native runtime)  
-> **API Version:** `0.6.0` | **Status:** Native Runtime Integration — PostgreSQL application/test configuration, configurable Ollama/OpenAI/deterministic LLM providers, local Ollama embeddings option, and hashing fallback. PostgreSQL live migration/concurrency verification requires an available PostgreSQL administrator credential.
+> **API Version:** `0.6.0` | **Status:** Firestore Migration Phase 02 Complete — Cloud Firestore serves as the sole operational database (`emulator` on `127.0.0.1:8081` and live Firebase readiness configured via `lifeline-ai-cdabc`), transactional uniqueness guards enforced, configurable Ollama (`gemma3:1b` / `nomic-embed-text:latest`), OpenAI, or deterministic LLM/embedding providers, and complete backend + Playwright Chromium E2E acceptance verified.
 
 ---
 
@@ -37,17 +37,13 @@ LifeLine AI Flow:   SOS Trigger ─▶ Pre-Arrival AI Brief + Referral Coordinat
 
 ```
 LifeLineAI/
-├── .env / .env.example                 # Backend environment configuration (local SQLite/Firebase/AI/Maps)
-├── .github/workflows/ci.yml            # GitHub Actions CI (Python 3.11 pytest + Node 20 tsc/vite build)
+├── .env / .env.example                 # Backend environment configuration (Firestore/Ollama/OpenAI/Maps)
+├── .github/workflows/ci.yml            # GitHub Actions CI (Python pytest + Node tsc/vite build)
 ├── PROJECT.md                          # Master Architecture & Workflow Specification (this document)
 ├── README.md                           # Project showcase, quick-start guide, and dashboard screenshots
-├── alembic.ini                         # Alembic configuration pointing to alembic/
-├── alembic/
-│   ├── env.py                          # Dynamic SQLAlchemy URL routing + batch SQLite/Postgres support
-│   └── versions/                       # Reversible schema chain (001 through 009)
-├── firebase.json                       # Firebase project manifest (Firestore, Storage, Hosting SPA rewrites)
-├── firestore.rules                     # Collection-level Firestore governance & clinical RBAC rules
-├── firestore.indexes.json              # Composite index (incident_reports by emergency_case_id, created_at)
+├── firebase.json                       # Firebase project manifest (Firestore Emulator 127.0.0.1:8081, Storage, Hosting)
+├── firestore.rules                     # Deny-by-default Firestore security rules (FastAPI JWT + Admin SDK authority)
+├── firestore.indexes.json              # Composite indexes (incident_reports, referral_requests, notifications, reminders)
 ├── storage.rules                       # Firebase Cloud Storage rules (MIME allowlist & 15 MB size limit)
 │
 ├── ai/                                 # Agentic AI, OCR, RAG & Summarization Engine
@@ -61,14 +57,16 @@ LifeLineAI/
 │   └── graph.py                        # LangGraph StateGraph orchestrator with SequentialRunner fallback
 │
 ├── backend/
-│   ├── requirements.txt                # Core FastAPI, SQLAlchemy, LangGraph, FAISS, PyJWT, bcrypt deps
-│   ├── requirements-optional.txt       # Optional firebase-admin & python-doctr[torch]
+│   ├── requirements.txt                # Core FastAPI, firebase-admin, LangGraph, FAISS, PyJWT, bcrypt deps
+│   ├── requirements-optional.txt       # Optional OCR extras
 │   ├── app/
 │   │   ├── main.py                     # FastAPI entrypoint, CORS, /health & /api/health, router mounting, /ws
 │   │   ├── cli.py                      # Native operator CLI (`create-admin`) for clean platform bootstrap
 │   │   ├── config.py                   # Pydantic Settings + production JWT >=32-byte startup validator
-│   │   ├── db.py                       # SQLAlchemy 2.0 engine (SQLite WAL / PostgreSQL), get_db(), check_db_health()
-│   │   ├── models.py                   # 31 declarative ORM models & partial unique/check constraints
+│   │   ├── db.py                       # FirestoreSession, FirestoreQuery, savepoints, atomic transaction commit & uniqueness guards
+│   │   ├── sqlalchemy_compat.py        # Query expression compatibility helpers (`or_`, `and_`, `func`, `IntegrityError`)
+│   │   ├── infrastructure/firebase/    # Firebase Admin client, Firestore repository, transactional `claim_guard`
+│   │   ├── models.py                   # Named Firestore collection models (zero SQLAlchemy dependencies)
 │   │   ├── schemas.py                  # Pydantic v2 request/response contracts
 │   │   ├── security.py                 # bcrypt hashing, HS256 JWT, require_roles, require_clinical_authority, require_hospital_permission, can_access_patient
 │   │   ├── cache.py                    # Redis client with automatic in-memory fallback

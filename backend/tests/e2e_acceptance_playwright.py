@@ -1,8 +1,8 @@
-"""Prompt 11/11 Reproducible Browser E2E Acceptance Runner (Playwright Chromium).
+"""Reproducible Browser E2E Acceptance Runner (Playwright Chromium, Native Firestore).
 
-Runs against an isolated temporary SQLite database and live native servers
-(uvicorn backend + Vite production preview), exercising all four dashboards +
-Admin Console across desktop (1440px), tablet (768px), and mobile (375px)
+Runs against the native Firestore Emulator and live servers (uvicorn backend + Vite
+production preview), exercising all four dashboards + Admin Console + backend
+restart persistence across desktop (1440px), tablet (768px), and mobile (375px)
 viewports with zero page errors and zero 5xx responses.
 
 Usage:
@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import uuid
 
@@ -101,37 +102,43 @@ def _check_viewport(page, route: str, width: int, height: int) -> dict:
 
 def main() -> int:
     tmp_dir = Path(tempfile.mkdtemp(prefix="lifeline_e2e_"))
-    db_file = tmp_dir / "e2e_test.db"
     up_dir = tmp_dir / "uploads"
     up_dir.mkdir(parents=True, exist_ok=True)
 
-    api_port = _free_port(8000)
-    # vite.config.ts proxy targets 127.0.0.1:8000; if busy, warn cleanly
+    api_port = 8000 if _free_port(8000) == 8000 else _free_port(8000)
+    # vite.config.ts proxy targets 127.0.0.1:8000
     ui_port = _free_port(4173)
 
     env = os.environ.copy()
-    env["DATABASE_URL"] = f"sqlite:///{db_file.as_posix()}"
+    env.pop("DATABASE_URL", None)
+    emulator_host = env.get("FIRESTORE_EMULATOR_HOST", "127.0.0.1:8081")
+    project_id = "demo-lifeline-ai"
+    env["FIREBASE_MODE"] = "emulator"
+    env["FIRESTORE_EMULATOR_HOST"] = emulator_host
+    env["GOOGLE_CLOUD_PROJECT"] = project_id
+    env["FIREBASE_PROJECT_ID"] = project_id
     env["UPLOAD_DIR"] = str(up_dir)
     env["JWT_SECRET"] = "lifeline-e2e-acceptance-secret-min-32-chars-abc123"
     env["APP_ENV"] = "development"
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONPATH"] = f"{ROOT}{os.pathsep}{ROOT / 'backend'}"
 
+    # Clean Firestore Emulator workspace before clean-start E2E lifecycle
+    clear_req = urllib.request.Request(
+        f"http://{emulator_host}/emulator/v1/projects/{project_id}/databases/(default)/documents",
+        method="DELETE",
+    )
+    try:
+        with urllib.request.urlopen(clear_req, timeout=5.0):
+            pass
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"Firestore Emulator not reachable at {emulator_host}: {exc}") from exc
+
     uid = uuid.uuid4().hex[:6]
     admin_email = f"e2e_admin_{uid}@platform.gov"
     admin_pw = "AdminPass123!"
 
-    # 1. Clean-Start Alembic Schema Upgrade + CLI Admin Bootstrap
-    init_proc = subprocess.run(
-        [sys.executable, "-m", "alembic", "upgrade", "head"],
-        cwd=str(ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    if init_proc.returncode != 0:
-        raise RuntimeError(f"Alembic upgrade head failed: {init_proc.stderr}")
-
+    # 1. Clean-Start CLI Admin Bootstrap (Firestore)
     cli_proc = subprocess.run(
         [
             sys.executable,
@@ -370,7 +377,24 @@ def main() -> int:
                 responsive_checks.append(_check_viewport(page3, "/hospital", w, h))
             ctx3.close()
 
-            # 5. Doctor Dashboard UI
+            # 5. Restart uvicorn process & verify Firestore persistence across backend restart
+            backend_proc.terminate()
+            backend_proc.wait(timeout=5)
+            back_log_f.close()
+            back_log_f = open(tmp_dir / "backend_restart.log", "w+", encoding="utf-8")
+            backend_proc = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", "backend.app.main:app", "--host", "127.0.0.1", "--port", str(api_port)],
+                cwd=str(ROOT),
+                env=env,
+                stdout=back_log_f,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            _wait_http(f"{api_base}/health", timeout=35.0)
+            persisted_case = _api_call(api_base, "GET", f"/api/emergency/{c1_id}", token=t_fam)
+            assert persisted_case["id"] == c1_id
+
+            # 6. Doctor Dashboard UI (after backend restart!)
             ctx4, page4 = open_ctx()
             _login_ui(page4, ui_base, doc_email, "Password123!", "/doctor")
             for w, h in ((1440, 900), (375, 812)):

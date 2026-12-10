@@ -1,5 +1,4 @@
 import pytest
-from sqlalchemy.exc import IntegrityError
 from app.models import (
     Hospital,
     HospitalDepartment,
@@ -25,7 +24,7 @@ def test_unique_department_code_within_hospital(client):
     # Duplicate department_code for the SAME hospital must fail
     d2 = HospitalDepartment(hospital_id=h.id, department_name="ICU 2", department_code="ICU")
     db.add(d2)
-    with pytest.raises(IntegrityError):
+    with pytest.raises(RuntimeError, match="Uniqueness constraint violated"):
         db.commit()
     db.rollback()
     db.close()
@@ -41,7 +40,7 @@ def test_resource_negative_quantity_check_constraint(client):
 
     res = HospitalResource(hospital_id=h.id, resource_type="ICU_BED", total=-5, available=0)
     db.add(res)
-    with pytest.raises(IntegrityError):
+    with pytest.raises(ValueError, match="Hospital resource total cannot be negative"):
         db.commit()
     db.rollback()
     db.close()
@@ -77,7 +76,7 @@ def test_reservation_positive_quantity_constraint(client):
         idempotency_key="IDEM-ZERO",
     )
     db.add(bad_reservation)
-    with pytest.raises(IntegrityError):
+    with pytest.raises(ValueError, match="Resource reservation quantity must be positive"):
         db.commit()
     db.rollback()
     db.close()
@@ -112,7 +111,7 @@ def test_duplicate_idempotency_key_rejected(client):
     # Duplicate idempotency_key must fail
     r2 = ResourceReservation(referral_request_id=ref.id, hospital_resource_id=res.id, quantity=1, idempotency_key="IDEM-DUP")
     db.add(r2)
-    with pytest.raises(IntegrityError):
+    with pytest.raises(RuntimeError, match="Uniqueness constraint violated"):
         db.commit()
     db.rollback()
     db.close()

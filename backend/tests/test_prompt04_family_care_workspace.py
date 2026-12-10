@@ -259,14 +259,15 @@ def test_scenario_c_d_reminder_clock_dedupe_revocation_and_obsolete_flagging(cli
     ).json()
     rem_read_grant_id = next(g["id"] for g in gr_res if g["scope"] == "MEDICATION_REMINDER_READ")
 
-    # Create a medication clinical fact + reminder schedule for today 09:00 UTC
+    # Create a medication clinical fact + reminder schedule for a controlled future UTC date 09:00 UTC
     fact = client.post(
         "/api/patient/clinical-facts",
         json={"fact_type": "MEDICATION", "fact_value": "Metformin 500mg"},
         headers=_auth(t_pat),
     ).json()
 
-    base_date = datetime(2026, 12, 10, 6, 0, tzinfo=timezone.utc)
+    target_day = (datetime.now(timezone.utc) + timedelta(days=2)).date()
+    base_date = datetime(target_day.year, target_day.month, target_day.day, 6, 0, tzinfo=timezone.utc)
     r_sched = client.post(
         f"/api/health-profiles/{pat_id}/medication-reminders",
         json={
@@ -275,8 +276,8 @@ def test_scenario_c_d_reminder_clock_dedupe_revocation_and_obsolete_flagging(cli
             "reminder_times": ["09:00", "21:00"],
             "timezone": "UTC",
             "recurrence_type": "DAILY",
-            "start_date": "2026-12-10",
-            "end_date": "2026-12-12",
+            "start_date": target_day.isoformat(),
+            "end_date": (target_day + timedelta(days=2)).isoformat(),
             "medication_clinical_fact_id": fact["id"],
         },
         headers=_auth(t_cg),
@@ -284,8 +285,8 @@ def test_scenario_c_d_reminder_clock_dedupe_revocation_and_obsolete_flagging(cli
     assert r_sched.status_code == 201
     sched_id = r_sched.json()["id"]
 
-    # Advance controllable test clock to 2026-12-10 09:05 UTC & run tick twice (idempotency/restart recovery)
-    due_clock = datetime(2026, 12, 10, 9, 5, tzinfo=timezone.utc)
+    # Advance controllable test clock to target_day 09:05 UTC & run tick twice (idempotency/restart recovery)
+    due_clock = datetime(target_day.year, target_day.month, target_day.day, 9, 5, tzinfo=timezone.utc)
     with SessionLocal() as db:
         from app.models import MedicationReminderSchedule
         s_row = db.get(MedicationReminderSchedule, sched_id)

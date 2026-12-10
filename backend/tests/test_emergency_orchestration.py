@@ -9,10 +9,9 @@ Verifies:
 """
 from datetime import datetime, timedelta, timezone
 import pytest
-from sqlalchemy.orm import Session
 from fastapi import HTTPException
 
-from app.db import SessionLocal
+from app.db import FirestoreSession as Session, SessionLocal
 from app.models import (
     ActivityLog,
     ClinicalHandover,

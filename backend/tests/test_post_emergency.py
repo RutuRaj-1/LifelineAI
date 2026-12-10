@@ -9,7 +9,7 @@ Verifies:
 """
 from datetime import datetime, timezone
 import pytest
-from sqlalchemy.orm import Session
+from app.db import FirestoreSession as Session
 
 from app.db import SessionLocal
 from app.models import (
