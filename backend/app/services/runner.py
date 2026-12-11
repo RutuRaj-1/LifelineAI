@@ -346,5 +346,9 @@ async def health_task_recovery_loop(interval_seconds=20):
                 spawn(execute_ai_task(task_id))
         except IntegrityError:
             continue
-        except Exception:
-            log.exception("Could not recover leased health tasks")
+        except Exception as exc:
+            if "Quota" in str(exc) or "ResourceExhausted" in type(exc).__name__:
+                log.warning("Health task recovery backed off due to Firestore quota limit")
+                await asyncio.sleep(300)
+            else:
+                log.exception("Could not recover leased health tasks")

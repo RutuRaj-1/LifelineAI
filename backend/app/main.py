@@ -48,9 +48,15 @@ async def lifespan(application: FastAPI):
     bind_loop(asyncio.get_running_loop())
     workers = []
     if settings.app_env != "test" and settings.background_workers_enabled:
-        recover_interrupted_tasks(spawn_pending=True)
-        workers.append(asyncio.create_task(reminder_service.reminder_worker_loop(interval_seconds=30)))
-        workers.append(asyncio.create_task(health_task_recovery_loop()))
+        async def _deferred_startup_recovery():
+            try:
+                await asyncio.to_thread(recover_interrupted_tasks, spawn_pending=True)
+            except Exception as exc:  # noqa: BLE001 - never block API startup on external quota/network errors
+                logging.getLogger("lifeline.startup").warning("Deferred startup task recovery skipped: %s", exc)
+
+        workers.append(asyncio.create_task(_deferred_startup_recovery()))
+        workers.append(asyncio.create_task(reminder_service.reminder_worker_loop(interval_seconds=180)))
+        workers.append(asyncio.create_task(health_task_recovery_loop(interval_seconds=180)))
     application.state.background_workers = workers
     try:
         yield

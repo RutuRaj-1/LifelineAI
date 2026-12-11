@@ -654,14 +654,22 @@ def process_due_reminders(db: Session, *, now: datetime | None = None) -> dict[s
     }
 
 
-async def reminder_worker_loop(interval_seconds: int = 30) -> None:
-    """Single-process background reminder ticker."""
+async def reminder_worker_loop(interval_seconds: int = 180) -> None:
+    """Single-process background reminder ticker (runs blocking DB I/O off the event loop)."""
+    def _tick():
+        with SessionLocal() as db:
+            process_due_reminders(db)
+
+    await asyncio.sleep(15)
     while True:
         try:
-            with SessionLocal() as db:
-                process_due_reminders(db)
+            await asyncio.to_thread(_tick)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # pragma: no cover
-            logger.warning("Reminder worker pass failed: %s", exc)
+            if "Quota" in str(exc) or "ResourceExhausted" in type(exc).__name__:
+                logger.warning("Reminder worker backed off due to Firestore quota limit")
+                await asyncio.sleep(300)
+            else:
+                logger.warning("Reminder worker pass failed: %s", exc)
         await asyncio.sleep(interval_seconds)
