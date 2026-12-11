@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -105,19 +106,24 @@ def main() -> int:
     up_dir = tmp_dir / "uploads"
     up_dir.mkdir(parents=True, exist_ok=True)
 
-    api_port = 8000 if _free_port(8000) == 8000 else _free_port(8000)
-    # vite.config.ts proxy targets 127.0.0.1:8000
+    api_port = _free_port(8000)
     ui_port = _free_port(4173)
 
     env = os.environ.copy()
     env.pop("DATABASE_URL", None)
     emulator_host = env.get("FIRESTORE_EMULATOR_HOST", "127.0.0.1:8081")
-    project_id = "demo-lifeline-ai"
+    project_id = env.get("LIFELINE_E2E_PROJECT", f"test-lifeline-browser-{uuid.uuid4().hex[:8]}")
+    if not re.fullmatch(r"(?:127\.0\.0\.1|localhost):\d{1,5}", emulator_host) or not re.fullmatch(r"test-[a-z0-9-]+", project_id):
+        raise RuntimeError("Browser acceptance requires a local Firestore emulator and a test project")
     env["FIREBASE_MODE"] = "emulator"
     env["FIRESTORE_EMULATOR_HOST"] = emulator_host
     env["GOOGLE_CLOUD_PROJECT"] = project_id
     env["FIREBASE_PROJECT_ID"] = project_id
+    env["LIFELINE_PROXY_PORT"] = str(api_port)
+    env["FIREBASE_CREDENTIALS_PATH"] = ""
+    env["GOOGLE_APPLICATION_CREDENTIALS"] = ""
     env["UPLOAD_DIR"] = str(up_dir)
+    env["STORAGE_BACKEND"] = "local"
     env["JWT_SECRET"] = "lifeline-e2e-acceptance-secret-min-32-chars-abc123"
     env["APP_ENV"] = "development"
     env["PYTHONIOENCODING"] = "utf-8"
@@ -353,8 +359,11 @@ def main() -> int:
         pat_id = dep["patient"]["id"] if "patient" in dep else dep["id"]
         c1 = _api_call(api_base, "POST", "/api/emergency/sos", {"patient_id": pat_id, "emergency_type": "trauma", "symptoms": "Dizziness followed by fall", "lat": 18.51, "lng": 73.84}, t_fam)
         c1_id = c1["id"]
-        _api_call(api_base, "POST", f"/api/emergency/{c1_id}/information-sharing", {"recipient_hospital_id": hosp_id, "approved_categories": ["ALLERGIES", "EMERGENCY_INCIDENT"], "purpose": "E2E emergency"}, t_fam)
-        _api_call(api_base, "POST", f"/api/emergency/{c1_id}/prearrival-requests", {"hospital_ids": [hosp_id], "requested_resource_type": "ER_BED", "notes": "Arriving in 10 mins"}, t_fam)
+        request_body = {"hospital_ids": [hosp_id], "requested_resource_type": "ER_BED", "notes": "Arriving in 10 mins",
+                        "approved_categories": ["ALLERGIES", "EMERGENCY_INCIDENT"], "share_with_requested_hospitals": True}
+        preview = _api_call(api_base, "POST", f"/api/emergency/{c1_id}/prearrival-requests/preview", request_body, t_fam)["previews"][0]
+        _api_call(api_base, "POST", f"/api/emergency/{c1_id}/prearrival-requests",
+                  {**request_body, "preview_revisions": {str(hosp_id): preview["revision"]}}, t_fam)
         api_setup_steps.extend(["sharma_family_household_and_meera_profile", "episode1_sos_sharing_prearrival"])
 
         with sync_playwright() as p:
@@ -387,9 +396,51 @@ def main() -> int:
             # 3. Family Portal (interactive tab navigation + dependent visibility) & Patient Emergency Workspace UI
             ctx2, page2 = open_ctx()
             _login_ui(page2, ui_base, fam_email, fam_pw, "/family")
-            page2.get_by_role("button", name="Households").first.click()
-            page2.wait_for_timeout(400)
-            assert page2.locator("text=Meera Sharma").count() >= 1
+            page2.get_by_role("button", name="Meera Sharma", exact=False).first.click()
+            page2.get_by_role("button", name="Health Vault", exact=True).click()
+            page2.get_by_placeholder("Document / report title").fill("Synthetic medical history")
+            history_upload = {
+                "name": "synthetic-history.txt",
+                "mimeType": "text/plain",
+                "buffer": b"2015 - Historical illness: resolved viral infection\n2021 - Injury: historical fracture",
+            }
+            page2.locator('input[type="file"]').set_input_files(history_upload)
+            page2.get_by_role("button", name="Upload Document", exact=True).click()
+            page2.get_by_text("2 extracted events", exact=True).wait_for()
+            page2.get_by_role("button", name="View extracted text", exact=True).click()
+            page2.locator("pre").get_by_text("2021 - Injury: historical fracture", exact=False).wait_for()
+            page2.get_by_placeholder("Document / report title").fill("Duplicate medical history")
+            page2.locator('input[type="file"]').set_input_files(history_upload)
+            page2.get_by_role("button", name="Upload Document", exact=True).click()
+            page2.get_by_text("This document is already in the patient's Health Vault", exact=True).wait_for()
+            page2.get_by_role("button", name="Reprocess document", exact=True).click()
+            page2.get_by_text("Document processing finished.", exact=False).wait_for()
+            page2.get_by_text("Processing details", exact=True).click()
+            page2.get_by_label("Corrected document category").select_option("CONSULTATION_REPORT")
+            page2.get_by_role("button", name="Save category and reprocess", exact=True).click()
+            page2.get_by_text("Consultation Report · Report date unavailable", exact=True).wait_for()
+            page2.get_by_role("button", name="Timeline", exact=True).click()
+            page2.get_by_text("Injury: historical fracture", exact=True).first.wait_for()
+            page2.get_by_label("Timeline category").select_option("DOCUMENTS")
+            page2.get_by_text("Uploaded CONSULTATION_REPORT", exact=False).wait_for()
+            page2.get_by_label("Timeline category").select_option("")
+            page2.get_by_label("Timeline sort").select_option("oldest")
+            page2.get_by_text("Historical illness: resolved viral infection", exact=True).first.wait_for()
+            page2.get_by_role("button", name="AI Health Summary", exact=True).click()
+            page2.get_by_text("Documented dates 2015 to 2021", exact=True).wait_for()
+            summary_button = page2.get_by_role("button", name=re.compile(r"^(Generate|Refresh) Summary$"))
+            summary_button.wait_for(timeout=45000)
+            summary_button.click(timeout=45000)
+            page2.get_by_text("Summary History", exact=True).wait_for(timeout=60000)
+            page2.get_by_text(re.compile(r"^(Evidence selected by |Deterministic fallback)")).first.wait_for(timeout=60000)
+            page2.get_by_text("made available", exact=False).first.wait_for(timeout=60000)
+            generated = _api_call(api_base, "GET", f"/api/patient/longitudinal-summary?patient_id={pat_id}", token=t_fam)
+            assert generated["current"] is not None
+            if env.get("LIFELINE_EXPECT_OLLAMA_SUMMARY") == "1":
+                assert generated["current"]["generation_mode"] == "CONFIGURED_LLM", generated["current"]["generation_mode"]
+                assert generated["current"]["model"] == "gemma3:1b"
+            browser_steps.append(f"longitudinal_summary_{generated['current']['generation_mode']}")
+            browser_steps.append("family_medical_document_upload_timeline_and_extractive_summary_verified")
             browser_steps.append("family_dashboard_household_and_dependent_verified")
             for w, h in ((1440, 900), (768, 1024), (375, 812)):
                 responsive_checks.append(_check_viewport(page2, "/family", w, h))
@@ -437,6 +488,8 @@ def main() -> int:
             _wait_http(f"{api_base}/health", timeout=35.0)
             persisted_case = _api_call(api_base, "GET", f"/api/emergency/{c1_id}", token=t_fam)
             persisted_case2 = _api_call(api_base, "GET", f"/api/emergency/{c2_id}", token=t_fam)
+            persisted_summary = _api_call(api_base, "GET", f"/api/patient/document-health-summary?patient_id={pat_id}", token=t_fam)
+            assert persisted_summary["event_count"] == 2
             assert persisted_case["id"] == c1_id and persisted_case["status"] == "COMPLETED"
             assert persisted_case2["id"] == c2_id
             browser_steps.append("backend_restart_firestore_persistence_verified")

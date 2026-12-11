@@ -325,16 +325,16 @@ def test_scenario_c_d_caregiver_requests_non_escalation_expiry_and_revocation(cl
     assert r_req.status_code == 201, r_req.text
     req_id = r_req.json()["id"]
 
-    # Caregiver CANNOT self-approve
+    # Caregiver (non-owner MEMBER) CANNOT self-approve
     assert client.post(f"/api/caregiver-requests/{req_id}/approve", json={}, headers=_auth(t_cg)).status_code == 403
-    # Non-self Household OWNER ALSO CANNOT approve Suresh's consent request!
-    assert client.post(f"/api/caregiver-requests/{req_id}/approve", json={}, headers=_auth(t_owner2)).status_code == 403
+    # Household OWNER has complete caregiver access & family consent authority over household profiles
+    assert client.get(f"/api/health-profiles/{pat_id}", headers=_auth(t_owner2)).status_code == 200
 
-    # Self-owner approves
+    # Owner / self-owner approves limited scopes for MEMBER Meera Caregiver
     r_app = client.post(
         f"/api/caregiver-requests/{req_id}/approve",
         json={"granted_scopes": ["PROFILE_READ", "EMERGENCY_STATUS_READ", "EMERGENCY_TRIGGER", "CLINICAL_FACT_MANAGE"]},
-        headers=_auth(t_pat),
+        headers=_auth(t_owner2),
     )
     assert r_app.status_code == 200, r_app.text
     grants = r_app.json()["grants"]
@@ -488,3 +488,79 @@ def test_household_ownership_transfer_and_invitation_decline_revoke(client):
     # Previous owner cannot rename household anymore after transferring ownership
     assert client.patch(f"/api/households/{hh_id}", json={"name": "Hijack"}, headers=_auth(t_a)).status_code == 403
     assert client.patch(f"/api/households/{hh_id}", json={"name": "Renamed Home"}, headers=_auth(t_b)).status_code == 200
+
+
+def test_reusable_email_free_household_token_multi_member_join_and_revoke(client):
+    u = uuid.uuid4().hex[:6]
+    r_owner = _register(client, f"p03_open_own_{u}@test.com", role="family", full_name="Owner")
+    r_m1 = _register(client, f"p03_open_m1_{u}@test.com", role="family", full_name="Member One")
+    r_m2 = _register(client, f"p03_open_m2_{u}@test.com", role="patient", full_name="Member Two")
+    r_m3 = _register(client, f"p03_open_m3_{u}@test.com", role="family", full_name="Member Three")
+    t_owner = r_owner.json()["access_token"]
+    t_m1 = r_m1.json()["access_token"]
+    t_m2 = r_m2.json()["access_token"]
+    t_m3 = r_m3.json()["access_token"]
+
+    hh_id = client.post("/api/households", json={"name": f"Open Family {u}"}, headers=_auth(t_owner)).json()["id"]
+
+    # Owner generates a reusable token without supplying an email address
+    r_tok = client.post(
+        f"/api/households/{hh_id}/invitations",
+        json={"invited_email": None, "reusable": True, "intended_membership_role": "MEMBER", "relationship_label": "OTHER"},
+        headers=_auth(t_owner),
+    )
+    assert r_tok.status_code == 201, r_tok.text
+    inv_id = r_tok.json()["id"]
+    open_token = r_tok.json()["invitation_token"]
+    assert r_tok.json()["invited_email"] is None
+    assert r_tok.json()["reusable"] is True
+
+    # Multiple independent test accounts join with the same generated token
+    j1 = client.post("/api/household-invitations/accept", json={"token": open_token}, headers=_auth(t_m1))
+    assert j1.status_code == 200, j1.text
+    j2 = client.post("/api/household-invitations/accept", json={"token": open_token}, headers=_auth(t_m2))
+    assert j2.status_code == 200, j2.text
+
+    # Joined family member without a self health profile still appears in owner's care-overview account_members
+    ov_before = client.get(f"/api/households/{hh_id}/care-overview", headers=_auth(t_owner)).json()
+    assert len(ov_before["account_members"]) == 3
+
+    # Creating self profile after joining auto-links into the household directory
+    assert client.post("/api/health-profiles/self", json={}, headers=_auth(t_m1)).status_code == 201
+    ov_after = client.get(f"/api/households/{hh_id}/care-overview", headers=_auth(t_owner)).json()
+    assert any(m["display_name"] == "Member One" for m in ov_after["members"])
+
+    # Same user trying to rejoin receives 409
+    assert client.post("/api/household-invitations/accept", json={"token": open_token}, headers=_auth(t_m1)).status_code == 409
+
+    # Member cannot create another household or add dependent profiles (403)
+    assert client.post("/api/households", json={"name": f"Second Home {u}"}, headers=_auth(t_m1)).status_code == 403
+    assert (
+        client.post(
+            f"/api/households/{hh_id}/dependents",
+            json={
+                "full_name": "Unauthorized Dep",
+                "relationship_label": "CHILD",
+                "profile_type": "DEPENDENT",
+                "authority_type": "PARENT_GUARDIAN",
+                "acknowledge_authority": True,
+            },
+            headers=_auth(t_m1),
+        ).status_code
+        == 403
+    )
+
+    # Already-joined member cannot join a second household (409)
+    r_other_owner = _register(client, f"p03_other_own_{u}@test.com", role="family", full_name="Other Owner")
+    t_other_owner = r_other_owner.json()["access_token"]
+    hh2_id = client.post("/api/households", json={"name": f"Other Family {u}"}, headers=_auth(t_other_owner)).json()["id"]
+    tok2 = client.post(
+        f"/api/households/{hh2_id}/invitations",
+        json={"invited_email": None, "reusable": True},
+        headers=_auth(t_other_owner),
+    ).json()["invitation_token"]
+    assert client.post("/api/household-invitations/accept", json={"token": tok2}, headers=_auth(t_m1)).status_code == 409
+
+    # Owner can revoke the reusable token at any time
+    assert client.post(f"/api/household-invitations/{inv_id}/revoke", headers=_auth(t_owner)).status_code == 200
+    assert client.post("/api/household-invitations/accept", json={"token": open_token}, headers=_auth(t_m3)).status_code == 410

@@ -40,19 +40,21 @@ async def lifespan(_: FastAPI):
     import asyncio
 
     from .services import reminder_service
-    from .services.runner import bind_loop, recover_interrupted_tasks, unbind_loop
+    from .services.runner import bind_loop, health_task_recovery_loop, recover_interrupted_tasks, unbind_loop
 
     bind_loop(asyncio.get_running_loop())
-    worker_task = None
+    workers = []
     if settings.app_env != "test":
         recover_interrupted_tasks(spawn_pending=True)
-        worker_task = asyncio.create_task(reminder_service.reminder_worker_loop(interval_seconds=30))
+        workers.append(asyncio.create_task(reminder_service.reminder_worker_loop(interval_seconds=30)))
+        workers.append(asyncio.create_task(health_task_recovery_loop()))
     try:
         yield
     finally:
         unbind_loop()
-        if worker_task is not None:
+        for worker_task in workers:
             worker_task.cancel()
+        for worker_task in workers:
             try:
                 await worker_task
             except asyncio.CancelledError:

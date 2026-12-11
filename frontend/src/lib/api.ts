@@ -22,7 +22,22 @@ async function req<T>(path: string, opts: RequestInit = {}): Promise<T> {
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new ApiError(res.status, (data && (data.detail || data.message)) || `Request failed (${res.status})`);
+    const rawDetail = data && (data.detail ?? data.message);
+    let msg = `Request failed (${res.status})`;
+    if (typeof rawDetail === "string" && rawDetail.trim()) {
+      msg = rawDetail;
+    } else if (Array.isArray(rawDetail) && rawDetail.length > 0) {
+      msg = rawDetail
+        .map((item: any) => {
+          if (typeof item === "string") return item;
+          const loc = Array.isArray(item?.loc) ? item.loc.slice(1).join(".") : "";
+          return loc && item?.msg ? `${loc}: ${item.msg}` : item?.msg || JSON.stringify(item);
+        })
+        .join("; ");
+    } else if (rawDetail && typeof rawDetail === "object") {
+      msg = JSON.stringify(rawDetail);
+    }
+    throw new ApiError(res.status, msg);
   }
   return data as T;
 }
@@ -62,6 +77,7 @@ export type CaseStatus =
 export interface Me {
   id: number;
   email: string;
+  google_email?: string | null;
   full_name: string;
   role: Role;
   patient_id: number | null;
@@ -95,7 +111,7 @@ export interface CaseDetail {
 }
 export interface TimelineEntry { event: string; detail: string; actor: string; at: string; }
 export interface PatientProfile {
-  id: number; full_name: string; email?: string | null; phone?: string; dob?: string; age?: number; gender?: string;
+  id: number; user_id?: number | null; full_name: string; email?: string | null; phone?: string; dob?: string; age?: number; gender?: string;
   blood_group?: string; address?: string; known_conditions?: string; known_allergies?: string;
   current_medications?: string; consent_ai_summary: boolean;
   emergency_contacts: { name: string; phone: string; relation?: string }[];
@@ -124,8 +140,68 @@ export interface ReportSummary {
   processing_error?: string | null;
   source_version?: number;
   chunk_count?: number;
+  medical_extraction_status?: string | null;
+  document_task_status?: string | null;
+  medical_event_count?: number | null;
+  document_summary_status?: string | null;
+  document_highlights?: string[] | null;
   original_filename?: string;
   uploaded_at: string;
+}
+
+export const MEDICAL_REPORT_TYPES = {
+  MEDICAL_HISTORY: "Medical History",
+  PRESCRIPTION: "Prescription",
+  LAB_REPORT: "Lab Report",
+  RADIOLOGY_REPORT: "Radiology Report",
+  DISCHARGE_SUMMARY: "Discharge Summary",
+  CONSULTATION_REPORT: "Consultation Report",
+  CLINICAL_ASSESSMENT: "Clinical Assessment",
+  VACCINATION_RECORD: "Vaccination Record",
+  OTHER: "Other",
+} as const;
+
+export interface DocumentHealthSummary {
+  event_count: number;
+  coverage_start: string | null;
+  coverage_end: string | null;
+  method: "EXTRACTIVE";
+  delivery_history?: Array<{ id: number; case_id: number; hospital_name: string; created_at: string; status: string; categories: string[] }> | null;
+  sharing_history: Array<{
+    id: number;
+    case_id: number;
+    hospital_name: string | null;
+    granted_at: string | null;
+    categories: string[];
+    approved_report_ids: number[];
+    status: string;
+  }> | null;
+  evidence: Array<{
+    id: number;
+    category: string;
+    excerpt: string;
+    title: string;
+    report_id: number;
+    report_title: string;
+    page: number | null;
+    status: string;
+    review_status: string;
+    event_date: string | null;
+  }>;
+}
+
+export interface LongitudinalSummaryView {
+  status: string | null;
+  stale: boolean;
+  history: Array<{ version: number; created_at: string; generation_mode: string }>;
+  current: {
+    version: number;
+    generated_at: string;
+    generation_mode: "CONFIGURED_LLM" | "DETERMINISTIC_FALLBACK";
+    model: string | null;
+    review_status: string;
+    highlights: Array<{ id: number; report_id?: number; report_title: string; excerpt: string; page?: number | null; title: string }>;
+  } | null;
 }
 export interface DoctorSummary {
   id: number;
@@ -182,6 +258,12 @@ export interface HealthTimelineEvent {
   title: string;
   description: string;
   event_date: string | null;
+  event_end_date?: string | null;
+  date_precision?: string;
+  approximate_date?: boolean;
+  original_date_text?: string;
+  source_page?: number | null;
+  supporting_sources?: Array<{ report_id: number; title: string; page: number | null; excerpt: string; event_id: number }>;
   recorded_at: string;
   source_reference?: string | null;
   provenance_source?: string | null;
@@ -598,6 +680,7 @@ export interface TravelEstimateResponse {
 
 export interface EmergencyWorkspaceResponse {
   emergency_case: CaseDetail;
+  can_cancel_emergency?: boolean;
   initiated_by_user_id?: number | null;
   location_source?: string | null;
   patient_context: {
@@ -761,11 +844,23 @@ export const emergencyOrchApi = {
       approved_report_ids?: number[];
       sharing_expires_in_minutes?: number;
       idempotency_key?: string;
+      preview_revisions?: Record<number, string>;
     }
   ) => api.post<{ emergency_case_id: number; count: number; requests: ReferralItem[] }>(`/emergency/${caseId}/prearrival-requests`, data),
 
+  previewPreArrivalRequests: (caseId: number, data: {
+    hospital_ids: number[];
+    approved_categories: string[];
+    approved_report_ids: number[];
+  }) => api.post<{ previews: Array<{ hospital_name: string; revision: string; packet: Record<string, unknown> & { recipient_hospital_id: number } }> }>(
+    `/emergency/${caseId}/prearrival-requests/preview`, data,
+  ),
+
   cancelPreArrivalRequest: (caseId: number, referralId: number, reason?: string) =>
     api.post<ReferralItem>(`/emergency/${caseId}/prearrival-requests/${referralId}/cancel`, { reason }),
+
+  cancelEmergency: (caseId: number, reason?: string) =>
+    api.post<CaseDetail>(`/emergency/${caseId}/cancel`, { reason }),
 
   clarifyPreArrivalRequest: (caseId: number, referralId: number, answer: string) =>
     api.post<ReferralItem>(`/emergency/${caseId}/prearrival-requests/${referralId}/clarify`, { answer }),
@@ -1065,7 +1160,9 @@ export interface HouseholdInvitationItem {
   id: number;
   household_id: number;
   household_name?: string | null;
-  invited_email: string;
+  invited_email: string | null;
+  reusable?: boolean;
+  accepted_count?: number;
   intended_membership_role: "OWNER" | "MEMBER" | string;
   relationship_label: string;
   status: "PENDING" | "ACCEPTED" | "DECLINED" | "REVOKED" | "EXPIRED" | string;
@@ -1149,7 +1246,7 @@ export const householdApi = {
   listPendingInvitations: () => api.get<HouseholdInvitationItem[]>("/household-invitations/pending"),
   createInvitation: (
     householdId: number,
-    data: { invited_email: string; intended_membership_role?: "OWNER" | "MEMBER"; relationship_label?: string; expires_in_hours?: number }
+    data: { invited_email?: string | null; reusable?: boolean; intended_membership_role?: "OWNER" | "MEMBER"; relationship_label?: string; expires_in_hours?: number }
   ) => api.post<HouseholdInvitationItem>(`/households/${householdId}/invitations`, data),
   acceptInvitation: (data: { token: string; attach_self_profile?: boolean; relationship_label?: string }) =>
     api.post<{ invitation: HouseholdInvitationItem; membership: HouseholdAccountMembershipItem }>("/household-invitations/accept", data),
@@ -1161,6 +1258,11 @@ export const householdApi = {
   listHealthProfiles: () => api.get<PatientProfile[]>("/health-profiles"),
   createSelfProfile: (data: { full_name?: string; phone?: string; dob?: string; gender?: string; blood_group?: string; address?: string }) =>
     api.post<PatientProfile>("/health-profiles/self", data),
+  initializeMemberProfile: (householdId: number, targetUserId: number) =>
+    api.post<{ patient: PatientProfile; household_member: HouseholdMemberItem }>(
+      `/households/${householdId}/account-members/${targetUserId}/initialize-profile`,
+      {}
+    ),
   createDependentProfile: (
     householdId: number,
     data: {
@@ -1214,20 +1316,33 @@ export const householdApi = {
   createFact: (patientId: number, data: { fact_type: string; fact_value: string; notes?: string }) =>
     api.post<ClinicalFact>(`/patient/clinical-facts?patient_id=${patientId}`, data),
   getReports: (patientId: number) => api.get<ReportSummary[]>(`/patient/medical-reports?patient_id=${patientId}`),
+  getReport: (patientId: number, reportId: number) =>
+    api.get<ReportSummary & { extracted_text?: string }>(`/patient/medical-reports/${reportId}?patient_id=${patientId}`),
+  getDocumentHealthSummary: (patientId: number) =>
+    api.get<DocumentHealthSummary>(`/patient/document-health-summary?patient_id=${patientId}`),
+  getLongitudinalSummary: (patientId: number) =>
+    api.get<LongitudinalSummaryView>(`/patient/longitudinal-summary?patient_id=${patientId}`),
+  refreshLongitudinalSummary: (patientId: number) =>
+    api.post(`/patient/longitudinal-summary?patient_id=${patientId}`, {}),
+  reviewDocumentEvent: (patientId: number, eventId: number, decision: string, correctedTitle?: string) =>
+    api.post(`/patient/document-events/${eventId}/review?patient_id=${patientId}`, {
+      decision,
+      corrected_title: correctedTitle,
+    }),
   getReportProcessing: (reportId: number) =>
     api.get<{ report_id: number; processing_status: string; extraction_method: string; page_count?: number; processing_error?: string; chunk_count: number }>(
       `/patient/medical-reports/${reportId}/processing`
     ),
-  retryReportProcessing: (reportId: number) =>
-    api.post<ReportSummary & { extracted_text?: string }>(`/patient/medical-reports/${reportId}/retry-processing`, {}),
+  retryReportProcessing: (reportId: number, reportType?: string) =>
+    api.post<ReportSummary & { extracted_text?: string }>(`/patient/medical-reports/${reportId}/retry-processing`, { report_type: reportType }),
   uploadReport: (patientId: number, form: FormData) => {
     form.set("patient_id", String(patientId));
     return api.postForm<ReportSummary>("/report/upload", form);
   },
   getEmergencyHistory: (patientId: number) => api.get<EmergencyHistoryItem[]>(`/patient/emergency-history?patient_id=${patientId}`),
   getFollowUps: (patientId: number) => api.get<FollowUpPlanItem[]>(`/patient/follow-ups?patient_id=${patientId}`),
-  getTimeline: (patientId: number, category?: string, limit = 40) => {
-    const q = new URLSearchParams({ patient_id: String(patientId), limit: String(limit) });
+  getTimeline: (patientId: number, category?: string, limit = 40, sort = "newest") => {
+    const q = new URLSearchParams({ patient_id: String(patientId), limit: String(limit), sort });
     if (category) q.set("category", category);
     return api.get<{ events: HealthTimelineEvent[]; total: number }>(`/patient/health-timeline?${q.toString()}`);
   },
@@ -1408,6 +1523,14 @@ export interface HouseholdCareOverviewResponse {
     profile_type: string;
     granted_scopes: string[];
     has_any_access: boolean;
+  }>;
+  account_members?: Array<{
+    user_id: number;
+    full_name: string;
+    household_role: string;
+    has_health_profile: boolean;
+    has_household_profile_card?: boolean;
+    patient_id?: number | null;
   }>;
   upcoming_appointments: AppointmentItem[];
   upcoming_reminders: ReminderOccurrenceItem[];

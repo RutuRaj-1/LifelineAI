@@ -33,3 +33,8 @@
 1. **In-Memory Rate Limiter:** Login throttling (`auth.py`) is process-local memory; distributed multi-worker production deployments must share rate-limit state in Redis or an API gateway.
 2. **File Malware Scanning:** `upload_security.py` enforces magic bytes, extension allowlists, size limits, and XSS/script detection; full antivirus engine scanning (e.g., ClamAV) is out of local prototype scope.
 3. **Single-Worker WebSocket & Reminder Ticker:** Multi-instance horizontal scaling requires migrating the WS `Hub` to Redis Pub/Sub and externalizing the background reminder loop.
+## Extracted document information
+
+Document candidates require report read access. Timeline composition additionally requires timeline access, and transcription review also requires clinical fact management. Report access is checked against the patient profile. Confirmation applies to transcription and leaves clinician verification separate. Candidates cannot create prescriptions, appointments, or care schedules.
+
+Upload publication rechecks upload access with a separate Firestore session so a denial audit commit cannot publish pending clinical evidence. Emergency summaries use event excerpts only from reports already allowed by the existing evidence loader. Patient sharing history shows authorizations recorded in current grants. It does not represent receipts or immutable snapshots of delivered packets.

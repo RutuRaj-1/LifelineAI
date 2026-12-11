@@ -1,21 +1,29 @@
 from datetime import datetime, timezone
+import hashlib
+from typing import Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
+from pydantic import BaseModel, Field
 from ..db import FirestoreSession as Session
 
 from ai.ocr import extract_text
 
 from ..config import get_settings
-from ..db import get_db
+from ..db import IntegrityError, get_db
 from ..models import (
     Appointment,
+    AiIntelligenceTask,
     CareNote,
     ClinicalProvenance,
     DischargeSummary,
     EmergencyCase,
+    EmergencyInformationSharingGrant,
+    EmergencySharingDelivery,
     EmergencyOutcome,
     FollowUpPlan,
     MedicalReport,
+    MedicalTimelineEvent,
+    MedicalTimelineReview,
     MedicationReconciliation,
     MedicationReminderOccurrence,
     Patient,
@@ -26,8 +34,9 @@ from ..models import (
 )
 from ..schemas import PatientClinicalFactUpdate, PatientSelfFactCreate, PatientUpdate
 from ..security import can_access_patient, current_user, require_roles
-from ..services import access_service, document_ingestion_service, prescription_service, storage, upload_security
+from ..services import access_service, document_ingestion_service, document_intelligence, prescription_service, storage, upload_security
 from ..services.serialize import fact_dict, patient_dict, report_dict
+from ..services import document_tasks, longitudinal_summary, runner
 
 router = APIRouter(tags=["Patient & Reports"])
 ALLOWED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".txt"}
@@ -338,6 +347,7 @@ def get_health_timeline(
     limit: int = Query(25, ge=1, le=100),
     offset: int = Query(0, ge=0),
     category: str | None = Query(None, description="Optional category filter (e.g. CLINICAL, PRESCRIPTION, PERSONAL_CARE, EMERGENCY)"),
+    sort: str = Query("newest", pattern="^(newest|oldest)$"),
     patient_id: int | None = Query(None, description="Target patient profile ID"),
     user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
@@ -349,8 +359,8 @@ def get_health_timeline(
 
     # 1. Medical Report Uploads (MEDICAL_REPORT_READ)
     reports = db.query(MedicalReport).filter(MedicalReport.patient_id == p.id).all() if "MEDICAL_REPORT_READ" in scopes else []
-    for r in reports:
-        report_dt_str = r.report_date or (r.uploaded_at.date().isoformat() if r.uploaded_at else "Unknown Date")
+    for r in reports if (category or "").upper() in {"DOCUMENTS", "REPORTS"} else []:
+        report_dt_str = r.uploaded_at.date().isoformat() if r.uploaded_at else None
         events.append({
             "id": f"report-{r.id}",
             "event_type": "REPORT_UPLOADED",
@@ -359,11 +369,46 @@ def get_health_timeline(
             "event_date": report_dt_str,
             "recorded_at": r.uploaded_at.isoformat() if r.uploaded_at else report_dt_str,
             "source_reference": f"Medical Report #{r.id}",
-            "provenance_source": "OCR_EXTRACTED",
-            "verification_status": "REVIEWED" if r.ocr_status == "ok" else "UNVERIFIED",
+            "provenance_source": "DOCUMENT_UPLOAD",
+            "verification_status": "UNVERIFIED",
             "has_supporting_document": True,
             "report_id": r.id,
             "metadata": {"category": "DOCUMENTS", "report_type": r.report_type, "ocr_status": r.ocr_status},
+        })
+
+    reports_by_id = {r.id: r for r in reports}
+    for event, supporting_events in document_intelligence.reconcile_events(
+        document_intelligence.current_events(db, p.id, reports)
+    ):
+        report = reports_by_id[event.report_id]
+        events.append({
+            "id": f"document-event-{event.id}",
+            "event_type": "DOCUMENT_CLINICAL_EVENT",
+            "title": event.corrected_title or event.title,
+            "description": event.source_excerpt,
+            "event_date": event.event_start_date,
+            "event_end_date": event.event_end_date,
+            "date_precision": event.date_precision,
+            "approximate_date": event.approximate_date,
+            "original_date_text": event.original_date_text,
+            "recorded_at": event.created_at.isoformat(),
+            "source_reference": report.title,
+            "source_page": event.source_page,
+            "provenance_source": "DOCUMENT_EXTRACTED",
+            "verification_status": event.review_status,
+            "has_supporting_document": True,
+            "report_id": report.id,
+            "supporting_sources": [
+                {"report_id": item.report_id, "title": reports_by_id[item.report_id].title,
+                 "page": item.source_page, "excerpt": item.source_excerpt,
+                 "review_status": item.review_status, "event_id": item.id}
+                for item in supporting_events
+            ],
+            "metadata": {
+                "category": event.event_type,
+                "clinical_status": event.clinical_status,
+                "sub_category": "UNDATED" if event.event_start_date is None else None,
+            },
         })
 
     # 2. Structured Clinical Facts (CLINICAL_FACT_READ)
@@ -674,7 +719,7 @@ def get_health_timeline(
         alias_map = {
             "REPORTS": {"DOCUMENTS"},
             "EMERGENCIES": {"EMERGENCY", "ADMISSIONS_DISCHARGES"},
-            "MEDICATIONS": {"CLINICAL", "PRESCRIPTION"},
+            "MEDICATIONS": {"MEDICATIONS", "PRESCRIPTION"},
             "FOLLOW_UPS": {"FOLLOW_UP"},
         }
         accepted = alias_map.get(cat_upper, {cat_upper})
@@ -683,13 +728,17 @@ def get_health_timeline(
             for e in events
             if (e.get("metadata") or {}).get("category") in accepted
             or (e.get("metadata") or {}).get("sub_category") in accepted
+            or (cat_upper == "MEDICATIONS" and (e.get("metadata") or {}).get("fact_type") == "MEDICATION")
         ]
 
     # Sort newest date first safely
     def sort_key(ev):
+        if ev["event_type"] == "DOCUMENT_CLINICAL_EVENT":
+            return ev["event_date"] or ""
         return ev.get("event_date") or ev.get("recorded_at") or ""
 
-    events.sort(key=sort_key, reverse=True)
+    events.sort(key=sort_key, reverse=sort == "newest")
+    events.sort(key=lambda event: not bool(sort_key(event)))
     total = len(events)
     paginated = events[offset : offset + limit]
 
@@ -915,6 +964,151 @@ def list_my_reports(
     return [report_dict(r) for r in reports]
 
 
+@router.get("/patient/document-health-summary")
+def get_document_health_summary(
+    patient_id: int = Query(...),
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    p = _resolve_target_patient(db, user, patient_id, "MEDICAL_REPORT_READ")
+    reports = db.query(MedicalReport).filter(MedicalReport.patient_id == p.id).all()
+    events = document_intelligence.current_events(db, p.id, reports)
+    by_report = {report.id: report.title for report in reports}
+    events.sort(key=lambda event: (event.event_start_date or "", event.id), reverse=True)
+    dates = [event.event_start_date for event in events if event.event_start_date]
+    end_dates = [event.event_end_date or event.event_start_date for event in events if event.event_start_date]
+    sharing_history = None
+    delivery_history = None
+    if access_service.has_patient_scope(db, user, p.id, "EMERGENCY_INFORMATION_SHARE") and access_service.has_patient_scope(
+        db, user, p.id, "EMERGENCY_STATUS_READ"
+    ):
+        grants = db.query(EmergencyInformationSharingGrant).filter(
+            EmergencyInformationSharingGrant.patient_id == p.id,
+        ).order_by(EmergencyInformationSharingGrant.granted_at.desc()).limit(25).all()
+        now = utc_now()
+        sharing_history = [
+            {
+                "id": grant.id,
+                "case_id": grant.emergency_case_id,
+                "hospital_name": grant.recipient_hospital.name if grant.recipient_hospital else None,
+                "granted_at": grant.granted_at,
+                "categories": grant.approved_categories or [],
+                "approved_report_ids": grant.approved_report_ids or [],
+                "status": "EXPIRED" if grant.grant_status == "ACTIVE" and grant.expires_at and grant.expires_at <= now else grant.grant_status,
+            }
+            for grant in grants
+        ]
+        deliveries = db.query(EmergencySharingDelivery).filter(
+            EmergencySharingDelivery.patient_id == p.id,
+            EmergencySharingDelivery.dispatched_by_user_id == user.id,
+        ).order_by(EmergencySharingDelivery.created_at.desc()).limit(25).all()
+        delivery_history = [
+            {"id": delivery.id, "case_id": delivery.emergency_case_id, "hospital_name": delivery.hospital_name,
+             "created_at": delivery.created_at, "status": delivery.delivery_status,
+             "categories": delivery.packet["approved_categories"], "revision": delivery.packet_revision}
+            for delivery in deliveries
+        ]
+    return {
+        "event_count": len(events),
+        "coverage_start": min(dates, default=None),
+        "coverage_end": max(end_dates, default=None),
+        "method": "EXTRACTIVE",
+        "sharing_history": sharing_history,
+        "delivery_history": delivery_history,
+        "evidence": [
+            {
+                "id": event.id,
+                "category": event.event_type,
+                "excerpt": event.source_excerpt,
+                "title": event.corrected_title or event.title,
+                "report_id": event.report_id,
+                "report_title": by_report[event.report_id],
+                "page": event.source_page,
+                "status": event.clinical_status,
+                "review_status": event.review_status,
+                "event_date": event.event_start_date,
+            }
+            for event in events[:40]
+        ],
+    }
+
+
+@router.get("/patient/longitudinal-summary")
+def get_longitudinal_summary(
+    patient_id: int = Query(...),
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    p = _resolve_target_patient(db, user, patient_id, "MEDICAL_REPORT_READ")
+    return longitudinal_summary.view(db, p.id, user.id)
+
+
+@router.post("/patient/longitudinal-summary", status_code=202)
+def refresh_longitudinal_summary(
+    patient_id: int = Query(...),
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    p = _resolve_target_patient(db, user, patient_id, "MEDICAL_REPORT_READ")
+    try:
+        task, created = longitudinal_summary.request(db, p.id, user.id)
+    except IntegrityError:
+        db.rollback()
+        task = longitudinal_summary.task_query(db, p.id, user.id).first()
+        if not task:
+            raise HTTPException(409, "Summary generation request conflicted with another update")
+        created = False
+    if created:
+        runner.spawn(runner.execute_ai_task(task.id))
+    return {"task_id": task.id, "status": task.task_status}
+
+
+class DocumentEventReview(BaseModel):
+    decision: Literal["TRANSCRIPTION_CONFIRMED", "CORRECTED", "REJECTED", "CONFLICT_FLAGGED"]
+    corrected_title: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+@router.post("/patient/document-events/{event_id}/review")
+def review_document_event(
+    event_id: int,
+    body: DocumentEventReview,
+    patient_id: int = Query(...),
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    p = _resolve_target_patient(db, user, patient_id, "CLINICAL_FACT_MANAGE")
+    access_service.require_patient_scope(db, user, p.id, "MEDICAL_REPORT_READ")
+    event = db.get(MedicalTimelineEvent, event_id)
+    if not event or event.patient_id != p.id:
+        raise HTTPException(404, "Extracted medical entry not found")
+    report = db.get(MedicalReport, event.report_id)
+    if not report or report.patient_id != p.id or report.source_version != event.document_version:
+        raise HTTPException(409, "This extraction has been superseded")
+    corrected_title = (body.corrected_title or "").strip()
+    if (body.decision == "CORRECTED") != bool(corrected_title):
+        raise HTTPException(422, "Supply a correction only when correcting the transcription")
+    db.add(MedicalTimelineReview(
+        patient_id=p.id,
+        event_id=event.id,
+        report_id=report.id,
+        document_version=event.document_version,
+        actor_user_id=user.id,
+        previous_status=event.review_status,
+        previous_title=event.corrected_title or event.title,
+        decision=body.decision,
+        corrected_title=corrected_title or None,
+        created_at=utc_now(),
+    ))
+    event.review_status = body.decision
+    if corrected_title:
+        event.corrected_title = corrected_title
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        raise HTTPException(409, "This entry was updated during review") from exc
+    return {"id": event.id, "review_status": event.review_status}
+
+
 @router.get("/patient/medical-reports/{report_id}")
 def get_my_report_detail(
     report_id: int,
@@ -986,12 +1180,27 @@ def upload_report(
     report_type: str = Form("other"),
     report_date: str | None = Form(None),
     patient_id: int | None = Form(None),
+    background: bool = Form(False),
     user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
     p = _resolve_target_patient(db, user, patient_id, "MEDICAL_REPORT_UPLOAD")
     data = file.file.read(MAX_BYTES + 1)
     upload_security.validate_document_upload(file.filename, data, ALLOWED, max_bytes=MAX_BYTES)
+    report_type = document_intelligence.canonical_report_type(report_type)
+    if report_type not in document_intelligence.REPORT_TYPES:
+        raise HTTPException(422, "Unsupported medical document category")
+    if report_date:
+        from ..services.document_temporal import normalize_clinical_date
+
+        normalized_date = normalize_clinical_date(report_date)
+        if normalized_date.precision != "DAY":
+            raise HTTPException(422, "Enter an unambiguous report date")
+        report_date = normalized_date.start
+    upload_hash = hashlib.sha256(data).hexdigest()
+    previous_reports = db.query(MedicalReport).filter(MedicalReport.patient_id == p.id).all()
+    if any(getattr(report, "upload_hash", None) == upload_hash or report.content_hash == upload_hash for report in previous_reports):
+        raise HTTPException(409, "This document is already in the patient's Health Vault")
     path, ref = storage.save_report_file(p.id, file.filename or "report", data)
     r = MedicalReport(
         patient_id=p.id,
@@ -1003,11 +1212,22 @@ def upload_report(
         processing_status="UPLOADED",
         report_date=report_date,
         source_version=1,
+        upload_hash=upload_hash,
+        uploaded_at=datetime.now(timezone.utc),
     )
     db.add(r)
-    db.flush()
-    document_ingestion_service.process_report_document(db, r, file_path=path, actor_user=user)
-    return report_dict(r)
+    task = document_tasks.queue(db, r, user) if background else None
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "The report upload conflicted with an existing record") from exc
+    if task:
+        runner.spawn(runner.execute_ai_task(task.id))
+    else:
+        document_ingestion_service.process_report_document(db, r, file_path=path, actor_user=user, require_upload_scope=True)
+    can_read = access_service.has_patient_scope(db, user, p.id, "MEDICAL_REPORT_READ")
+    return report_dict(r, with_highlights=can_read)
 
 
 @router.get("/patient/medical-reports/{report_id}/processing")
@@ -1023,6 +1243,7 @@ def get_report_processing_status(
 @router.post("/patient/medical-reports/{report_id}/retry-processing")
 def retry_report_processing_endpoint(
     report_id: int,
+    body: dict[str, str] | None = None,
     user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
@@ -1030,8 +1251,21 @@ def retry_report_processing_endpoint(
     if not r:
         raise HTTPException(404, "Report not found")
     access_service.require_patient_scope(db, user, r.patient_id, "MEDICAL_REPORT_UPLOAD")
-    updated = document_ingestion_service.retry_report_processing(db, r, actor_user=user)
-    return report_dict(updated, with_text=True)
+    linked_task = db.get(AiIntelligenceTask, r.document_task_id) if r.document_task_id else None
+    if linked_task and linked_task.task_status in {"QUEUED", "RUNNING"}:
+        raise HTTPException(409, "This report is already queued or being processed")
+    if body and "report_type" in body:
+        corrected_type = document_intelligence.canonical_report_type(body["report_type"])
+        if corrected_type not in document_intelligence.REPORT_TYPES:
+            raise HTTPException(422, "Unsupported medical document category")
+        r.report_type = corrected_type
+    try:
+        updated = document_ingestion_service.retry_report_processing(db, r, actor_user=user)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "The report changed during reprocessing") from exc
+    can_read = access_service.has_patient_scope(db, user, r.patient_id, "MEDICAL_REPORT_READ")
+    return report_dict(updated, with_text=can_read, with_highlights=can_read)
 
 
 @router.get("/report/patient/{patient_id}")

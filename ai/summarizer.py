@@ -305,7 +305,10 @@ def synthesize_structured_context(
                 statement=cond["statement"],
                 source_ref_ids=[cond["source_ref_id"]],
                 evidence_category=cond["verification_category"],
-                evidence_status="VERIFIED" if cond["verification_category"] == "CLINICIAN_VERIFIED" else "DOCUMENTED",
+                evidence_status={
+                    "CLINICIAN_VERIFIED": "VERIFIED",
+                    "OCR_EXTRACTED_UNVERIFIED": "UNVERIFIED",
+                }.get(cond["verification_category"], "DOCUMENTED"),
                 source_date=cond.get("source_date"),
             )
         )

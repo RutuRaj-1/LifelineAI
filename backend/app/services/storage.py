@@ -58,9 +58,14 @@ def save_emergency_audio(case_id: int, filename: str, data: bytes) -> tuple[Path
 
 
 def local_path(ref: str) -> Path | None:
-    if not ref or not ref.startswith("local://"):
+    if not ref:
         return None
     s = get_settings()
+    mirror_prefix = f"gs://{s.firebase_storage_bucket}/"
+    if s.firebase_storage_bucket and ref.startswith(mirror_prefix):
+        ref = "local://" + ref.removeprefix(mirror_prefix)
+    if not ref.startswith("local://"):
+        return None
     base = Path(s.upload_dir).resolve()
     rel = ref.removeprefix("local://").lstrip("/\\")
     candidate = (base / rel).resolve()

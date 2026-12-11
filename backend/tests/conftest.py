@@ -1,20 +1,23 @@
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TEST_UPLOAD_DIR = ROOT / "backend" / ".test_uploads"
+TEST_UPLOAD_DIR = Path(tempfile.mkdtemp(prefix="lifeline-test-uploads-"))
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "backend"))
 os.environ["APP_ENV"] = "test"
 os.environ["DATABASE_PROVIDER"] = "firestore"
 os.environ["FIREBASE_MODE"] = "emulator"
-os.environ["FIREBASE_PROJECT_ID"] = "demo-lifeline-ai"
-os.environ["FIRESTORE_EMULATOR_HOST"] = "127.0.0.1:8081"
+if not os.environ.get("FIREBASE_PROJECT_ID", "").startswith("test-"):
+    os.environ["FIREBASE_PROJECT_ID"] = "demo-lifeline-ai"
+os.environ["FIRESTORE_EMULATOR_HOST"] = os.environ.get("LIFELINE_TEST_EMULATOR_HOST", "127.0.0.1:8081")
 os.environ["FIREBASE_CREDENTIALS_PATH"] = ""
 os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = ""
 os.environ["UPLOAD_DIR"] = str(TEST_UPLOAD_DIR)
+os.environ["STORAGE_BACKEND"] = "local"
 os.environ["JWT_SECRET"] = "lifeline-test-secret-key-min-32-chars-long-abc123-secure"
 os.environ["GEOAPIFY_API_KEY"] = ""
 os.environ["GOOGLE_MAPS_API_KEY"] = ""
@@ -31,9 +34,6 @@ get_settings.cache_clear()
 
 @pytest.fixture(scope="session", autouse=True)
 def _schema():
-    if TEST_UPLOAD_DIR.exists():
-        shutil.rmtree(TEST_UPLOAD_DIR, ignore_errors=True)
-    TEST_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     try:
         client, mode, project_id = get_firestore_client()
         emu_host = os.environ.get("FIRESTORE_EMULATOR_HOST", "")
@@ -44,10 +44,10 @@ def _schema():
         for collection in client.collections():
             for document in collection.stream():
                 document.reference.delete()
+        yield
     except Exception as exc:
         pytest.fail(f"Firestore emulator is required for backend tests: {exc}")
-    yield
-    if TEST_UPLOAD_DIR.exists():
+    finally:
         shutil.rmtree(TEST_UPLOAD_DIR, ignore_errors=True)
 
 

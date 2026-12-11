@@ -19,6 +19,7 @@ from ..models import (
     EmergencyCase,
     EmergencyCaseAccessGrant,
     EmergencyIncidentReport,
+    EmergencyInformationSharingGrant,
     EmergencyLocationUpdate,
     HandoverAcknowledgement,
     ClinicalHandover,
@@ -927,6 +928,12 @@ def get_emergency_workspace(
 
     return {
         "emergency_case": case_dict(case, role=user.role, detail=True),
+        "can_cancel_emergency": (
+            can_cancel_emergency_case(db, user, case)
+            and case.status not in TERMINAL_CASE_STATUSES
+            and case.status not in ("ARRIVED", "PATIENT_ARRIVED", "HANDOVER_COMPLETED")
+            and not (enc is not None and enc.encounter_status != "CANCELLED")
+        ),
         "initiated_by_user_id": getattr(case, "initiated_by_user_id", None),
         "location_source": case.location_source,
         "patient_context": patient_context,
@@ -1156,6 +1163,138 @@ def assign_doctor(
     db.refresh(case)
     doc_name = doc.user.full_name if doc.user else f"Doctor #{doc.id}"
     broadcast_emergency_event("DoctorAssigned", case, extra={"doctor": doc_name})
+    return case
+
+
+def can_cancel_emergency_case(db: Session, user: User, case: EmergencyCase) -> bool:
+    """Only the Household OWNER, representative manager, caregiver with EMERGENCY_TRIGGER,
+    or self-owner patient may cancel/delete an active pre-arrival emergency case."""
+    if user.role not in ("patient", "family"):
+        return False
+    return (
+        access_service.is_household_owner_of_patient(db, user.id, case.patient_id)
+        or access_service.is_representative_manager(db, user, case.patient_id)
+        or access_service.has_patient_scope(db, user, case.patient_id, "EMERGENCY_TRIGGER")
+        or access_service.is_self_owner(db, user, case.patient_id)
+    )
+
+
+def cancel_emergency_case(
+    db: Session,
+    case_id: int,
+    user: User,
+    reason: str | None = None,
+) -> EmergencyCase:
+    """Allows authorized Household Owner / Caregiver (or self-owner) to end/delete a pre-arrival emergency."""
+    case = db.get(EmergencyCase, case_id)
+    if not case:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
+
+    if not can_cancel_emergency_case(db, user, case):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Access denied: Only the Household Owner, authorized caregiver, or patient owner can delete this emergency.",
+        )
+
+    if case.status in TERMINAL_CASE_STATUSES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Case is already in terminal state: {case.status}.")
+
+    enc = (
+        db.query(PatientEncounter)
+        .filter(
+            PatientEncounter.emergency_case_id == case.id,
+            PatientEncounter.encounter_status != "CANCELLED",
+        )
+        .first()
+    )
+    if case.status in ("ARRIVED", "PATIENT_ARRIVED", "HANDOVER_COMPLETED") or enc is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Patient has already arrived at the hospital; clinical closure must occur through the Hospital/Doctor workflow.",
+        )
+
+    now = utc_now()
+    clean_reason = (reason or "Ended/deleted by Owner or Caregiver").strip()[:240]
+    case.status = "CANCELLED"
+    case.hospital_id = None
+    case.doctor_id = None
+    case.completed_at = now
+    case.case_closed_at = now
+    case.updated_at = now
+
+    refs = (
+        db.query(ReferralRequest)
+        .filter(
+            ReferralRequest.emergency_case_id == case.id,
+            ReferralRequest.status.notin_(["DECLINED", "EXPIRED", "CANCELLED"]),
+        )
+        .all()
+    )
+    case_ref_ids = [r.id for r in refs]
+    for rf in refs:
+        rf.status = "CANCELLED"
+        rf.is_active_acceptance = False
+        rf.updated_at = now
+
+    unconsumed = (
+        db.query(ResourceReservation)
+        .filter(
+            ResourceReservation.referral_request_id.in_(case_ref_ids),
+            ResourceReservation.reservation_status.in_(["HELD", "CONFIRMED"]),
+        )
+        .all()
+        if case_ref_ids
+        else []
+    )
+    released_resources: list[HospitalResource] = []
+    for resv in unconsumed:
+        resource_service.release_reservation(db, resv.id, reason="Emergency cancelled by owner/caregiver", commit=False)
+        if resv.hospital_resource:
+            released_resources.append(resv.hospital_resource)
+
+    active_grants = (
+        db.query(EmergencyInformationSharingGrant)
+        .filter(
+            EmergencyInformationSharingGrant.emergency_case_id == case.id,
+            EmergencyInformationSharingGrant.grant_status == "ACTIVE",
+        )
+        .all()
+    )
+    for sg in active_grants:
+        sg.grant_status = "REVOKED"
+        sg.revoked_at = now
+        sg.revocation_reason = clean_reason
+
+    access_service.log_access_audit(
+        db,
+        user.id,
+        "EMERGENCY_CASE_CANCELLED",
+        patient_id=case.patient_id,
+        household_id=case.household_id,
+        permission_scope="EMERGENCY_TRIGGER",
+        outcome="ALLOWED",
+        entity_type="emergency_case",
+        entity_id=case.id,
+        detail=clean_reason,
+    )
+    db.add(
+        ActivityLog(
+            case_id=case.id,
+            event="EMERGENCY_CANCELLED",
+            detail=clean_reason,
+            actor=user.full_name or user.email,
+            created_at=now,
+        )
+    )
+    db.commit()
+    db.refresh(case)
+
+    broadcast_emergency_event("EMERGENCY_COMPLETED", case)
+    for hosp_res in released_resources:
+        db.refresh(hosp_res)
+        resource_service.broadcast_resource_update(
+            hosp_res, hosp_res.available, resource_service.calculate_freshness(hosp_res)
+        )
     return case
 
 

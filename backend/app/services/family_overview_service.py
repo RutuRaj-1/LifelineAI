@@ -17,6 +17,7 @@ from ..models import (
     EmergencyCase,
     FollowUpPlan,
     Household,
+    HouseholdAccountMembership,
     HouseholdInvitation,
     HouseholdMember,
     MedicalReport,
@@ -311,6 +312,34 @@ def get_household_overview(db: Session, user: User, household_id: int) -> dict:
     upcoming_appointments.sort(key=lambda x: x["appointment_at"])
     upcoming_reminders.sort(key=lambda x: x["due_at"])
 
+    member_user_ids = {
+        hm.patient.user_id
+        for hm in members
+        if hm.patient and getattr(hm.patient, "user_id", None) is not None
+    }
+    account_mems = (
+        db.query(HouseholdAccountMembership)
+        .filter(
+            HouseholdAccountMembership.household_id == household_id,
+            HouseholdAccountMembership.status == "ACTIVE",
+        )
+        .all()
+    )
+    account_members_out = []
+    for am in account_mems:
+        u_obj = am.user
+        linked_pat = db.query(Patient).filter(Patient.user_id == am.user_id).first()
+        account_members_out.append(
+            {
+                "user_id": am.user_id,
+                "full_name": u_obj.full_name if u_obj else f"User #{am.user_id}",
+                "household_role": am.household_role,
+                "has_health_profile": linked_pat is not None,
+                "has_household_profile_card": am.user_id in member_user_ids,
+                "patient_id": linked_pat.id if linked_pat else None,
+            }
+        )
+
     return {
         "household": {
             "id": h.id,
@@ -320,6 +349,7 @@ def get_household_overview(db: Session, user: User, household_id: int) -> dict:
             "pending_invitations_count": pending_invites,
         },
         "members": accessible_members,
+        "account_members": account_members_out,
         "upcoming_appointments": upcoming_appointments[:15],
         "upcoming_reminders": upcoming_reminders[:15],
         "outstanding_tasks": outstanding_tasks[:15],

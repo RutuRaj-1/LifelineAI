@@ -843,6 +843,13 @@ class FirestoreSession:
         elif collection == "emergency_cases" and payload.get("idempotency_key"):
             idem_hash = hashlib.sha256(str(payload["idempotency_key"]).encode("utf-8")).hexdigest()[:24]
             specs.append((f"uq_case_idem_{idem_hash}", True))
+        elif collection == "medical_reports" and payload.get("patient_id") is not None and payload.get("upload_hash"):
+            specs.append((f"uq_report_{payload['patient_id']}_{payload['upload_hash']}", True))
+        elif collection == "ai_intelligence_tasks" and payload.get("operation_type") in {"LONGITUDINAL_PROFILE_SUMMARY", "MEDICAL_DOCUMENT_INGESTION"} and payload.get("idempotency_key"):
+            key = hashlib.sha256(payload["idempotency_key"].encode()).hexdigest()
+            specs.append((f"uq_profile_task_{key}", True))
+        elif collection == "ai_context_drafts" and payload.get("draft_type") == "LONGITUDINAL_PROFILE_SUMMARY":
+            specs.append((f"uq_profile_version_{payload['patient_id']}_{payload['created_by_user_id']}_{payload['version']}", True))
         elif collection == "hospital_staff_memberships" and payload.get("user_id") is not None:
             active_mem = payload.get("membership_status") in ("PENDING_ACTIVATION", "ACTIVE", "SUSPENDED")
             specs.append((f"uq_staff_user_{payload['user_id']}", active_mem))

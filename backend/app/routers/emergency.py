@@ -466,6 +466,29 @@ def complete_case(
     return case_dict(c, user.role, detail=True)
 
 
+@router.post("/{case_id}/cancel")
+def cancel_emergency(
+    case_id: int,
+    body: PreArrivalCancelIn | None = None,
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """Owner / Caregiver cancels or removes an active pre-arrival emergency case."""
+    c = emergency_service.cancel_emergency_case(db, case_id, user, reason=body.reason if body else None)
+    return case_dict(c, user.role, detail=True)
+
+
+@router.delete("/{case_id}")
+def delete_emergency(
+    case_id: int,
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    """Owner / Caregiver deletes/cancels an active pre-arrival emergency case cleanly."""
+    c = emergency_service.cancel_emergency_case(db, case_id, user, reason="Deleted by Owner or Caregiver")
+    return case_dict(c, user.role, detail=True)
+
+
 # ==============================================================================
 # 6. Explicit Pre-Hospital Clinician Case-Access Grants (Prompt 03)
 # ==============================================================================
@@ -763,6 +786,21 @@ def revoke_information_sharing_grant(
     return emergency_sharing_service.serialize_sharing_grant(updated)
 
 
+@router.post("/{case_id}/prearrival-requests/preview")
+def preview_prearrival_requests(
+    case_id: int, body: PreArrivalRequestCreateIn, user: User = Depends(current_user), db: Session = Depends(get_db),
+):
+    case = db.get(EmergencyCase, case_id)
+    if not case:
+        raise HTTPException(404, "Emergency case not found")
+    return {"previews": [
+        emergency_sharing_service.preview_patient_packet(
+            db, case, user, hospital_id, body.approved_categories, body.approved_report_ids,
+        )
+        for hospital_id in dict.fromkeys(body.hospital_ids)
+    ]}
+
+
 @router.post("/{case_id}/prearrival-requests", status_code=status.HTTP_201_CREATED)
 def submit_prearrival_requests(
     case_id: int,
@@ -785,6 +823,7 @@ def submit_prearrival_requests(
         approved_report_ids=body.approved_report_ids,
         sharing_expires_in_minutes=body.sharing_expires_in_minutes,
         idempotency_key=body.idempotency_key,
+        preview_revisions=body.preview_revisions,
     )
     return {
         "emergency_case_id": case_id,

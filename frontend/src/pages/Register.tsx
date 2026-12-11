@@ -2,10 +2,12 @@ import { FormEvent, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth, ROLE_HOME } from "../lib/auth";
 import { ApiError, Role } from "../lib/api";
+import { isFirebaseAuthConfigured, signInWithGooglePopup } from "../lib/firebase";
 import Banner from "../components/Banner";
+import GoogleSignInButton from "../components/GoogleSignInButton";
 
 export default function Register() {
-  const { register } = useAuth();
+  const { register, loginWithGoogle } = useAuth();
   const nav = useNavigate();
   const [role, setRole] = useState<Extract<Role, "patient" | "family">>("patient");
   const [form, setForm] = useState({ full_name: "", email: "", password: "", phone: "", dob: "", gender: "", blood_group: "" });
@@ -13,6 +15,20 @@ export default function Register() {
   const [busy, setBusy] = useState(false);
 
   function set<K extends keyof typeof form>(k: K, v: string) { setForm((f) => ({ ...f, [k]: v })); }
+
+  async function handleGoogleRegister() {
+    setError(null);
+    setBusy(true);
+    try {
+      const { idToken } = await signInWithGooglePopup();
+      const me = await loginWithGoogle(idToken, role);
+      nav(ROLE_HOME[me.role]);
+    } catch (err) {
+      setError(err instanceof ApiError || err instanceof Error ? err.message : "Could not continue with Google");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -67,6 +83,20 @@ export default function Register() {
           </div>
         )}
         <button className="btn-primary w-full" disabled={busy}>{busy ? "Creating…" : "Create account"}</button>
+        {isFirebaseAuthConfigured() && (
+          <>
+            <div className="flex items-center gap-3 text-xs text-navy-900/40">
+              <span className="h-px flex-1 bg-navy-900/10" />
+              <span>or</span>
+              <span className="h-px flex-1 bg-navy-900/10" />
+            </div>
+            <GoogleSignInButton
+              label={busy ? "Connecting to Google…" : `Continue with Google as ${role === "patient" ? "Patient" : "Family"}`}
+              disabled={busy}
+              onClick={handleGoogleRegister}
+            />
+          </>
+        )}
         <p className="text-center text-sm text-navy-900/60">Already have an account? <Link to="/login" className="text-teal-600 hover:underline">Sign in</Link></p>
       </form>
     </div>

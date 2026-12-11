@@ -652,3 +652,8 @@ flowchart LR
 - **Documented Limitations:** (1) Live PostgreSQL `SELECT FOR UPDATE` concurrency (`test_prompt11_postgresql_concurrency.py`) was not executed locally due to absent local PostgreSQL server/Unix driver; (2) Single-process WS `Hub`, in-memory rate limiter, and reminder ticker assume `--workers 1` under SQLite unless migrated to Redis Pub/Sub; (3) Live OpenAI/Google Maps/Firebase Admin remote rules remain unconfigured locally (`DETERMINISTIC_FALLBACK` / `haversine_only` verified); (4) `eslint` binary not installed in `frontend/package.json` (`strict tsc` enforced).
 
 
+## Medical document intelligence
+
+New patient uploads store an explicit document category and a patient-scoped SHA-256 identity. Ingestion builds source-linked clinical candidates from dated entries and labeled fields, keeps uploads in Document Activity, and exposes a document-based member summary. Selected-document reprocessing preserves the uploaded report and versions its derived evidence. The member view distinguishes technical extraction, transcription review, and clinical verification.
+
+The current longitudinal view uses deterministic extraction and direct source excerpts. Coverage reflects the dates extracted by this implementation. See [Architecture](docs/ARCHITECTURE.md) and [Test Report](docs/TEST_REPORT.md) for scope and verification.

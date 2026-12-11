@@ -22,6 +22,7 @@ import {
   HouseholdAccountMembershipItem,
   MedicationReconciliationItem,
   MedicationReminderScheduleItem,
+  MEDICAL_REPORT_TYPES,
   MemberOverviewResponse,
   PatientAccessGrantItem,
   PatientProfile,
@@ -38,6 +39,7 @@ import MedicationReminderManager from "./MedicationReminderManager";
 import AppointmentManager from "./AppointmentManager";
 import CareNotesManager from "./CareNotesManager";
 import CareTasksManager from "./CareTasksManager";
+import DocumentHealthSummaryPanel from "./DocumentHealthSummaryPanel";
 
 type MemberTab =
   | "overview"
@@ -49,7 +51,8 @@ type MemberTab =
   | "tasks"
   | "timeline"
   | "continuity"
-  | "permissions";
+  | "permissions"
+  | "health-summary";
 
 const SCOPE_OPTIONS = [
   { key: "PROFILE_READ", label: "View Profile" },
@@ -117,6 +120,7 @@ export default function MemberHealthWorkspace({
   const [tasks, setTasks] = useState<CareTaskItem[]>([]);
   const [timeline, setTimeline] = useState<HealthTimelineEvent[]>([]);
   const [timelineCategory, setTimelineCategory] = useState("");
+  const [timelineSort, setTimelineSort] = useState("newest");
   const [emHistory, setEmHistory] = useState<EmergencyHistoryItem[]>([]);
   const [dischargeSummaries, setDischargeSummaries] = useState<DischargeSummary[]>([]);
   const [medReconciliations, setMedReconciliations] = useState<MedicationReconciliationItem[]>([]);
@@ -130,7 +134,13 @@ export default function MemberHealthWorkspace({
   const [factType, setFactType] = useState("ALLERGY");
   const [factValue, setFactValue] = useState("");
   const [repTitle, setRepTitle] = useState("");
+  const [repType, setRepType] = useState("MEDICAL_HISTORY");
+  const [repDate, setRepDate] = useState("");
   const [repFile, setRepFile] = useState<File | null>(null);
+  const [uploadingReport, setUploadingReport] = useState(false);
+  const [documentRevision, setDocumentRevision] = useState(0);
+  const [extractedText, setExtractedText] = useState<{ reportId: number; text?: string }>();
+  const repFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Permissions form state
   const [grantUserId, setGrantUserId] = useState<number | "">("");
@@ -173,7 +183,7 @@ export default function MemberHealthWorkspace({
           s.has("CARE_NOTE_READ") ? familyCareApi.listCareNotes(profile.id).catch(() => []) : Promise.resolve([]),
           s.has("CARE_TASK_READ") ? familyCareApi.listCareTasks(profile.id).catch(() => []) : Promise.resolve([]),
           s.has("HEALTH_TIMELINE_READ")
-            ? householdApi.getTimeline(profile.id, timelineCategory || undefined).then((x) => x.events).catch(() => [])
+            ? householdApi.getTimeline(profile.id, timelineCategory || undefined, 100, timelineSort).then((x) => x.events).catch(() => [])
             : Promise.resolve([]),
           s.has("CARE_CONTINUITY_READ") ? householdApi.getEmergencyHistory(profile.id).catch(() => []) : Promise.resolve([]),
           s.has("CARE_CONTINUITY_READ") ? postEmergencyApi.getPatientDischargeSummaries(profile.id).catch(() => []) : Promise.resolve([]),
@@ -208,7 +218,16 @@ export default function MemberHealthWorkspace({
     } finally {
       if (seq === requestSeqRef.current) setLoading(false);
     }
-  }, [profile.id, timelineCategory]);
+  }, [profile.id, timelineCategory, timelineSort]);
+
+  const documentWorkPending = reports.some((report) => ["QUEUED", "RUNNING"].includes(report.document_task_status ?? ""));
+  useEffect(() => {
+    if (!documentWorkPending) return;
+    const timer = window.setTimeout(() => {
+      void loadMemberData().then(() => setDocumentRevision((value) => value + 1));
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [documentWorkPending, reports, loadMemberData]);
 
   // Clear ALL sensitive member state immediately when switching profile
   useEffect(() => {
@@ -255,32 +274,77 @@ export default function MemberHealthWorkspace({
 
   async function handleUploadReport(e: React.FormEvent) {
     e.preventDefault();
-    if (!repTitle.trim() || !repFile) return;
-    setError(null);
-    try {
-      const fd = new FormData();
-      fd.append("title", repTitle.trim());
-      fd.append("report_type", "prescription");
-      fd.append("file", repFile);
-      await householdApi.uploadReport(profile.id, fd);
-      setRepTitle("");
-      setRepFile(null);
-      setOkMsg("Document uploaded and indexed.");
-      loadMemberData();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to upload document");
-    }
-  }
-
-  async function handleRetryReportProcessing(reportId: number) {
+    if (uploadingReport || !repTitle.trim() || !repFile) return;
+    setUploadingReport(true);
     setError(null);
     setOkMsg(null);
     try {
-      const updated = await householdApi.retryReportProcessing(reportId);
-      setOkMsg(`Document re-processed (${updated.processing_status || updated.ocr_status}, ${updated.chunk_count ?? 0} chunks).`);
+      const fd = new FormData();
+      fd.append("title", repTitle.trim());
+      fd.append("report_type", repType);
+      fd.append("background", "true");
+      if (repDate) fd.append("report_date", repDate);
+      fd.append("file", repFile);
+      await householdApi.uploadReport(profile.id, fd);
+      setRepTitle("");
+      setRepDate("");
+      setRepFile(null);
+      if (repFileInputRef.current) repFileInputRef.current.value = "";
+      setOkMsg("Document uploaded.");
+      setDocumentRevision((value) => value + 1);
+      await loadMemberData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to upload document");
+    } finally {
+      setUploadingReport(false);
+    }
+  }
+
+  async function handleViewReportFile(reportId: number) {
+    setError(null);
+    try {
+      const tok = localStorage.getItem("ll_token");
+      const res = await fetch(`/api/report/${reportId}/file`, {
+        headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.detail || `Could not open document (${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      window.open(url, "_blank", "noopener,noreferrer");
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to open document");
+    }
+  }
+
+  async function handleRetryReportProcessing(reportId: number, reportType?: string) {
+    setError(null);
+    setOkMsg(null);
+    setExtractedText(undefined);
+    try {
+      const updated = await householdApi.retryReportProcessing(reportId, reportType);
+      setOkMsg(`Document processing finished. Medical extraction: ${(updated.medical_extraction_status ?? "unavailable").replaceAll("_", " ").toLowerCase()}.`);
+      setDocumentRevision((value) => value + 1);
       loadMemberData();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to re-process document");
+    }
+  }
+
+  async function handleViewExtractedText(reportId: number) {
+    setError(null);
+    setExtractedText({ reportId });
+    try {
+      const detail = await householdApi.getReport(profile.id, reportId);
+      setExtractedText((current) => current?.reportId === reportId
+        ? { reportId, text: detail.extracted_text ?? "" }
+        : current);
+    } catch (err) {
+      setExtractedText((current) => current?.reportId === reportId ? undefined : current);
+      setError(err instanceof ApiError ? err.message : "Failed to load extracted text");
     }
   }
 
@@ -404,7 +468,7 @@ export default function MemberHealthWorkspace({
     );
   }
 
-  const coMembers = householdAccounts.filter((m) => m.user_id !== myUserId);
+  const coMembers = householdAccounts.filter((m) => m.user_id !== myUserId && m.user_id !== profile.user_id);
 
   const TABS: Array<{ id: MemberTab; label: string; visible: boolean }> = [
     { id: "overview", label: "Overview", visible: true },
@@ -417,6 +481,7 @@ export default function MemberHealthWorkspace({
     { id: "timeline", label: "Timeline", visible: scopes.has("HEALTH_TIMELINE_READ") },
     { id: "continuity", label: "Emergency & Continuity", visible: scopes.has("CARE_CONTINUITY_READ") || scopes.has("EMERGENCY_STATUS_READ") },
     { id: "permissions", label: "Caregiver Access", visible: true },
+    { id: "health-summary", label: "AI Health Summary", visible: scopes.has("MEDICAL_REPORT_READ") },
   ];
 
   return (
@@ -649,18 +714,12 @@ export default function MemberHealthWorkspace({
                           <div>
                             <p className="font-semibold text-navy-900">{r.title}</p>
                             <p className="text-[11px] text-navy-900/55">
-                              {r.report_type} · Status:{" "}
-                              <strong className={
-                                r.processing_status === "PROCESSED" ? "text-teal-700" :
-                                r.processing_status === "FAILED" || r.processing_status === "UNSUPPORTED" ? "text-coral-700" :
-                                "text-amber-700"
-                              }>
-                                {r.processing_status || r.ocr_status}
-                              </strong>
-                              {r.extraction_method && r.extraction_method !== "NONE" ? ` · ${r.extraction_method}` : ""}
-                              {r.page_count ? ` · ${r.page_count}p` : ""}
-                              {typeof r.chunk_count === "number" ? ` · ${r.chunk_count} indexed chunk${r.chunk_count === 1 ? "" : "s"}` : ""}
+                              {MEDICAL_REPORT_TYPES[r.report_type as keyof typeof MEDICAL_REPORT_TYPES] ?? r.report_type}
+                              {" · "}{r.report_date || "Report date unavailable"}
                             </p>
+                            <p>Medical extraction: {(r.medical_extraction_status ?? "Not analyzed").replaceAll("_", " ").toLowerCase()}</p>
+                            {r.document_task_status && <p>Background processing {r.document_task_status.toLowerCase()}</p>}
+                            {typeof r.medical_event_count === "number" && <p>{r.medical_event_count} extracted events</p>}
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             {scopes.has("MEDICAL_REPORT_UPLOAD") && (
@@ -669,19 +728,56 @@ export default function MemberHealthWorkspace({
                                 onClick={() => handleRetryReportProcessing(r.id)}
                                 className="rounded border border-navy-900/15 px-2 py-0.5 text-[10px] font-semibold text-navy-900/80 hover:bg-navy-900/5"
                               >
-                                Retry OCR
+                                Reprocess document
                               </button>
                             )}
-                            <a
-                              href={`/api/report/${r.id}/file`}
-                              target="_blank"
-                              rel="noreferrer"
+                            <button
+                              type="button"
+                              onClick={() => handleViewReportFile(r.id)}
                               className="text-teal-700 font-semibold hover:underline"
                             >
                               View
-                            </a>
+                            </button>
                           </div>
                         </div>
+                        <button
+                          type="button"
+                          className="text-teal-700 font-semibold hover:underline"
+                          onClick={() => extractedText?.reportId === r.id ? setExtractedText(undefined) : void handleViewExtractedText(r.id)}
+                        >
+                          {extractedText?.reportId === r.id ? "Hide extracted text" : "View extracted text"}
+                        </button>
+                        {extractedText?.reportId === r.id && (
+                          <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded bg-slate-50 p-2">
+                            {extractedText.text === undefined ? "Loading…" : extractedText.text || "No extracted text is available."}
+                          </pre>
+                        )}
+                        {!!r.document_highlights?.length && (
+                          <details>
+                            <summary>Document highlights</summary>
+                            <ul className="list-disc space-y-1 pl-5 pt-1">
+                              {r.document_highlights.map((highlight, index) => <li key={index}>{highlight}</li>)}
+                            </ul>
+                          </details>
+                        )}
+                        <details>
+                          <summary>Processing details</summary>
+                          <p>Text processing: {r.processing_status || r.ocr_status} · {r.extraction_method || "Method unavailable"}</p>
+                          <p>Pages: {r.page_count ?? "Unknown"} · Indexed chunks: {r.chunk_count ?? "Unknown"}</p>
+                          {scopes.has("MEDICAL_REPORT_UPLOAD") && (
+                            <form className="mt-2 flex flex-wrap gap-2" onSubmit={(event) => {
+                              event.preventDefault();
+                              const category = new FormData(event.currentTarget).get("category");
+                              if (typeof category === "string" && category) void handleRetryReportProcessing(r.id, category);
+                            }}>
+                              <select name="category" className="input text-xs" aria-label="Corrected document category" required defaultValue="">
+                                <option value="">Select corrected category</option>
+                                {Object.entries(MEDICAL_REPORT_TYPES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                              </select>
+                              <button type="submit" className="btn-secondary text-xs">Save category and reprocess</button>
+                            </form>
+                          )}
+                        </details>
                         {r.processing_error && (
                           <p className="text-[11px] text-coral-700 bg-coral-50/60 rounded px-2 py-1">
                             Extraction note: {r.processing_error}
@@ -696,15 +792,55 @@ export default function MemberHealthWorkspace({
                 )}
                 {scopes.has("MEDICAL_REPORT_UPLOAD") && (
                   <form onSubmit={handleUploadReport} className="space-y-2 pt-2 border-t border-navy-900/10">
-                    <input className="input text-xs" placeholder="Document / prescription title" value={repTitle} onChange={(e) => setRepTitle(e.target.value)} />
-                    <input type="file" className="text-xs" onChange={(e) => setRepFile(e.target.files?.[0] || null)} />
-                    <button type="submit" disabled={!repTitle.trim() || !repFile} className="btn-secondary text-xs">Upload Document</button>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        className="input text-xs flex-1"
+                        placeholder="Document / report title"
+                        value={repTitle}
+                        disabled={uploadingReport}
+                        onChange={(e) => setRepTitle(e.target.value)}
+                      />
+                      <select
+                        className="input text-xs sm:w-40"
+                        value={repType}
+                        disabled={uploadingReport}
+                        onChange={(e) => setRepType(e.target.value)}
+                      >
+                        {Object.entries(MEDICAL_REPORT_TYPES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                      </select>
+                      <input className="input text-xs" aria-label="Report date" type="date" value={repDate} onChange={(e) => setRepDate(e.target.value)} />
+                    </div>
+                    <input
+                      ref={repFileInputRef}
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg,.txt"
+                      disabled={uploadingReport}
+                      className="text-xs"
+                      onChange={(e) => setRepFile(e.target.files?.[0] || null)}
+                    />
+                    <button
+                      type="submit"
+                      disabled={uploadingReport || !repTitle.trim() || !repFile}
+                      className="btn-secondary text-xs disabled:opacity-50"
+                    >
+                      {uploadingReport ? "Uploading & Indexing…" : "Upload Document"}
+                    </button>
                   </form>
                 )}
                 {vault && (
                   <p className="text-[11px] text-navy-900/50 pt-2">{vault.health_summary.disclaimer}</p>
                 )}
               </div>
+              {scopes.has("MEDICAL_REPORT_READ") && (
+                <DocumentHealthSummaryPanel
+                  key={profile.id}
+                  patientId={profile.id}
+                  refresh={documentRevision}
+                  canReview={scopes.has("CLINICAL_FACT_MANAGE")}
+                  vault
+                  onReview={() => void loadMemberData()}
+                />
+              )}
             </div>
           )}
 
@@ -765,18 +901,31 @@ export default function MemberHealthWorkspace({
             />
           )}
 
+          {tab === "health-summary" && scopes.has("MEDICAL_REPORT_READ") && (
+            <DocumentHealthSummaryPanel key={profile.id} patientId={profile.id} refresh={documentRevision} />
+          )}
           {tab === "timeline" && (
             <div className="card p-5 space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-display text-base font-bold text-navy-900">Longitudinal Health Timeline</h3>
-                <select className="input text-xs w-56" value={timelineCategory} onChange={(e) => setTimelineCategory(e.target.value)}>
-                  <option value="">All Authorized Categories</option>
+                <select className="input text-xs w-56" aria-label="Timeline category" value={timelineCategory} onChange={(e) => setTimelineCategory(e.target.value)}>
+                  <option value="">All medical events</option>
+                  <option value="CONDITIONS">Conditions and symptoms</option>
+                  <option value="ALLERGIES">Allergies and reactions</option>
+                  <option value="INVESTIGATIONS">Investigations and lab results</option>
+                  <option value="INJURIES_PROCEDURES">Injuries and procedures</option>
                   <option value="ADMISSIONS_DISCHARGES">Outcomes, Admissions & Discharges</option>
                   <option value="EMERGENCIES">Emergencies & Follow-Ups</option>
-                  <option value="MEDICATIONS">Verified Meds & Prescriptions</option>
-                  <option value="REPORTS">Discharge & Medical Reports</option>
+                  <option value="MEDICATIONS">Medication records</option>
+                  <option value="DOCUMENTS">Document activity</option>
                   <option value="FOLLOW_UPS">Follow-Up Care Plans</option>
+                  <option value="CARE_OBSERVATIONS">Care observations</option>
+                  <option value="UNDATED">Undated events</option>
                   <option value="PERSONAL_CARE">Personal Notes, Visits & Reminders</option>
+                </select>
+                <select className="input text-xs w-40" aria-label="Timeline sort" value={timelineSort} onChange={(e) => setTimelineSort(e.target.value)}>
+                  <option value="newest">Newest first</option>
+                  <option value="oldest">Oldest first</option>
                 </select>
               </div>
               {timeline.map((ev) => (
@@ -784,9 +933,28 @@ export default function MemberHealthWorkspace({
                   <div>
                     <p className="font-bold text-navy-900">{ev.title}</p>
                     <p className="text-navy-900/75">{ev.description}</p>
-                    <p className="text-[10px] text-navy-900/50 mt-0.5">Source: {ev.provenance_source} · {ev.verification_status}</p>
+                    <p className="text-[10px] text-navy-900/70 mt-0.5">
+                      {ev.source_reference || ev.provenance_source}{ev.source_page ? ` · Page ${ev.source_page}` : ""} · {ev.verification_status}
+                    </p>
+                    {ev.event_type === "DOCUMENT_CLINICAL_EVENT" && ev.report_id != null && (
+                      <button type="button" className="text-teal-700 font-semibold hover:underline" onClick={() => handleViewReportFile(ev.report_id!)}>
+                        View source document
+                      </button>
+                    )}
+                    {ev.supporting_sources && ev.supporting_sources.length > 1 && (
+                      <details>
+                        <summary>{ev.supporting_sources.length} supporting excerpts</summary>
+                        {ev.supporting_sources.map((source) => (
+                          <blockquote key={source.event_id} className="my-1">
+                            {source.excerpt} · {source.title}{source.page ? ` · Page ${source.page}` : ""}
+                          </blockquote>
+                        ))}
+                      </details>
+                    )}
                   </div>
-                  <span className="text-navy-900/50">{ev.event_date}</span>
+                  <span className="text-navy-900/70">
+                    {ev.approximate_date ? "Approx. " : ""}{ev.event_date || "Undated"}{ev.event_end_date ? ` to ${ev.event_end_date}` : ""}
+                  </span>
                 </div>
               ))}
               {!timeline.length && <p className="text-navy-900/50 italic">No timeline events match the current filter.</p>}
@@ -957,9 +1125,27 @@ export default function MemberHealthWorkspace({
 
               {profile.can_manage_consent && (
                 <form onSubmit={handleDirectGrant} className="card p-5 space-y-3">
-                  <h3 className="font-display text-base font-bold text-navy-900">Grant Caregiver Scopes</h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-display text-base font-bold text-navy-900">Control Member Visibility & Scopes</h3>
+                    <div className="flex gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setGrantScopes(SCOPE_OPTIONS.map((s) => s.key))}
+                        className="font-semibold text-teal-700 hover:underline"
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGrantScopes([])}
+                        className="font-semibold text-navy-900/60 hover:underline"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
                   <select className="input text-xs" value={grantUserId} onChange={(e) => setGrantUserId(e.target.value ? Number(e.target.value) : "")}>
-                    <option value="">Select household account…</option>
+                    <option value="">Select household member…</option>
                     {coMembers.map((m) => (
                       <option key={m.user_id} value={m.user_id}>{m.user_name} ({m.user_email})</option>
                     ))}
@@ -980,7 +1166,7 @@ export default function MemberHealthWorkspace({
                   </div>
                   <input type="datetime-local" className="input text-xs" value={grantExpiry} onChange={(e) => setGrantExpiry(e.target.value)} />
                   <button type="submit" disabled={!grantUserId || grantScopes.length === 0} className="btn-primary text-xs w-full">
-                    Grant Selected Scopes
+                    Save Member Permissions
                   </button>
                   {consents.length > 0 && (
                     <div className="border-t border-navy-900/10 pt-2 max-h-28 overflow-y-auto space-y-1">

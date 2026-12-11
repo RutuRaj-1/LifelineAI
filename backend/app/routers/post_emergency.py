@@ -324,7 +324,7 @@ async def upload_discharge_document(
     db.refresh(report)
 
     report = document_ingestion_service.process_report_document(
-        db, report, file_path=saved_path, actor_user=user
+        db, report, file_path=saved_path
     )
 
     gen_in = DischargeSummaryGenerateIn(

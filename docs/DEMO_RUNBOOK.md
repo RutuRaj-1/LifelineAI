@@ -137,3 +137,6 @@ Remove-Item -Recurse -Force ./demo_firestore_data -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force ./backend/uploads/* -ErrorAction SilentlyContinue
 ```
 Restart Firestore Emulator, provision admin via CLI, and re-run cleanly.
+## Document intelligence walkthrough
+
+Use an isolated emulator project. Open a family member’s Health Vault, select Medical History and upload a synthetic report with dated entries across several pages. Check the medical extraction status, inspect each excerpt under Extracted Medical Information, and verify chronology under Timeline. Use Document Activity to inspect uploads. Submit the same file again to exercise the duplicate response. Reprocess the selected report to refresh derived evidence without creating another upload. Compare the AI Health Summary with the source-based timeline for that member.

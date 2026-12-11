@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 EmergencyType = Literal["stroke", "cardiac", "trauma", "diabetic", "accident", "other"]
 
@@ -66,6 +66,16 @@ class RegisterIn(BaseModel):
 class LoginIn(BaseModel):
     email: EmailStr
     password: str
+
+
+class GoogleLoginIn(BaseModel):
+    id_token: str = Field(..., min_length=20)
+    role: Literal["patient", "family", "applicant"] = "family"
+    allow_create: bool = True
+
+
+class GoogleLinkIn(BaseModel):
+    id_token: str = Field(..., min_length=20)
 
 
 class EmergencyContact(BaseModel):
@@ -744,6 +754,7 @@ class PreArrivalRequestCreateIn(BaseModel):
     approved_report_ids: list[int] = Field(default_factory=list)
     sharing_expires_in_minutes: int | None = Field(default=360, ge=5, le=10080)
     idempotency_key: str | None = Field(default=None, max_length=100)
+    preview_revisions: dict[int, str] = Field(default_factory=dict, max_length=10)
 
 
 class PreArrivalCancelIn(BaseModel):
@@ -1152,10 +1163,18 @@ class HouseholdTransferOwnershipIn(BaseModel):
 
 
 class HouseholdInvitationCreateIn(BaseModel):
-    invited_email: EmailStr
+    invited_email: EmailStr | None = None
+    reusable: bool = False
     intended_membership_role: Literal["OWNER", "MEMBER"] = "MEMBER"
     relationship_label: RelationshipLabel = "OTHER"
     expires_in_hours: int = Field(default=72, ge=1, le=720)
+
+    @field_validator("invited_email", mode="before")
+    @classmethod
+    def _empty_email_to_none(cls, v):
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
 
 
 class HouseholdInvitationTokenIn(BaseModel):

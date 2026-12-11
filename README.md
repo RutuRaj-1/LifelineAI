@@ -304,3 +304,6 @@ LifeLineAI/
 Developed as an advanced agentic healthcare coordination initiative for academic evaluation and clinical workflow innovation.  
 **Core Tagline:** *Move Information Before the Patient, Not After.*  
 **Verification Code for Evaluation:** `2J3A5Z`
+### Medical document intelligence
+
+In a family member’s Health Vault, choose a document category and enter the report date if you know it. Review source-linked candidates in Extracted Medical Information and use Timeline for chronology or Document Activity for uploads. AI Health Summary shows an extractive profile and, where authorized, recent emergency sharing grants. Reprocess document refreshes the extracted evidence for the selected report.

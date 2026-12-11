@@ -5,6 +5,8 @@ between an EmergencyCase and candidate or accepting Hospitals.
 Zero automatic vault leakage without an active sharing grant.
 """
 from datetime import datetime, timedelta, timezone
+import hashlib
+import json
 from fastapi import HTTPException, status
 from ..db import FirestoreSession as Session
 
@@ -297,9 +299,12 @@ def build_hospital_shared_packet(
     db: Session,
     case: EmergencyCase,
     hospital_id: int,
+    *,
+    proposed_grant: EmergencyInformationSharingGrant | None = None,
+    patient_originated: bool = False,
 ) -> dict | None:
     """Constructs the hospital-scoped packet strictly matching the active sharing grant."""
-    grant = get_active_hospital_grant(db, case.id, hospital_id)
+    grant = proposed_grant or get_active_hospital_grant(db, case.id, hospital_id)
     if not grant:
         return None
 
@@ -351,7 +356,7 @@ def build_hospital_shared_packet(
                     "transcription_provenance": r.transcription_provenance,
                     "created_at": r.created_at.isoformat() if r.created_at else None,
                 }
-                for r in reports
+                for r in reports if not patient_originated or r.reporter_role in {"patient", "family"}
             ],
         }
 
@@ -463,7 +468,48 @@ def build_hospital_shared_packet(
                 "transcribed_text": ar.transcribed_text,
                 "audio_download_path": f"/api/emergency/{case.id}/incidents/{ar.id}/audio",
             }
-            for ar in audio_reps
+            for ar in audio_reps if not patient_originated or ar.reporter_role in {"patient", "family"}
         ]
 
     return packet
+
+
+def preview_patient_packet(db, case, actor, hospital_id, categories, report_ids):
+    if actor.role not in {"patient", "family"}:
+        raise HTTPException(403, "Patient or family authorization required")
+    require_share_authority(db, actor, case)
+    scopes = access_service.get_granted_scopes(db, actor.id, case.patient_id)
+    required = {
+        "PATIENT_IDENTITY_CONTACT": "PROFILE_READ", "EMERGENCY_INCIDENT": "EMERGENCY_STATUS_READ",
+        "EMERGENCY_AUDIO": "EMERGENCY_STATUS_READ", "ALLERGIES": "CLINICAL_FACT_READ",
+        "CONDITIONS": "CLINICAL_FACT_READ", "MEDICATIONS": "PRESCRIPTION_READ",
+        "SELECTED_REPORTS": "MEDICAL_REPORT_READ",
+    }
+    selected = {value.strip().upper() for value in categories}
+    if report_ids:
+        selected.add("SELECTED_REPORTS")
+    if not selected or not selected <= required.keys():
+        raise HTTPException(422, "Choose valid information sharing categories")
+    if any(required[category] not in scopes for category in selected):
+        raise HTTPException(403, "Source permissions are required to preview this packet")
+    hospital = db.get(Hospital, hospital_id)
+    if not hospital or hospital.status != "VERIFIED" or hospital.operational_status != "ACTIVE":
+        raise HTTPException(400, "Select a verified active hospital")
+    for report_id in set(report_ids):
+        report = db.get(MedicalReport, report_id)
+        if not report or report.patient_id != case.patient_id:
+            raise HTTPException(403, "Selected reports must belong to the patient")
+    draft = EmergencyInformationSharingGrant(
+        approved_categories=sorted(selected),
+        approved_report_ids=sorted(set(report_ids)),
+    )
+    packet = build_hospital_shared_packet(db, case, hospital_id, proposed_grant=draft, patient_originated=True)
+    if not packet:
+        raise HTTPException(404, "Patient profile not found")
+    for key in ("grant_id", "granted_at", "expires_at"):
+        packet.pop(key, None)
+    packet["excluded_categories"] = sorted(ALLOWED_SHARING_CATEGORIES - selected)
+    encoded = json.dumps(packet, sort_keys=True, separators=(",", ":"))
+    if len(encoded.encode()) > 250_000:
+        raise HTTPException(422, "The packet exceeds the retained preview size limit")
+    return {"hospital_name": hospital.name, "packet": packet, "revision": hashlib.sha256(encoded.encode()).hexdigest()}

@@ -220,6 +220,13 @@ class SummaryAgent:
         self.llm_retry_attempts = llm_retry_attempts
 
     async def run(self, s: dict[str, Any], svc: Services) -> dict[str, Any]:
+        from .longitudinal import LONGITUDINAL_PROFILE_SUMMARY, summarize_profile
+
+        if s.get("workflow_path") == LONGITUDINAL_PROFILE_SUMMARY:
+            summary = await asyncio.to_thread(
+                summarize_profile, self, s["longitudinal_evidence"], s["allow_longitudinal_model"],
+            )
+            return {"longitudinal_summary": summary}
         t0 = time.perf_counter()
         bundle = s.get("evidence_bundle") or {}
         incident_context = s.get("incident_context") or {

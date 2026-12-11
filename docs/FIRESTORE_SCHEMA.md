@@ -19,3 +19,8 @@ The Firestore implementation preserves integer API identifiers (`system_counters
 - Binary medical files remain outside Firestore in private local or configured Firebase storage.
 - Direct browser Firestore access is denied by default (`allow read, write: if false` in `firestore.rules`); all authorization runs through FastAPI JWT and Firebase Admin SDK.
 - Composite indexes for multi-field timeline, referral, reminder, resource, encounter, and AI queries are declared in `firestore.indexes.json`.
+## Document-derived timeline data
+
+- `medical_reports` carries `upload_hash`, the source version, medical extraction status, count and extractive highlights for analyzed reports. The existing Firestore transaction guard reserves the upload hash within the patient.
+- `medical_timeline_events` stores individual candidate events with patient and report IDs, document version, current flag, source excerpt, page, optional chunk ID, event type, partial date strings, original date text, and status fields.
+- `medical_timeline_reviews` stores the actor, decision, original event, source version, and correction history. Reviews are separate from clinician-verified clinical facts.

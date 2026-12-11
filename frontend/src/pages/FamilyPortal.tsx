@@ -56,9 +56,7 @@ export default function FamilyPortal() {
   // Forms: Household, Invite, Profiles, Request Caregiver Access
   const [newHouseName, setNewHouseName] = useState("");
   const [includeSelf, setIncludeSelf] = useState(true);
-  const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRel, setInviteRel] = useState("SPOUSE");
-  const [createdToken, setCreatedToken] = useState<string | null>(null);
+  const [createdToken, setCreatedToken] = useState<{ token: string; reusable: boolean } | null>(null);
   const [tokenInput, setTokenInput] = useState("");
 
   const [depName, setDepName] = useState("");
@@ -174,22 +172,33 @@ export default function FamilyPortal() {
     }
   }
 
-  async function handleSendInvite(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selectedHousehold || !inviteEmail.trim()) return;
+  async function handleGenerateOpenToken() {
+    if (!selectedHousehold) return;
     setErrorBanner(null);
     try {
       const inv = await householdApi.createInvitation(selectedHousehold.id, {
-        invited_email: inviteEmail.trim(),
+        invited_email: null,
+        reusable: true,
         intended_membership_role: "MEMBER",
-        relationship_label: inviteRel,
+        relationship_label: "OTHER",
       });
-      setInviteEmail("");
-      setCreatedToken(inv.invitation_token || null);
-      setSuccessBanner(`Invitation created for ${inv.invited_email}.`);
+      setCreatedToken(inv.invitation_token ? { token: inv.invitation_token, reusable: true } : null);
+      setSuccessBanner(`Reusable multi-member token generated for ${selectedHousehold.name}. Any family account can join with it.`);
       loadHouseholdOverview(selectedHousehold.id);
     } catch (err) {
-      setErrorBanner(err instanceof ApiError ? err.message : "Could not send invitation");
+      setErrorBanner(err instanceof ApiError ? err.message : "Could not generate token");
+    }
+  }
+
+  async function handleRevokeInvite(invitationId: number) {
+    if (!selectedHousehold) return;
+    setErrorBanner(null);
+    try {
+      await householdApi.revokeInvitation(invitationId);
+      setSuccessBanner("Invitation token revoked.");
+      loadHouseholdOverview(selectedHousehold.id);
+    } catch (err) {
+      setErrorBanner(err instanceof ApiError ? err.message : "Could not revoke invitation");
     }
   }
 
@@ -225,6 +234,19 @@ export default function FamilyPortal() {
       selectMember(res.patient.id);
     } catch (err) {
       setErrorBanner(err instanceof ApiError ? err.message : "Could not create dependent profile");
+    }
+  }
+
+  async function handleInitializeMemberProfile(targetUserId: number) {
+    if (!selectedHousehold) return;
+    setErrorBanner(null);
+    try {
+      const res = await householdApi.initializeMemberProfile(selectedHousehold.id, targetUserId);
+      setSuccessBanner(`Health profile enabled for ${res.patient.full_name}. You now have full caregiver and permission control.`);
+      await loadWorkspace();
+      await loadHouseholdOverview(selectedHousehold.id);
+    } catch (err) {
+      setErrorBanner(err instanceof ApiError ? err.message : "Could not initialize member health profile");
     }
   }
 
@@ -388,6 +410,44 @@ export default function FamilyPortal() {
                     )}
                   </div>
                 ))}
+                {(householdOverview?.account_members || [])
+                  .filter((am) => !am.has_household_profile_card)
+                  .map((am) => (
+                    <div key={`acc-${am.user_id}`} className="card p-4 flex flex-col justify-between gap-3">
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <span className="font-display text-base font-bold text-navy-900">{am.full_name}</span>
+                          <span className="pill bg-navy-900/5 text-[10px]">{am.household_role}</span>
+                        </div>
+                        <p className="text-[11px] text-navy-900/60 mt-1">
+                          {am.has_health_profile
+                            ? am.user_id === me?.id
+                              ? "Your personal health profile"
+                              : "Personal health profile active"
+                            : "Joined account · Health profile not created yet"}
+                        </p>
+                      </div>
+                      {am.user_id === me?.id && am.patient_id ? (
+                        <button type="button" onClick={() => selectMember(am.patient_id!)} className="btn-primary text-xs w-full">
+                          Open Personalized Workspace
+                        </button>
+                      ) : selectedHousehold.my_membership_role === "OWNER" && !am.has_health_profile ? (
+                        <button
+                          type="button"
+                          onClick={() => handleInitializeMemberProfile(am.user_id)}
+                          className="btn-primary text-xs w-full"
+                        >
+                          Enable Health Profile
+                        </button>
+                      ) : (
+                        <div className="rounded bg-navy-900/5 px-3 py-2 text-[11px] text-navy-900/65 text-center">
+                          {am.has_health_profile
+                            ? "Health profile linked to household"
+                            : "Ask member to click Create My Health Profile under Manage Households"}
+                        </div>
+                      )}
+                    </div>
+                  ))}
               </div>
 
               {/* Aggregated Permission-Filtered Feeds */}
@@ -442,6 +502,7 @@ export default function FamilyPortal() {
       {view === "member" && (
         selectedProfile ? (
           <MemberHealthWorkspace
+            key={selectedProfile.id}
             profile={selectedProfile}
             householdId={selectedHousehold?.id}
             householdAccounts={selectedHousehold?.account_memberships || []}
@@ -463,15 +524,30 @@ export default function FamilyPortal() {
       {view === "households" && (
         <div className="grid gap-5 md:grid-cols-2 text-xs">
           <div className="space-y-5">
-            <form onSubmit={handleCreateHousehold} className="card p-5 space-y-3">
-              <h2 className="font-display text-base font-bold text-navy-900">Create New Household</h2>
-              <input className="input text-xs" required placeholder="Household name (e.g. Deshmukh Family)" value={newHouseName} onChange={(e) => setNewHouseName(e.target.value)} />
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={includeSelf} onChange={(e) => setIncludeSelf(e.target.checked)} />
-                <span>Include my personal health identity</span>
-              </label>
-              <button type="submit" className="btn-primary text-xs w-full">Create Household</button>
-            </form>
+            {households.length === 0 && (
+              <form onSubmit={handleCreateHousehold} className="card p-5 space-y-3">
+                <h2 className="font-display text-base font-bold text-navy-900">Create New Household</h2>
+                <input className="input text-xs" required placeholder="Household name (e.g. Deshmukh Family)" value={newHouseName} onChange={(e) => setNewHouseName(e.target.value)} />
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={includeSelf} onChange={(e) => setIncludeSelf(e.target.checked)} />
+                  <span>Include my personal health identity</span>
+                </label>
+                <button type="submit" className="btn-primary text-xs w-full">Create Household</button>
+              </form>
+            )}
+
+            {selectedHousehold && selectedHousehold.my_membership_role !== "OWNER" && (
+              <div className="card p-5 space-y-2">
+                <h2 className="font-display text-base font-bold text-navy-900">Household Membership</h2>
+                <p className="text-navy-900/70">
+                  You are an active <span className="font-semibold text-navy-900">{selectedHousehold.my_membership_role}</span> of{" "}
+                  <span className="font-semibold text-navy-900">{selectedHousehold.name}</span>.
+                </p>
+                <p className="text-[11px] text-navy-900/55">
+                  Creating another household, joining multiple households, generating invite tokens, and adding dependent profiles are restricted to the primary Caregiver (Owner).
+                </p>
+              </div>
+            )}
 
             {!hasSelfProfile && (
               <div className="card p-5 space-y-2">
@@ -486,47 +562,75 @@ export default function FamilyPortal() {
               </div>
             )}
 
-            <div className="card p-5 space-y-3">
-              <h2 className="font-display text-base font-bold text-navy-900">Accept Household Invitation</h2>
-              {pendingInvites.map((inv) => (
-                <p key={inv.id} className="text-indigo-900 bg-indigo-50 p-2 rounded">
-                  Pending invite from {inv.household_name} ({inv.relationship_label})
-                </p>
-              ))}
-              <div className="flex gap-2">
-                <input className="input text-xs font-mono" placeholder="Paste one-time invitation token…" value={tokenInput} onChange={(e) => setTokenInput(e.target.value)} />
-                <button type="button" onClick={handleAcceptToken} className="btn-primary text-xs shrink-0">Join</button>
+            {households.length === 0 && (
+              <div className="card p-5 space-y-3">
+                <h2 className="font-display text-base font-bold text-navy-900">Accept Household Invitation</h2>
+                {pendingInvites.map((inv) => (
+                  <p key={inv.id} className="text-indigo-900 bg-indigo-50 p-2 rounded">
+                    Pending invite from {inv.household_name} ({inv.relationship_label})
+                  </p>
+                ))}
+                <div className="flex gap-2">
+                  <input className="input text-xs font-mono" placeholder="Paste invitation token…" value={tokenInput} onChange={(e) => setTokenInput(e.target.value)} />
+                  <button type="button" onClick={handleAcceptToken} className="btn-primary text-xs shrink-0">Join</button>
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
           <div className="space-y-5">
             {selectedHousehold && selectedHousehold.my_membership_role === "OWNER" && (
-              <form onSubmit={handleSendInvite} className="card p-5 space-y-3">
-                <h2 className="font-display text-base font-bold text-navy-900">Invite Registered Account to {selectedHousehold.name}</h2>
-                <input className="input text-xs" type="email" required placeholder="Family member email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} />
-                <select className="input text-xs" value={inviteRel} onChange={(e) => setInviteRel(e.target.value)}>
-                  {["SPOUSE", "PARENT", "CHILD", "SIBLING", "GRANDPARENT", "GUARDIAN", "CAREGIVER", "OTHER"].map((r) => (
-                    <option key={r} value={r}>{r}</option>
-                  ))}
-                </select>
-                <button type="submit" className="btn-primary text-xs w-full">Send Invitation</button>
+              <div className="card p-5 space-y-3">
+                <h2 className="font-display text-base font-bold text-navy-900">Invite Family Members to {selectedHousehold.name}</h2>
+                <button
+                  type="button"
+                  onClick={handleGenerateOpenToken}
+                  className="btn-primary text-xs w-full"
+                >
+                  Generate Token
+                </button>
                 {createdToken && (
-                  <p className="rounded bg-amber-50 border border-amber-200 p-2 font-mono break-all select-all">
-                    One-time token: {createdToken}
-                  </p>
-                )}
-                {invitations.length > 0 && (
-                  <div className="pt-2 border-t border-navy-900/10 space-y-1">
-                    {invitations.map((i) => (
-                      <p key={i.id} className="text-navy-900/65">{i.invited_email} — {i.status}</p>
-                    ))}
+                  <div className="rounded bg-amber-50 border border-amber-200 p-2.5 space-y-1.5">
+                    <p className="font-mono break-all select-all text-navy-900">{createdToken.token}</p>
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-amber-900/80">
+                      <span>Reusable across all test members · paste under Accept Household Invitation</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(createdToken.token);
+                          setSuccessBanner("Invitation token copied to clipboard.");
+                        }}
+                        className="font-semibold text-teal-700 hover:underline shrink-0"
+                      >
+                        Copy Token
+                      </button>
+                    </div>
                   </div>
                 )}
-              </form>
+                {invitations.some((i) => i.status === "PENDING") && (
+                  <div className="pt-2 border-t border-navy-900/10 space-y-1">
+                    {invitations
+                      .filter((i) => i.status === "PENDING")
+                      .map((i) => (
+                        <div key={i.id} className="flex items-center justify-between gap-2 text-navy-900/70">
+                          <span>
+                            Reusable Household Token — ACTIVE ({i.accepted_count || 0} joined)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRevokeInvite(i.id)}
+                            className="text-rose-700 font-semibold hover:underline shrink-0"
+                          >
+                            Revoke
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
             )}
 
-            {selectedHousehold && (
+            {selectedHousehold && selectedHousehold.my_membership_role === "OWNER" && (
               <form onSubmit={handleCreateDependent} className="card p-5 space-y-3">
                 <h2 className="font-display text-base font-bold text-navy-900">Add Dependent Profile to {selectedHousehold.name}</h2>
                 <input className="input text-xs" required placeholder="Full name (e.g. Grandmother or Child)" value={depName} onChange={(e) => setDepName(e.target.value)} />

@@ -138,6 +138,20 @@ def create_household(
     include_self_profile: bool = True,
     relationship_label: str = "SELF",
 ) -> Household:
+    existing_membership = (
+        db.query(HouseholdAccountMembership)
+        .filter(
+            HouseholdAccountMembership.user_id == user.id,
+            HouseholdAccountMembership.status == "ACTIVE",
+        )
+        .first()
+    )
+    if existing_membership:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "You already belong to a household and cannot create another household.",
+        )
+
     now = utc_now()
     h = Household(
         name=name.strip(),
@@ -457,9 +471,126 @@ def create_self_health_profile(
         entity_type="patient",
         entity_id=patient.id,
     )
+
+    # Auto-link new self profile to any active household membership the user already holds
+    active_hh_mems = (
+        db.query(HouseholdAccountMembership)
+        .filter(
+            HouseholdAccountMembership.user_id == user.id,
+            HouseholdAccountMembership.status == "ACTIVE",
+        )
+        .all()
+    )
+    for acc_m in active_hh_mems:
+        existing_hm = (
+            db.query(HouseholdMember)
+            .filter(
+                HouseholdMember.household_id == acc_m.household_id,
+                HouseholdMember.patient_id == patient.id,
+                HouseholdMember.membership_status == "ACTIVE",
+            )
+            .first()
+        )
+        if not existing_hm:
+            db.add(
+                HouseholdMember(
+                    household_id=acc_m.household_id,
+                    patient_id=patient.id,
+                    relationship_label="SELF" if acc_m.household_role == "OWNER" else "OTHER",
+                    membership_type="SELF_MANAGED",
+                    membership_status="ACTIVE",
+                    invited_by_user_id=user.id,
+                    joined_at=now,
+                    created_at=now,
+                )
+            )
+
     db.commit()
     db.refresh(patient)
     return patient
+
+
+def initialize_member_health_profile(
+    db: Session,
+    household_id: int,
+    target_user_id: int,
+    acting_user: User,
+) -> tuple[Patient, HouseholdMember]:
+    """Allows the Household OWNER to initialize & link a personal health profile for a joined family account."""
+    h = _require_household(db, household_id)
+    if h.status == "ARCHIVED":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cannot initialize profiles in an archived household.")
+    _require_owner(db, household_id, acting_user)
+
+    target_acc = _active_account_membership(db, household_id, target_user_id)
+    if not target_acc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Target user is not an active member of this household.")
+
+    target_user = db.get(User, target_user_id)
+    if not target_user:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Target user account not found.")
+
+    now = utc_now()
+    patient = db.query(Patient).filter(Patient.user_id == target_user.id).first()
+    if not patient:
+        patient = Patient(
+            user_id=target_user.id,
+            full_name=target_user.full_name,
+            phone=target_user.phone,
+            consent_ai_summary=True,
+            profile_type="ADULT_SELF",
+            authority_type="SELF_OWNED",
+            authority_verification_status="SELF_ASSERTED",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(patient)
+        db.flush()
+
+    member = (
+        db.query(HouseholdMember)
+        .filter(
+            HouseholdMember.household_id == household_id,
+            HouseholdMember.patient_id == patient.id,
+            HouseholdMember.membership_status == "ACTIVE",
+        )
+        .first()
+    )
+    if not member:
+        member = HouseholdMember(
+            household_id=household_id,
+            patient_id=patient.id,
+            relationship_label="SELF" if target_acc.household_role == "OWNER" else "OTHER",
+            membership_type="SELF_MANAGED",
+            membership_status="ACTIVE",
+            invited_by_user_id=acting_user.id,
+            joined_at=now,
+            created_at=now,
+        )
+        db.add(member)
+        db.flush()
+
+    access_service.log_access_audit(
+        db,
+        acting_user.id,
+        "HOUSEHOLD_OWNER_INITIALIZED_MEMBER_PROFILE",
+        patient_id=patient.id,
+        household_id=household_id,
+        outcome="ALLOWED",
+        entity_type="patient",
+        entity_id=patient.id,
+        detail=f"Household owner initialized/linked health profile for user #{target_user.id}",
+    )
+    db.commit()
+    db.refresh(patient)
+    db.refresh(member)
+    _broadcast_household_event(
+        "HOUSEHOLD_MEMBER_JOINED",
+        household_id,
+        patient_id=patient.id,
+        recipient_user_ids=_household_account_user_ids(db, household_id),
+    )
+    return patient, member
 
 
 def create_dependent_profile(
@@ -485,7 +616,7 @@ def create_dependent_profile(
     h = _require_household(db, household_id)
     if h.status == "ARCHIVED":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cannot create dependents in an archived household.")
-    _require_active_member(db, household_id, acting_user)
+    _require_owner(db, household_id, acting_user)
 
     if not acknowledge_authority:
         raise HTTPException(
@@ -604,7 +735,8 @@ def create_invitation(
     household_id: int,
     acting_user: User,
     *,
-    invited_email: str,
+    invited_email: str | None = None,
+    reusable: bool = False,
     intended_membership_role: str = "MEMBER",
     relationship_label: str = "OTHER",
     expires_in_hours: int = 72,
@@ -614,8 +746,8 @@ def create_invitation(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cannot invite members to an archived household.")
     _require_owner(db, household_id, acting_user)
 
-    email_norm = invited_email.strip().lower()
-    intended_user = db.query(User).filter(User.email == email_norm).first()
+    email_norm = invited_email.strip().lower() if (invited_email and invited_email.strip()) else None
+    intended_user = db.query(User).filter(User.email == email_norm).first() if email_norm else None
 
     if intended_user and _active_account_membership(db, household_id, intended_user.id):
         raise HTTPException(status.HTTP_409_CONFLICT, "Invited user is already an active member of this household.")
@@ -628,6 +760,8 @@ def create_invitation(
         household_id=household_id,
         invited_email=email_norm,
         intended_user_id=intended_user.id if intended_user else None,
+        reusable=bool(reusable),
+        accepted_count=0,
         token_hash=token_hash,
         invited_by_user_id=acting_user.id,
         intended_membership_role=intended_membership_role,
@@ -700,8 +834,8 @@ def accept_invitation(
         db.commit()
         raise HTTPException(status.HTTP_410_GONE, "Invitation has expired.")
 
-    # Intended recipient verification
-    if accepting_user.email.lower() != inv.invited_email.lower():
+    # Intended recipient verification (skipped for email-free open share tokens)
+    if inv.invited_email and accepting_user.email.lower() != inv.invited_email.lower():
         access_service.log_access_audit(
             db,
             accepting_user.id,
@@ -721,21 +855,43 @@ def accept_invitation(
     if h.status == "ARCHIVED":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cannot join an archived household.")
 
-    # Atomic single-use update under PENDING check
-    updated_count = (
-        db.query(HouseholdInvitation)
+    any_active_membership = (
+        db.query(HouseholdAccountMembership)
         .filter(
-            HouseholdInvitation.id == inv.id,
-            HouseholdInvitation.status == "PENDING",
+            HouseholdAccountMembership.user_id == accepting_user.id,
+            HouseholdAccountMembership.status == "ACTIVE",
         )
-        .update({"status": "ACCEPTED", "accepted_at": now}, synchronize_session=False)
+        .first()
     )
-    if updated_count != 1:
-        db.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "Invitation could not be accepted concurrently.")
+    if any_active_membership:
+        if any_active_membership.household_id == inv.household_id:
+            raise HTTPException(status.HTTP_409_CONFLICT, "You are already an active member of this household.")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "You already belong to a household and cannot join multiple households.",
+        )
+
+    existing_acc = None
+    is_reusable = bool(getattr(inv, "reusable", False))
+    if is_reusable:
+        inv.accepted_at = now
+        inv.accepted_count = int(getattr(inv, "accepted_count", 0) or 0) + 1
+    else:
+        # Atomic single-use update under PENDING check
+        updated_count = (
+            db.query(HouseholdInvitation)
+            .filter(
+                HouseholdInvitation.id == inv.id,
+                HouseholdInvitation.status == "PENDING",
+            )
+            .update({"status": "ACCEPTED", "accepted_at": now, "accepted_count": 1}, synchronize_session=False)
+        )
+        if updated_count != 1:
+            db.rollback()
+            raise HTTPException(status.HTTP_409_CONFLICT, "Invitation could not be accepted concurrently.")
 
     try:
-        acc = _active_account_membership(db, inv.household_id, accepting_user.id)
+        acc = existing_acc
         if not acc:
             acc = HouseholdAccountMembership(
                 household_id=inv.household_id,
@@ -805,7 +961,12 @@ def accept_invitation(
 
 def decline_invitation(db: Session, raw_token: str, user: User) -> HouseholdInvitation:
     inv = _lookup_invitation_by_token(db, raw_token)
-    if user.email.lower() != inv.invited_email.lower():
+    if getattr(inv, "reusable", False) and not inv.invited_email:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Shared multi-member household tokens cannot be declined by a recipient; the household owner can revoke them.",
+        )
+    if inv.invited_email and user.email.lower() != inv.invited_email.lower():
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the intended recipient can decline this invitation.")
     if inv.status != "PENDING":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Cannot decline invitation in status: {inv.status}.")

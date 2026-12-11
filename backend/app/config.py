@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     database_provider: str = "firestore"
     firebase_mode: str = "emulator"
     firebase_project_id: str = "demo-lifeline-ai"
+    firebase_auth_project_id: str = "lifeline-ai-cdabc"
     firestore_emulator_host: str = ""
     firebase_credentials_path: str = ""
     redis_url: str = ""

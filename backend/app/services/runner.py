@@ -1,23 +1,25 @@
 """Asynchronous Six-Agent AI Task Runner & Safe Lifecycle Manager (Prompt 09)."""
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 
 from ai.embeddings import get_embedder
 from ai.graph import build_pipeline
+from ai.longitudinal import LONGITUDINAL_PROFILE_SUMMARY
 from ai.rag import RagPipeline
 
 from ..cache import cache_get, cache_set
 from ..config import get_settings
-from ..db import SessionLocal
+from ..db import IntegrityError, SessionLocal
 from ..models import AiIntelligenceTask, EmergencyCase, User
-from . import access_service, emergency_sharing_service, ops
+from . import access_service, document_tasks, emergency_sharing_service, longitudinal_summary, ops
 from .pipeline_services import DbServices, _in_db
 
 log = logging.getLogger("lifeline.pipeline")
 _tasks: set[asyncio.Task] = set()
 _pipeline = None
 _loop: asyncio.AbstractEventLoop | None = None
+HEALTH_TASK_MODES = {LONGITUDINAL_PROFILE_SUMMARY, document_tasks.MODE}
 
 
 def utc_now() -> datetime:
@@ -105,6 +107,29 @@ async def execute_ai_task(task_id: int) -> None:
         t = db.get(AiIntelligenceTask, task_id)
         if not t or t.task_status in ("CANCELLED", "COMPLETED"):
             return None
+        if t.operation_type == document_tasks.MODE:
+            if t.task_status != "QUEUED":
+                return None
+            t.task_status = "RUNNING"
+            t.attempt_count = (t.attempt_count or 0) + 1
+            t.started_at = utc_now()
+            t.lease_expires_at = t.started_at + timedelta(minutes=5)
+            return {"document_attempt": t.attempt_count}
+        if t.operation_type == LONGITUDINAL_PROFILE_SUMMARY:
+            if t.task_status != "QUEUED":
+                return None
+            evidence = longitudinal_summary.authorized_snapshot(db, t)
+            if evidence is None:
+                return None
+            t.task_status = "RUNNING"
+            t.attempt_count = (t.attempt_count or 0) + 1
+            t.started_at = utc_now()
+            t.lease_expires_at = t.started_at + timedelta(minutes=2)
+            return {
+                "workflow_path": LONGITUDINAL_PROFILE_SUMMARY,
+                "longitudinal_evidence": evidence[0],
+                "allow_longitudinal_model": evidence[1],
+            }, t.attempt_count
         c = db.get(EmergencyCase, t.emergency_case_id) if t.emergency_case_id else None
         # Revalidate requester access before running (including grant-scoped candidate hospitals)!
         if t.requested_by_user_id and c:
@@ -145,9 +170,28 @@ async def execute_ai_task(task_id: int) -> None:
             "agent_trace": [],
         }
 
+    state = None
     try:
-        state = await _in_db(load_and_start)
+        try:
+            state = await _in_db(load_and_start)
+        except IntegrityError:
+            return
         if not state:
+            return
+        if isinstance(state, tuple):
+            workflow, attempt = state
+            result = await asyncio.wait_for(get_pipeline().run(workflow), timeout=40.0)
+            await _in_db(lambda db: longitudinal_summary.publish(db, task_id, attempt, result["longitudinal_summary"]))
+            return
+        if "document_attempt" in state:
+            principal = await asyncio.to_thread(document_tasks.execute, task_id, state["document_attempt"])
+            if principal:
+                try:
+                    summary_task, created = await _in_db(lambda db: longitudinal_summary.request(db, *principal))
+                    if created:
+                        spawn(execute_ai_task(summary_task.id))
+                except IntegrityError:
+                    pass
             return
         final_state = await asyncio.wait_for(get_pipeline().run(state), timeout=45.0)
         if isinstance(final_state, dict) and final_state.get("agent_trace"):
@@ -161,6 +205,10 @@ async def execute_ai_task(task_id: int) -> None:
 
         def mark_failed(db):
             t = db.get(AiIntelligenceTask, task_id)
+            if t and t.operation_type in HEALTH_TASK_MODES:
+                attempt = state[1] if isinstance(state, tuple) else (state or {}).get("document_attempt")
+                if t.task_status != "RUNNING" or t.attempt_count != attempt:
+                    return
             if t and t.task_status not in ("COMPLETED", "CANCELLED"):
                 t.task_status = "FAILED"
                 t.error_code = type(exc).__name__[:60]
@@ -243,6 +291,8 @@ def recover_interrupted_tasks(db=None, *, spawn_pending: bool = True) -> dict[st
         )
         for t in interrupted:
             if t.task_status == "RUNNING":
+                if t.operation_type in HEALTH_TASK_MODES and t.lease_expires_at and t.lease_expires_at > utc_now():
+                    continue
                 if (t.attempt_count or 0) >= 2:
                     t.task_status = "FAILED"
                     t.error_code = "PROCESS_INTERRUPTED"
@@ -267,3 +317,34 @@ def recover_interrupted_tasks(db=None, *, spawn_pending: bool = True) -> dict[st
         for tid in to_spawn:
             spawn(execute_ai_task(tid))
     return {"requeued": requeued, "failed": failed}
+
+
+async def health_task_recovery_loop(interval_seconds=20):
+    def find_expired(db):
+        rows = db.query(AiIntelligenceTask).filter(
+            AiIntelligenceTask.operation_type.in_(list(HEALTH_TASK_MODES)),
+            AiIntelligenceTask.task_status.in_(["QUEUED", "RUNNING"]),
+        ).all()
+        ready = []
+        for task in rows:
+            if task.task_status == "RUNNING":
+                if task.lease_expires_at and task.lease_expires_at > utc_now():
+                    continue
+                if task.attempt_count >= 2:
+                    task.task_status = "FAILED"
+                    task.error_code = "PROCESS_INTERRUPTED"
+                    task.completed_at = utc_now()
+                    continue
+                task.task_status = "QUEUED"
+            ready.append(task.id)
+        return ready
+
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            for task_id in await _in_db(find_expired):
+                spawn(execute_ai_task(task_id))
+        except IntegrityError:
+            continue
+        except Exception:
+            log.exception("Could not recover leased health tasks")

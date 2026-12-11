@@ -840,6 +840,7 @@ def create_prearrival_requests(
     approved_report_ids: list[int] | None = None,
     sharing_expires_in_minutes: int | None = 360,
     idempotency_key: str | None = None,
+    preview_revisions: dict[int, str] | None = None,
 ) -> list[ReferralRequest]:
     """
     Allows an authorized patient or caregiver (with EMERGENCY_TRIGGER) to send explicit
@@ -848,6 +849,7 @@ def create_prearrival_requests(
     """
     from ..security import TERMINAL_CASE_STATUSES, can_access_case
     from . import emergency_sharing_service
+    from ..models import EmergencySharingDelivery
 
     case = db.get(EmergencyCase, case_id)
     if not case:
@@ -897,6 +899,17 @@ def create_prearrival_requests(
 
     if share_with_requested_hospitals:
         emergency_sharing_service.require_share_authority(db, acting_user, case)
+    previews = {}
+    if preview_revisions:
+        if not share_with_requested_hospitals or set(preview_revisions) != set(unique_hosp_ids):
+            raise HTTPException(409, "Review the information packet for each selected hospital")
+        for hospital_id in unique_hosp_ids:
+            preview = emergency_sharing_service.preview_patient_packet(
+                db, case, acting_user, hospital_id, approved_categories or [], approved_report_ids or [],
+            )
+            if preview["revision"] != preview_revisions[hospital_id]:
+                raise HTTPException(409, "Information changed. Review the updated packet before sending")
+            previews[hospital_id] = preview
 
     # Cancel/ignore nothing; simply allocate next round cleanly if hospital already requested in current round
     current_max_round = (
@@ -968,6 +981,16 @@ def create_prearrival_requests(
             updated_at=now,
         )
         db.add(req)
+        if hid in previews:
+            preview = previews[hid]
+            delivery = EmergencySharingDelivery(
+                patient_id=case.patient_id, emergency_case_id=case.id, referral_id=req.id,
+                hospital_id=hid, hospital_name=preview["hospital_name"], grant_id=grant_id,
+                dispatched_by_user_id=acting_user.id, packet_revision=preview["revision"],
+                packet=preview["packet"], created_at=now, delivery_status="MADE_AVAILABLE",
+            )
+            db.add(delivery)
+            req.sharing_delivery_id = delivery.id
         created.append(req)
 
     if case.status in ("CREATED", "INITIATED", "INTAKE_IN_PROGRESS", "COORDINATION_ACTIVE"):

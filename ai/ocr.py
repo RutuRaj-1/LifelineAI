@@ -41,40 +41,46 @@ def _read_pdf(path: Path) -> tuple[str, str, str, int | None, list[tuple[int, st
 
     reader = PdfReader(str(path))
     page_count = len(reader.pages)
-    pages: list[tuple[int, str]] = []
+    pages: dict[int, str] = {}
     for idx, page in enumerate(reader.pages, start=1):
         ptxt = (page.extract_text() or "").strip()
         if ptxt:
-            pages.append((idx, ptxt))
-    text = "\n\n".join(pt for _, pt in pages).strip()
-    if len(text) >= 15:
-        return text, "ok", "PDF_TEXT", page_count, pages, None
+            pages[idx] = ptxt
+    if len(pages) == page_count and pages:
+        return "\n\n".join(pages.values()), "ok", "PDF_TEXT", page_count, list(pages.items()), None
 
+    had_pdf_text = bool(pages)
+    ocr_count = 0
+    ocr_failed = False
     try:  # Scanned PDF -> rasterise per page then OCR
         from pdf2image import convert_from_path
         import pytesseract
 
-        imgs = convert_from_path(str(path))
-        ocr_pages: list[tuple[int, str]] = []
-        for idx, img in enumerate(imgs, start=1):
-            ptxt = (pytesseract.image_to_string(img) or "").strip()
-            if ptxt:
-                ocr_pages.append((idx, ptxt))
-        ocr_txt = "\n\n".join(pt for _, pt in ocr_pages).strip()
-        if ocr_txt:
-            return ocr_txt, "ok", "TESSERACT_OCR", len(imgs) or page_count, ocr_pages, None
-        return "", "empty", "TESSERACT_OCR", page_count, [], "Scanned PDF OCR produced no extractable text."
+        for idx in range(1, page_count + 1):
+            if idx in pages:
+                continue
+            try:
+                images = convert_from_path(str(path), first_page=idx, last_page=idx)
+                for image in images:
+                    try:
+                        ptxt = (pytesseract.image_to_string(image) or "").strip()
+                    finally:
+                        image.close()
+                    if ptxt:
+                        pages[idx] = ptxt
+                        ocr_count += 1
+            except Exception:  # noqa: BLE001
+                ocr_failed = True
     except Exception:  # noqa: BLE001
-        if text:
-            return text, "ok", "PDF_TEXT", page_count, pages, None
-        return (
-            "",
-            "ocr_unavailable",
-            "NONE",
-            page_count,
-            [],
-            "PDF contains no embedded text layer and PDF OCR backend is unavailable.",
-        )
+        ocr_failed = True
+    if pages:
+        method = "MIXED_PDF_OCR" if had_pdf_text and ocr_count else "TESSERACT_OCR" if ocr_count else "PDF_TEXT"
+        ordered = sorted(pages.items())
+        note = "OCR could not recover text from every PDF page." if len(pages) < page_count else None
+        return "\n\n".join(text for _, text in ordered), "ok", method, page_count, ordered, note
+    if ocr_failed:
+        return "", "ocr_unavailable", "NONE", page_count, [], "PDF OCR could not extract document text."
+    return "", "empty", "TESSERACT_OCR", page_count, [], "Scanned PDF OCR produced no extractable text."
 
 
 def extract_document(path: str | Path) -> dict:

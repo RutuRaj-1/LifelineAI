@@ -27,3 +27,21 @@
    - Independent concurrent callers racing on duplicate normalized-email registration (`[201, 409]`), single-use staff invitation acceptance (`[200, 409]`), and the final ICU bed (`[200, 409]`) enforce strict single-winner invariants.
    - `RagPipeline.build_store_from_chunks()` re-embeds legacy 384-d hashing chunks alongside 768-d `nomic-embed-text:latest` vectors without mixing spaces, and `ai_orchestrator_service.generate_context_draft` completes cleanly through LangGraph + Ollama `gemma3:1b` with citation preservation.
 2. **Existing Suites Preserved:** All Phase 02 security (`test_prompt11_security_regression.py`), runtime recovery (`test_prompt11_runtime_recovery.py`), and clean-start Episode 1 + Episode 2 continuity (`test_prompt11_release_acceptance.py`) assertions remain completely intact and passing.
+## Medical document intelligence verification
+
+The targeted Firestore Emulator run passed eight tests. A four-page PDF exercised upload classification, duplicate detection, chronology, date precision, page citations, reprocessing, review preservation, summary refresh and denial of a cross-patient request. The PDF fixture used deterministic embeddings. The mixed PDF test stubbed the OCR adapter. Four separately labeled synthetic text profiles produced the following results under rule-based extraction.
+
+| Fixture | Correct events | Missing | Unsupported | Correct normalized start dates | Correct page/excerpt citations |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Vedant | 3 | 0 | 0 | 3/3 | 3/3 |
+| Akansha | 2 | 0 | 0 | 2/2 | 2/2 |
+| Vandana | 6 | 0 | 0 | 6/6 | 6/6 |
+| Lata | 6 | 0 | 0 | 6/6 | 6/6 |
+
+The four-page PDF had zero additional current events after reprocessing and the unauthorized summary request returned HTTP 403. These small fixtures use explicitly dated or labeled entries. They do not measure performance on unrestricted medical prose, real scanned pages, or model-generated extraction.
+
+Python compilation, strict TypeScript checks and the production bundle passed. A direct local `gemma3:1b` smoke test returned the requested JSON and copied its synthetic evidence line verbatim. That smoke test exercised the model adapter. Document event extraction and the profile view used deterministic rules.
+
+The final Chromium run used the Firestore Emulator and deterministic providers. It passed the family document upload, duplicate HTTP 409 response, source-text inspection, selected-document reprocessing and classification correction, timeline filtering, member summary, emergency lifecycle and backend restart persistence checks. Playwright reported zero page exceptions, zero HTTP 5xx responses and zero horizontal overflow across the tested viewports.
+
+The complete backend rerun reported 153 passes and one Firestore Emulator RPC timeout in the upload/OCR regression during the existing patient scope lookup. The timed-out test passed on a fresh isolated emulator. The two ingestion regressions from the prior full run passed on the corrected code.

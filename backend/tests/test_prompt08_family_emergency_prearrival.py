@@ -520,12 +520,29 @@ def test_full_e2e_family_prearrival_sharing_revocation_decline_and_clinical_inte
     assert r_share.status_code == 201
     grant_id = r_share.json()["id"]
 
-    # 6. Send GENERAL_EMERGENCY CAREGIVER_PREARRIVAL requests to Hospital 1 & Hospital 2
+    # 6. Preview and dispatch a versioned snapshot to Hospital 1 only.
+    dispatch_path = f"/api/emergency/{case_id}/prearrival-requests"
+    shared_body = {
+        "hospital_ids": [h1_id],
+        "share_with_requested_hospitals": True,
+        "approved_categories": ["ALLERGIES", "EMERGENCY_INCIDENT"],
+    }
+    preview = client.post(f"{dispatch_path}/preview", headers=_auth(fam_tok), json=shared_body)
+    assert preview.status_code == 200, preview.text
+    prepared = preview.json()["previews"][0]
+    stale = client.post(dispatch_path, headers=_auth(fam_tok), json={
+        **shared_body, "preview_revisions": {str(h1_id): "outdated"},
+    })
+    assert stale.status_code == 409
+    shared_request = client.post(dispatch_path, headers=_auth(fam_tok), json={
+        **shared_body, "preview_revisions": {str(h1_id): prepared["revision"]},
+    })
+    assert shared_request.status_code == 201, shared_request.text
     r_pre = client.post(
         f"/api/emergency/{case_id}/prearrival-requests",
         headers=_auth(fam_tok),
         json={
-            "hospital_ids": [h1_id, h2_id],
+            "hospital_ids": [h2_id],
             "requested_resource_type": "GENERAL_EMERGENCY",
             "is_general_intake": True,
             "notes": "Private car arriving in 15 mins",
@@ -533,6 +550,7 @@ def test_full_e2e_family_prearrival_sharing_revocation_decline_and_clinical_inte
     )
     assert r_pre.status_code == 201
     reqs = {item["hospital_id"]: item for item in r_pre.json()["requests"]}
+    reqs[h1_id] = shared_request.json()["requests"][0]
     assert reqs[h1_id]["request_origin"] == "CAREGIVER_PREARRIVAL"
     assert reqs[h1_id]["is_general_intake"] is True
 
@@ -542,10 +560,14 @@ def test_full_e2e_family_prearrival_sharing_revocation_decline_and_clinical_inte
     ref_h1 = next(x for x in in_h1 if x["id"] == reqs[h1_id]["id"])
     ref_h2 = next(x for x in in_h2 if x["id"] == reqs[h2_id]["id"])
     assert ref_h1["shared_packet"] is not None
+    assert ref_h1["shared_packet"] == prepared["packet"]
     assert "ALLERGIES" in ref_h1["shared_packet"]["approved_categories"]
     assert ref_h1["shared_packet"]["allergies"]["patient_reported"] == "Penicillin"
     assert ref_h2["shared_packet"] is None
     assert ref_h2["patient_summary"]["sharing_status"] == "NOT_SHARED_OR_REVOKED"
+    sharing_history = client.get(f"/api/patient/document-health-summary?patient_id={gm_id}", headers=_auth(fam_tok)).json()
+    assert sharing_history["delivery_history"][0]["status"] == "MADE_AVAILABLE"
+    assert sharing_history["delivery_history"][0]["revision"] == prepared["revision"]
 
     # Verify revoking sharing grant immediately removes shared_packet from Hospital 1 view
     assert client.post(f"/api/emergency/{case_id}/information-sharing/{grant_id}/revoke", headers=_auth(fam_tok), json={"reason": "Privacy check"}).status_code == 200
@@ -678,3 +700,49 @@ def test_prearrival_cancel_and_concurrent_acceptance(client):
     assert r_can.status_code == 200
     assert r_can.json()["status"] == "CANCELLED"
     assert client.get(f"/api/emergency/{case_id}", headers=_auth(pat_tok)).json()["hospital"] is None
+
+
+def test_owner_caregiver_delete_and_cancel_emergency_case(client):
+    uid = uuid.uuid4().hex[:6]
+    r_owner = client.post("/api/auth/register", json={"email": f"p08_own_{uid}@fam.org", "password": "Password123!", "full_name": "Owner", "role": "family"})
+    r_mem = client.post("/api/auth/register", json={"email": f"p08_mem_{uid}@pat.org", "password": "Password123!", "full_name": "Member", "role": "patient"})
+    r_ro = client.post("/api/auth/register", json={"email": f"p08_ro_{uid}@fam.org", "password": "Password123!", "full_name": "Read Only Member", "role": "family"})
+    t_own = r_owner.json()["access_token"]
+    t_mem = r_mem.json()["access_token"]
+    t_ro = r_ro.json()["access_token"]
+    ro_uid = r_ro.json()["user"]["id"]
+    mem_pat_id = r_mem.json()["user"]["patient_id"]
+
+    hh_id = client.post("/api/households", headers=_auth(t_own), json={"name": f"Kumbhar Test {uid}"}).json()["id"]
+    tok = client.post(f"/api/households/{hh_id}/invitations", headers=_auth(t_own), json={"invited_email": None, "reusable": True}).json()["invitation_token"]
+    assert client.post("/api/household-invitations/accept", headers=_auth(t_mem), json={"token": tok}).status_code == 200
+    assert client.post("/api/household-invitations/accept", headers=_auth(t_ro), json={"token": tok}).status_code == 200
+
+    # Grant read-only EMERGENCY_STATUS_READ (NOT EMERGENCY_TRIGGER) to ro member
+    assert client.post(
+        f"/api/health-profiles/{mem_pat_id}/access-grants",
+        headers=_auth(t_own),
+        json={"grantee_user_id": ro_uid, "scopes": ["EMERGENCY_STATUS_READ"]},
+    ).status_code == 201
+
+    sos = client.post("/api/emergency/sos", headers=_auth(t_own), json={"patient_id": mem_pat_id, "emergency_type": "other"})
+    assert sos.status_code == 201, sos.text
+    cid = sos.json()["id"]
+
+    # Read-only member sees workspace with can_cancel_emergency=False and gets 403 on cancel/delete
+    ws_ro = client.get(f"/api/emergency/{cid}/workspace", headers=_auth(t_ro)).json()
+    assert ws_ro["can_cancel_emergency"] is False
+    assert client.post(f"/api/emergency/{cid}/cancel", headers=_auth(t_ro), json={"reason": "Unauthorized"}).status_code == 403
+    assert client.delete(f"/api/emergency/{cid}", headers=_auth(t_ro)).status_code == 403
+
+    # Household Owner sees can_cancel_emergency=True and cancels/deletes cleanly
+    ws_own = client.get(f"/api/emergency/{cid}/workspace", headers=_auth(t_own)).json()
+    assert ws_own["can_cancel_emergency"] is True
+    r_del = client.delete(f"/api/emergency/{cid}", headers=_auth(t_own))
+    assert r_del.status_code == 200, r_del.text
+    assert r_del.json()["status"] == "CANCELLED"
+    assert client.get(f"/api/emergency/active?patient_id={mem_pat_id}", headers=_auth(t_own)).json() is None
+
+    # Fresh SOS can be initiated cleanly afterward
+    sos2 = client.post("/api/emergency/sos", headers=_auth(t_own), json={"patient_id": mem_pat_id, "emergency_type": "cardiac"})
+    assert sos2.status_code == 201

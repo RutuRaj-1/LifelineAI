@@ -21,6 +21,7 @@ from .agents import (
     SummaryAgent,
 )
 from .rag import RagPipeline
+from .longitudinal import LONGITUDINAL_PROFILE_SUMMARY
 
 
 class PipelineState(TypedDict, total=False):
@@ -54,6 +55,9 @@ class PipelineState(TypedDict, total=False):
     notify_idempotency_key: str | None
     agent_trace: list
     error: str
+    longitudinal_evidence: list
+    allow_longitudinal_model: bool
+    longitudinal_summary: dict
 
 
 def _route_after_emergency(s: PipelineState) -> str:
@@ -134,6 +138,8 @@ def build_pipeline(
 
     def _entry_router(s: PipelineState) -> str:
         path = s.get("workflow_path") or "PATH_A_SOS"
+        if path == LONGITUDINAL_PROFILE_SUMMARY:
+            return "summary_agent"
         if path == "PATH_C_HOSPITAL_DISCOVERY":
             return "hospital_agent"
         if path in ("PATH_E_DOCTOR_REVIEW", "PATH_F_CONSULTATION") and not s.get("case_id"):
@@ -157,6 +163,7 @@ def build_pipeline(
                 "hospital_agent": "hospital_agent",
                 "medical_agent": "medical_agent",
                 "emergency_agent": "emergency_agent",
+                "summary_agent": "summary_agent",
             },
         )
         g.add_conditional_edges(
@@ -192,6 +199,8 @@ def build_pipeline(
 
             async def run(self, state: dict) -> dict[str, Any]:
                 step = _entry_router(state)
+                if step == "summary_agent":
+                    return {**state, **(await n_summary(state))}
                 if step == "hospital_agent":
                     return {**state, **(await n_hospital(state))}
                 if step == "emergency_agent":

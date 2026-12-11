@@ -117,6 +117,8 @@ def _serialize_invitation(inv: HouseholdInvitation) -> dict:
         "household_id": inv.household_id,
         "household_name": inv.household.name if inv.household else None,
         "invited_email": inv.invited_email,
+        "reusable": bool(getattr(inv, "reusable", False)),
+        "accepted_count": int(getattr(inv, "accepted_count", 0) or 0),
         "intended_membership_role": inv.intended_membership_role,
         "relationship_label": inv.relationship_label,
         "status": inv.status,
@@ -334,7 +336,8 @@ def create_invitation_endpoint(
         db,
         household_id,
         user,
-        invited_email=str(body.invited_email),
+        invited_email=str(body.invited_email) if body.invited_email else None,
+        reusable=body.reusable,
         intended_membership_role=body.intended_membership_role,
         relationship_label=body.relationship_label,
         expires_in_hours=body.expires_in_hours,
@@ -463,6 +466,20 @@ def create_self_health_profile_endpoint(
     d["granted_scopes"] = sorted(access_service.get_granted_scopes(db, user.id, p.id))
     d["can_manage_consent"] = True
     return d
+
+
+@router.post("/households/{household_id}/account-members/{target_user_id}/initialize-profile", status_code=201)
+def initialize_member_health_profile_endpoint(
+    household_id: int,
+    target_user_id: int,
+    user: User = Depends(require_roles("patient", "family")),
+    db: Session = Depends(get_db),
+):
+    patient, hm = household_service.initialize_member_health_profile(db, household_id, target_user_id, user)
+    d = patient_dict(patient)
+    d["granted_scopes"] = sorted(access_service.get_granted_scopes(db, user.id, patient.id))
+    d["can_manage_consent"] = access_service.can_manage_consent(db, user, patient.id)
+    return {"patient": d, "household_member": _serialize_household_member(hm)}
 
 
 @router.post("/households/{household_id}/dependents", status_code=201)

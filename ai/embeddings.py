@@ -66,25 +66,30 @@ class OllamaEmbedder:
         self._get, self._set = cache_get, cache_set
 
     def embed(self, texts: list[str]) -> np.ndarray:
-        vecs: list[list[float] | None] = []
-        for text in texts:
-            key = f"emb:{self.name}:{hashlib.sha1(text.encode()).hexdigest()}"
-            vec = self._get(key) if self._get else None
-            if vec is None:
+        if not texts:
+            return np.zeros((0, self.dim), dtype="float32")
+        keys = [f"emb:{self.name}:{hashlib.sha1(t.encode()).hexdigest()}" for t in texts]
+        vecs: list[list[float] | None] = [self._get(k) if self._get else None for k in keys]
+        missing = [i for i, v in enumerate(vecs) if v is None]
+        if missing:
+            batch_size = 32
+            for start in range(0, len(missing), batch_size):
+                batch_idxs = missing[start : start + batch_size]
+                batch_texts = [texts[i] for i in batch_idxs]
                 response = httpx.post(
                     self.base_url + "/api/embed",
-                    json={"model": self.model, "input": text},
-                    timeout=30,
+                    json={"model": self.model, "input": batch_texts},
+                    timeout=60,
                 )
                 response.raise_for_status()
                 embeddings = response.json().get("embeddings")
-                if not embeddings:
-                    raise RuntimeError("Ollama did not return embeddings")
-                vec = embeddings[0]
-                if self._set:
-                    self._set(key, vec)
-            vecs.append(vec)
-        if vecs:
+                if not embeddings or len(embeddings) != len(batch_texts):
+                    raise RuntimeError("Ollama did not return matching batch embeddings")
+                for idx, vec in zip(batch_idxs, embeddings):
+                    vecs[idx] = vec
+                    if self._set:
+                        self._set(keys[idx], vec)
+        if vecs and vecs[0] is not None:
             self.dim = len(vecs[0])
         return _norm(np.array(vecs, dtype="float32"))
 

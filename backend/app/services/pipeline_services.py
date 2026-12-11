@@ -40,6 +40,7 @@ from ..models import (
 )
 from . import (
     access_service,
+    document_intelligence,
     emergency_sharing_service,
     ops,
     resource_service,
@@ -583,6 +584,27 @@ class DbServices:
                             "verification_category": "OCR_EXTRACTED_UNVERIFIED",
                             "text": sanitize_untrusted_text(ch.chunk_text),
                         })
+
+                event_rows = document_intelligence.current_events(db, patient_id, reports)
+                event_rows.sort(key=lambda event: (event.event_start_date or "", event.id), reverse=True)
+                for event in [row for row in event_rows if row.review_status != "REJECTED"][:12]:
+                    base_ref = source_refs.get(f"RPT-{event.report_id}")
+                    if base_ref is None:
+                        continue
+                    excerpt = sanitize_untrusted_text(event.source_excerpt)
+                    ref_id = f"RPT-{event.report_id}-EVENT-{event.id}"
+                    source_refs[ref_id] = base_ref.model_copy(update={
+                        "source_ref_id": ref_id,
+                        "source_date": event.event_start_date,
+                        "page_number": event.source_page,
+                        "excerpt": excerpt[:300],
+                    })
+                    conditions_and_surgeries.append({
+                        "statement": f"Prior document entry ({event.clinical_status.lower().replace('_', ' ')}): {excerpt}"[:400],
+                        "source_ref_id": ref_id,
+                        "verification_category": "OCR_EXTRACTED_UNVERIFIED",
+                        "source_date": event.event_start_date,
+                    })
 
             return {
                 "consent_ai_summary": bool(patient.consent_ai_summary),

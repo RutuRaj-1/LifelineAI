@@ -95,8 +95,11 @@ _collections = {
     "SpecialistConsultationRequest": "specialist_consultation_requests",
     "ClinicalTransferAuthorization": "clinical_transfer_authorizations",
     "EmergencyInformationSharingGrant": "emergency_information_sharing_grants",
+    "EmergencySharingDelivery": "emergency_sharing_deliveries",
     "EmergencyLocationUpdate": "emergency_location_updates",
     "MedicalDocumentChunk": "medical_document_chunks",
+    "MedicalTimelineEvent": "medical_timeline_events",
+    "MedicalTimelineReview": "medical_timeline_reviews",
     "AiIntelligenceTask": "ai_intelligence_tasks",
     "AiContextDraft": "ai_context_drafts",
 }

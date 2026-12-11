@@ -13,6 +13,7 @@ import {
   HealthTimelineEvent,
   HealthVaultOverview,
   householdApi,
+  MEDICAL_REPORT_TYPES,
   PatientProfile,
   ReportSummary,
   postEmergencyApi,
@@ -130,6 +131,8 @@ function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole
   const [workspace, setWorkspace] = useState<EmergencyWorkspaceResponse | null>(null);
   const [aiCtx, setAiCtx] = useState<CaseAiContextResponse | null>(null);
   const [refreshingAi, setRefreshingAi] = useState(false);
+  const [confirmDeleteCase, setConfirmDeleteCase] = useState(false);
+  const [deletingCase, setDeletingCase] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -182,6 +185,22 @@ function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole
   if (!workspace) return null;
 
   const isCompleted = workspace.emergency_case?.status === "COMPLETED";
+  const isCancelled = workspace.emergency_case?.status === "CANCELLED";
+  const canCancelEmergency = Boolean(workspace.can_cancel_emergency) && !isCompleted && !isCancelled;
+
+  async function handleDeleteEmergency() {
+    setDeletingCase(true);
+    setError(null);
+    try {
+      await emergencyOrchApi.cancelEmergency(caseId, "Ended/deleted by Household Owner or Caregiver");
+      navigate(userRole === "family" ? "/family" : "/patient");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not delete emergency");
+      setConfirmDeleteCase(false);
+    } finally {
+      setDeletingCase(false);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -244,6 +263,48 @@ function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole
           <HospitalCoordinationPanel workspace={workspace} onRefresh={loadWorkspace} />
         </div>
       </div>
+
+      {/* End of Emergency: Owner / Caregiver Cancel or Delete Control */}
+      {canCancelEmergency && (
+        <div className="card border-rose-200 bg-rose-50/40 p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h3 className="font-display text-sm font-bold text-rose-950">
+              End / Delete Emergency Request (Owner & Caregiver Control)
+            </h3>
+            <p className="text-xs text-rose-900/75 max-w-2xl">
+              Cancel this active pre-arrival emergency, release any pending hospital holds, revoke emergency hospital data sharing, and return to your Family Workspace.
+            </p>
+          </div>
+          {!confirmDeleteCase ? (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteCase(true)}
+              className="btn-danger text-xs shrink-0"
+            >
+              Delete Emergency
+            </button>
+          ) : (
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={deletingCase}
+                onClick={handleDeleteEmergency}
+                className="btn-danger text-xs"
+              >
+                {deletingCase ? "Deleting…" : "Confirm Delete Emergency"}
+              </button>
+              <button
+                type="button"
+                disabled={deletingCase}
+                onClick={() => setConfirmDeleteCase(false)}
+                className="btn-secondary text-xs"
+              >
+                Keep Active
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -694,7 +755,7 @@ function HealthTimelinePanel() {
 function ReportsPanel() {
   const [reports, setReports] = useState<ReportSummary[]>([]);
   const [title, setTitle] = useState("");
-  const [reportType, setReportType] = useState("Discharge Summary");
+  const [reportType, setReportType] = useState("MEDICAL_HISTORY");
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -759,12 +820,7 @@ function ReportsPanel() {
             onChange={(e) => setTitle(e.target.value)}
           />
           <select className="input" value={reportType} onChange={(e) => setReportType(e.target.value)}>
-            <option value="Discharge Summary">Discharge Summary</option>
-            <option value="Prescription">Prescription</option>
-            <option value="Lab Report">Lab Report</option>
-            <option value="Diagnostic Imaging">Diagnostic Imaging</option>
-            <option value="Consultation Note">Consultation Note</option>
-            <option value="Other">Other</option>
+            {Object.entries(MEDICAL_REPORT_TYPES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
           <div className="flex gap-2">
             <input

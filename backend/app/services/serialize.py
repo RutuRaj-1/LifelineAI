@@ -3,6 +3,7 @@ from datetime import date, datetime, timezone
 from ..db import FirestoreSession as Session
 
 from ..models import (
+    AiIntelligenceTask,
     ClinicalAssessment,
     ClinicalHandover,
     ClinicalProvenance,
@@ -15,6 +16,7 @@ from ..models import (
     EmergencyCase,
     EmergencyIncidentReport,
     EmergencyInformationSharingGrant,
+    EmergencySharingDelivery,
     EmergencyLocationUpdate,
     HandoverAcknowledgement,
     Hospital,
@@ -80,7 +82,7 @@ def patient_dict(p: Patient) -> dict:
     }
 
 
-def report_dict(r: MedicalReport, with_text: bool = False) -> dict:
+def report_dict(r: MedicalReport, with_text: bool = False, *, with_highlights: bool = True) -> dict:
 
     chunk_count = 0
     sess = getattr(r, "_session", None)
@@ -90,6 +92,8 @@ def report_dict(r: MedicalReport, with_text: bool = False) -> dict:
             .filter(MedicalDocumentChunk.medical_report_id == r.id, MedicalDocumentChunk.is_active == True)  # noqa: E712
             .count()
         )
+    task_id = getattr(r, "document_task_id", None)
+    task = sess.get(AiIntelligenceTask, task_id) if sess is not None and task_id is not None else None
     d = {
         "id": r.id,
         "patient_id": r.patient_id,
@@ -104,6 +108,13 @@ def report_dict(r: MedicalReport, with_text: bool = False) -> dict:
         "processing_error": getattr(r, "processing_error", None),
         "source_version": getattr(r, "source_version", 1),
         "chunk_count": chunk_count,
+        "document_task_status": task.task_status if task else None,
+        "medical_extraction_status": getattr(r, "medical_extraction_status", None),
+        "medical_extraction_mode": getattr(r, "medical_extraction_mode", None),
+        "medical_extraction_model": getattr(r, "medical_extraction_model", None),
+        "medical_event_count": getattr(r, "medical_event_count", None),
+        "document_summary_status": getattr(r, "document_summary_status", None),
+        "document_highlights": getattr(r, "document_highlights", None) if with_highlights else None,
         "original_filename": r.original_filename,
         "uploaded_at": r.uploaded_at.isoformat() if r.uploaded_at else None,
     }
@@ -463,7 +474,17 @@ def referral_request_dict(r: ReferralRequest, role: str = "hospital", detail: bo
         from . import emergency_sharing_service
 
         sess = getattr(r, "_session", None)
-        shared_packet = emergency_sharing_service.build_hospital_shared_packet(sess, case, r.hospital_id) if sess is not None else None
+        shared_packet = None
+        if sess is not None and r.sharing_delivery_id:
+            delivery = sess.get(EmergencySharingDelivery, r.sharing_delivery_id)
+            grant = emergency_sharing_service.get_active_hospital_grant(sess, case.id, r.hospital_id)
+            if delivery and grant and delivery.grant_id == grant.id and delivery.hospital_id == r.hospital_id:
+                packet = delivery.packet
+                report_ids = {entry["id"] for entry in packet.get("selected_reports", [])}
+                if set(packet["approved_categories"]) <= set(grant.approved_categories or []) and report_ids <= set(grant.approved_report_ids or []):
+                    shared_packet = packet
+        elif sess is not None:
+            shared_packet = emergency_sharing_service.build_hospital_shared_packet(sess, case, r.hospital_id)
         out["shared_packet"] = shared_packet
         out["patient_summary"] = {
             "emergency_type": case.emergency_type,

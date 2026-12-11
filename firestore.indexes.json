@@ -1,6 +1,15 @@
 {
   "indexes": [
     {
+      "collectionGroup": "medical_timeline_events",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "patient_id", "order": "ASCENDING" },
+        { "fieldPath": "is_current", "order": "ASCENDING" },
+        { "fieldPath": "report_id", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "incident_reports",
       "queryScope": "COLLECTION",
       "fields": [

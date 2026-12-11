@@ -4,10 +4,11 @@ Governs all access to canonical individual Patient profiles, Health Vault resour
 emergency cases, post-emergency continuity records, and unassigned emergency privacy.
 
 Invariants:
-- Household membership (even OWNER) grants ZERO medical record permissions.
+- Household OWNER holds complete caregiver access & consent authority across household members.
+- Non-owner household MEMBER accounts start with ZERO medical record permissions unless granted.
 - Legacy User.linked_patient_id and Patient.family_code grant ZERO authorization.
 - Expired or revoked PatientAccessGrant rows stop authorizing immediately.
-- Caregivers receive only explicitly granted scopes.
+- Non-owner caregivers receive only explicitly granted scopes.
 - Clinical authority (handover/discharge/med-verify approval) remains strictly doctor-only.
 - Blank-check doctor access to unassigned emergency cases (hospital_id IS None) is disabled;
   explicit EmergencyCaseAccessGrant authorization is required.
@@ -25,6 +26,9 @@ from ..models import (
     DoctorAssignment,
     EmergencyCase,
     EmergencyCaseAccessGrant,
+    Household,
+    HouseholdAccountMembership,
+    HouseholdMember,
     Patient,
     PatientAccessGrant,
     PatientEncounter,
@@ -189,13 +193,46 @@ def is_representative_manager(db: Session, user: User, patient_id: int) -> bool:
     return rel is not None
 
 
+def is_household_owner_of_patient(db: Session, user_id: int, patient_id: int) -> bool:
+    """True when `user_id` is an ACTIVE OWNER of an active household containing `patient_id`."""
+    owner_mems = (
+        db.query(HouseholdAccountMembership)
+        .filter(
+            HouseholdAccountMembership.user_id == user_id,
+            HouseholdAccountMembership.household_role == "OWNER",
+            HouseholdAccountMembership.status == "ACTIVE",
+        )
+        .all()
+    )
+    if not owner_mems:
+        return False
+    owner_hh_ids = [m.household_id for m in owner_mems]
+    active_hh_ids = [
+        h.id
+        for h in db.query(Household).filter(Household.id.in_(owner_hh_ids), Household.status == "ACTIVE").all()
+    ]
+    if not active_hh_ids:
+        return False
+    hm = (
+        db.query(HouseholdMember)
+        .filter(
+            HouseholdMember.household_id.in_(active_hh_ids),
+            HouseholdMember.patient_id == patient_id,
+            HouseholdMember.membership_status == "ACTIVE",
+        )
+        .first()
+    )
+    return hm is not None
+
+
 def can_manage_consent(db: Session, user: User, patient_id: int) -> bool:
-    """Only the patient self-owner or active representative manager of a dependent profile
-    may approve caregiver requests, grant permissions, modify scopes, or revoke access.
-    Household ownership or ordinary caregiving grants never allow onward self-escalation."""
+    """Self-owner, active representative manager, or active Household OWNER may manage
+    caregiver approvals, grants, scope updates, and revocations for household profiles."""
     if is_self_owner(db, user, patient_id):
         return True
-    return is_representative_manager(db, user, patient_id)
+    if is_representative_manager(db, user, patient_id):
+        return True
+    return is_household_owner_of_patient(db, user.id, patient_id)
 
 
 def get_granted_scopes(db: Session, user_id: int, patient_id: int) -> set[str]:
@@ -220,6 +257,9 @@ def get_granted_scopes(db: Session, user_id: int, patient_id: int) -> set[str]:
         )
         if rep_rel is not None:
             return set(IMPLEMENTED_SCOPES)
+
+    if is_household_owner_of_patient(db, user_id, patient_id):
+        return set(IMPLEMENTED_SCOPES)
 
     expire_stale_grants(db, patient_id=patient_id)
     now = utc_now()
@@ -264,6 +304,32 @@ def accessible_patient_ids(db: Session, user: User) -> set[int]:
     own = db.query(Patient.id).filter(Patient.user_id == user.id).all()
     ids.update(pid for (pid,) in own)
 
+    owner_mems = (
+        db.query(HouseholdAccountMembership)
+        .filter(
+            HouseholdAccountMembership.user_id == user.id,
+            HouseholdAccountMembership.household_role == "OWNER",
+            HouseholdAccountMembership.status == "ACTIVE",
+        )
+        .all()
+    )
+    if owner_mems:
+        owner_hh_ids = [m.household_id for m in owner_mems]
+        active_hh_ids = [
+            h.id
+            for h in db.query(Household).filter(Household.id.in_(owner_hh_ids), Household.status == "ACTIVE").all()
+        ]
+        if active_hh_ids:
+            hh_members = (
+                db.query(HouseholdMember)
+                .filter(
+                    HouseholdMember.household_id.in_(active_hh_ids),
+                    HouseholdMember.membership_status == "ACTIVE",
+                )
+                .all()
+            )
+            ids.update(hm.patient_id for hm in hh_members if hm.patient_id)
+
     grant_pids = (
         db.query(PatientAccessGrant.patient_id)
         .filter(
@@ -302,6 +368,27 @@ def users_with_patient_scope(db: Session, patient_id: int, scope: str) -> list[i
             .all()
         )
         user_ids.update(uid for (uid,) in reps)
+
+    hms = (
+        db.query(HouseholdMember)
+        .filter(
+            HouseholdMember.patient_id == patient_id,
+            HouseholdMember.membership_status == "ACTIVE",
+        )
+        .all()
+    )
+    if hms:
+        hh_ids = [hm.household_id for hm in hms]
+        owners = (
+            db.query(HouseholdAccountMembership)
+            .filter(
+                HouseholdAccountMembership.household_id.in_(hh_ids),
+                HouseholdAccountMembership.household_role == "OWNER",
+                HouseholdAccountMembership.status == "ACTIVE",
+            )
+            .all()
+        )
+        user_ids.update(o.user_id for o in owners)
 
     rows = (
         db.query(PatientAccessGrant.grantee_user_id)

@@ -48,6 +48,12 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
     "MEDICATIONS",
   ]);
   const [approvedReportIds, setApprovedReportIds] = useState<number[]>([]);
+  const [preview, setPreview] = useState<{
+    key: string;
+    packets: Awaited<ReturnType<typeof emergencyOrchApi.previewPreArrivalRequests>>["previews"];
+  }>();
+  const previewKey = JSON.stringify([c.id, shareOnSubmit, selectedHospitalIds, approvedCats, approvedReportIds]);
+  const reviewedPackets = preview?.key === previewKey ? preview.packets : undefined;
   const [clarifyInputs, setClarifyInputs] = useState<Record<number, string>>({});
 
   const [busy, setBusy] = useState(false);
@@ -121,6 +127,16 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
     setError(null);
     setOkMsg(null);
     try {
+      const sharing = canShare && shareOnSubmit;
+      if (sharing && !reviewedPackets) {
+        const result = await emergencyOrchApi.previewPreArrivalRequests(c.id, {
+          hospital_ids: selectedHospitalIds,
+          approved_categories: approvedCats,
+          approved_report_ids: approvedReportIds,
+        });
+        setPreview({ key: previewKey, packets: result.previews });
+        return;
+      }
       await emergencyOrchApi.sendPreArrivalRequests(c.id, {
         hospital_ids: selectedHospitalIds,
         requested_resource_type: requestType,
@@ -130,6 +146,9 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
         approved_categories: approvedCats,
         approved_report_ids: approvedReportIds,
         idempotency_key: crypto.randomUUID(),
+        preview_revisions: sharing && reviewedPackets
+          ? Object.fromEntries(reviewedPackets.map(({ packet, revision }) => [packet.recipient_hospital_id, revision]))
+          : undefined,
       });
       setSelectedHospitalIds([]);
       setRequestNotes("");
@@ -137,6 +156,7 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
       await loadDiscovery();
       onRefresh();
     } catch (err) {
+      setPreview(undefined);
       setError(err instanceof ApiError ? err.message : "Failed to send pre-arrival requests");
     } finally {
       setBusy(false);
@@ -375,6 +395,12 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
                   <span>Also authorize approved emergency information sharing with selected hospital(s)</span>
                 </label>
               )}
+              {shareOnSubmit && reviewedPackets?.map(({ hospital_name, packet }) => (
+                <details key={packet.recipient_hospital_id} open className="rounded border border-navy-900/10 p-2">
+                  <summary>Information for {hospital_name}</summary>
+                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words">{JSON.stringify(packet, null, 2)}</pre>
+                </details>
+              ))}
               <button
                 type="submit"
                 disabled={busy || selectedHospitalIds.length === 0}
@@ -382,7 +408,9 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
               >
                 {busy
                   ? "Sending Pre-Arrival Requests…"
-                  : `Send Pre-Arrival Request to ${selectedHospitalIds.length} Selected Hospital(s)`}
+                  : canShare && shareOnSubmit && !reviewedPackets
+                    ? "Preview information to share"
+                    : `Send Pre-Arrival Request to ${selectedHospitalIds.length} Selected Hospital(s)`}
               </button>
             </div>
           )}

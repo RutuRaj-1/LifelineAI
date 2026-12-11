@@ -185,3 +185,10 @@ REST endpoint, which re-applies permission checks server-side.
 CREATED ─▶ [INTAKE_IN_PROGRESS / COORDINATION_ACTIVE] ─▶ REFERRAL_IN_PROGRESS ─▶ ACCEPTED ─▶ [IN_TRANSIT] ─▶ ARRIVED ─▶ [HANDOVER_COMPLETED] ─▶ COMPLETED
 ```
 *(Legacy status values `INITIATED`, `PATIENT_IDENTIFIED`, `SUMMARY_GENERATED`, `DOCTOR_ASSIGNED`, `ROOM_RESERVED`, and `PATIENT_ARRIVED` remain recognized read-only for backward compatibility.)*
+## Document intelligence endpoints
+
+- `POST /api/report/upload` accepts canonical categories and recognized legacy aliases. It returns HTTP 409 for duplicate content within the selected patient profile. An optional report date is normalized to ISO day precision.
+- `GET /api/patient/health-timeline` accepts `sort=newest|oldest`. Use `category=DOCUMENTS` for upload activity. Extracted entries return source report and page metadata with dates at their recorded precision.
+- `GET /api/patient/document-health-summary?patient_id=…` returns a bounded extractive evidence view and recent authorized sharing-grant metadata when the caller has both emergency status and sharing scopes.
+- `POST /api/patient/document-events/{event_id}/review?patient_id=…` requires report read and clinical fact management. It records transcription confirmation, a title correction, rejection or a conflict flag.
+- `POST /api/patient/medical-reports/{report_id}/retry-processing` accepts an optional `report_type` for an explicit category correction during reprocessing.

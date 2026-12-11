@@ -6,6 +6,8 @@ interface AuthCtx {
   me: Me | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<Me>;
+  loginWithGoogle: (idToken: string, role?: "patient" | "family" | "applicant", allowCreate?: boolean) => Promise<Me>;
+  linkGoogleAccount: (idToken: string) => Promise<Me>;
   register: (body: Record<string, unknown>) => Promise<Me>;
   refreshMe: () => Promise<Me | null>;
   logout: () => void;
@@ -32,6 +34,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res.user;
   }
 
+  async function loginWithGoogle(
+    idToken: string,
+    role: "patient" | "family" | "applicant" = "family",
+    allowCreate = true
+  ) {
+    const res = await api.post<{ access_token: string; user: Me }>("/auth/google", {
+      id_token: idToken,
+      role,
+      allow_create: allowCreate,
+    });
+    api.setToken(res.access_token);
+    setMe(res.user);
+    return res.user;
+  }
+
+  async function linkGoogleAccount(idToken: string) {
+    const updated = await api.post<Me>("/auth/link-google", { id_token: idToken });
+    setMe(updated);
+    return updated;
+  }
+
   async function register(body: Record<string, unknown>) {
     const res = await api.post<{ access_token: string; user: Me }>("/auth/register", body);
     api.setToken(res.access_token);
@@ -56,7 +79,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setMe(null);
   }
 
-  return <Ctx.Provider value={{ me, loading, login, register, refreshMe, logout }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ me, loading, login, loginWithGoogle, linkGoogleAccount, register, refreshMe, logout }}>{children}</Ctx.Provider>;
 }
 
 export function useAuth() {
