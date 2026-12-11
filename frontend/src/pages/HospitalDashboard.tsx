@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   aiIntelApi,
   api,
@@ -30,7 +30,7 @@ import {
 } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import HospitalApplicantDashboard from "./HospitalApplicantDashboard";
-import { useEmergencyEvents } from "../lib/ws";
+import { useEmergencyEvents, useWsConnectionStatus } from "../lib/ws";
 import { TYPE_LABEL, priorityLabel, timeAgo } from "../lib/format";
 import {
   HospitalIncomingBanner,
@@ -44,14 +44,6 @@ import ClinicalCoordinationPanel from "../components/hospital/ClinicalCoordinati
 import {
   HandoverStatusBadge,
 } from "../components/StatusBadges";
-
-interface Resource {
-  resource_type: string;
-  total: number;
-  available: number;
-  usable_capacity?: number;
-  freshness_status?: string;
-}
 
 type TabKey =
   | "queue"
@@ -81,7 +73,7 @@ function HospitalOperationsDashboard() {
   const [queue, setQueue] = useState<CaseDetail[]>([]);
   const [loadingQueue, setLoadingQueue] = useState(true);
   const [queueError, setQueueError] = useState<string | null>(null);
-  const [resources, setResources] = useState<Resource[]>([]);
+  const [resourcesUnavailable, setResourcesUnavailable] = useState(false);
   const [selected, setSelected] = useState<CaseDetail | null>(null);
   const [doctors, setDoctors] = useState<DoctorSummary[]>([]);
 
@@ -94,6 +86,7 @@ function HospitalOperationsDashboard() {
   // Incoming Referrals State (Prompt 07)
   const [incomingReferrals, setIncomingReferrals] = useState<ReferralItem[]>([]);
   const [loadingReferrals, setLoadingReferrals] = useState(false);
+  const [incomingReferralsError, setIncomingReferralsError] = useState<string | null>(null);
   const [referralFilter, setReferralFilter] = useState<string>("ALL");
   const [selectedReferral, setSelectedReferral] = useState<ReferralItem | null>(null);
   const [acceptModalRef, setAcceptModalRef] = useState<ReferralItem | null>(null);
@@ -137,6 +130,8 @@ function HospitalOperationsDashboard() {
   const [loadingJourneyMap, setLoadingJourneyMap] = useState(false);
   const [journeyMapError, setJourneyMapError] = useState<string | null>(null);
   const [journeyMapOpenCaseId, setJourneyMapOpenCaseId] = useState<number | null>(null);
+  const journeyRequest = useRef(0);
+  const wsStatus = useWsConnectionStatus();
   const [handoverDetail, setHandoverDetail] = useState<ClinicalHandoverItem | null>(null);
   const [handoverAckRemarks, setHandoverAckRemarks] = useState<string>("");
   const [acknowledging, setAcknowledging] = useState<boolean>(false);
@@ -202,15 +197,15 @@ function HospitalOperationsDashboard() {
     }).finally(() => {
       setLoadingQueue(false);
     });
-    api.get<Resource[]>("/hospital/resources").then(setResources).catch(() => {});
   }, []);
 
   const loadOperationalResources = useCallback(() => {
     api.get<OperationalResource[]>("/hospital/resources")
       .then((rows) => {
         setOperationalResources(rows);
+        setResourcesUnavailable(false);
       })
-      .catch(() => {});
+      .catch(() => setResourcesUnavailable(true));
   }, []);
 
   const loadRegistry = useCallback(() => {
@@ -218,13 +213,11 @@ function HospitalOperationsDashboard() {
       api.get<HospitalProfile>("/hospital/profile"),
       api.get<HospitalDepartment[]>("/hospital/departments"),
       api.get<HospitalCapability[]>("/hospital/capabilities"),
-      api.get<OperationalResource[]>("/hospital/resources"),
     ])
-      .then(([prof, depts, caps, resList]) => {
+      .then(([prof, depts, caps]) => {
         setProfile(prof);
         setDepartments(depts);
         setCapabilities(caps);
-        setOperationalResources(resList);
         setProfileForm({
           name: prof.name || "",
           phone: prof.phone || "",
@@ -247,9 +240,10 @@ function HospitalOperationsDashboard() {
       .getIncoming(referralFilter === "ALL" ? undefined : referralFilter)
       .then((res) => {
         setIncomingReferrals(res.items);
+        setIncomingReferralsError(null);
       })
       .catch((err) => {
-        console.error("Failed to load incoming referrals:", err);
+        setIncomingReferralsError(err instanceof ApiError ? err.message : "Incoming referrals are unavailable.");
       })
       .finally(() => setLoadingReferrals(false));
     aiIntelApi.getHospitalReadiness().then(setHospReadiness).catch(() => {});
@@ -366,15 +360,20 @@ function HospitalOperationsDashboard() {
   }, [activeTab, perms, loadRegistry, loadOperationalResources, loadIncomingReferrals]);
 
   const refreshIncomingJourneyMap = useCallback(async (caseId: number) => {
+    const request = ++journeyRequest.current;
+    setIncomingJourneyMap((current) => current?.emergency_case_id === caseId ? current : null);
     setLoadingJourneyMap(true);
     setJourneyMapError(null);
     try {
       const res = await referralApi.getIncomingJourney(caseId);
-      setIncomingJourneyMap(res);
+      if (request === journeyRequest.current) setIncomingJourneyMap(res);
     } catch (err) {
-      setJourneyMapError(err instanceof ApiError ? err.message : "Could not load incoming journey map");
+      if (request === journeyRequest.current) {
+        setIncomingJourneyMap(null);
+        setJourneyMapError(err instanceof ApiError ? err.message : "Could not load incoming journey map");
+      }
     } finally {
-      setLoadingJourneyMap(false);
+      if (request === journeyRequest.current) setLoadingJourneyMap(false);
     }
   }, []);
 
@@ -393,14 +392,36 @@ function HospitalOperationsDashboard() {
   }, []);
 
   useEmergencyEvents((msg) => {
+    const cid = msg?.case_id ?? msg?.data?.emergency_case_id;
+    if (msg?.type === "INCIDENT_LOCATION_UPDATED") {
+      if (journeyMapOpenCaseId != null && Number(cid) === journeyMapOpenCaseId) {
+        void refreshIncomingJourneyMap(journeyMapOpenCaseId);
+      }
+      return;
+    }
     if (perms.includes("ENCOUNTER_OPERATIONAL_READ")) refreshQueue();
     if (perms.includes("RESOURCE_READ")) loadOperationalResources();
     if (perms.includes("REFERRAL_REVIEW")) loadIncomingReferrals();
-    const cid = msg?.case_id ?? msg?.data?.emergency_case_id;
     if (journeyMapOpenCaseId != null && (!cid || Number(cid) === journeyMapOpenCaseId)) {
       void refreshIncomingJourneyMap(journeyMapOpenCaseId);
     }
   });
+
+  useEffect(() => {
+    if (journeyMapOpenCaseId == null) return;
+    if (wsStatus === "CONNECTED" || wsStatus === "DISCONNECTED") {
+      void refreshIncomingJourneyMap(journeyMapOpenCaseId);
+    } else if (wsStatus === "RECONNECTING") {
+      ++journeyRequest.current;
+      setIncomingJourneyMap(null);
+      setLoadingJourneyMap(false);
+      setJourneyMapError("Live connection interrupted. Rechecking access when it reconnects.");
+    }
+  }, [wsStatus, journeyMapOpenCaseId, refreshIncomingJourneyMap]);
+
+  useEffect(() => {
+    if (journeyMapOpenCaseId != null) document.getElementById("incoming-journey-map")?.scrollIntoView({ block: "start" });
+  }, [journeyMapOpenCaseId]);
 
   useEffect(() => {
     api.get<DoctorSummary[]>("/doctors").then(setDoctors).catch(() => {});
@@ -715,16 +736,36 @@ function HospitalOperationsDashboard() {
           ⚠️ Institution operational privileges are currently <strong>SUSPENDED</strong> by Platform Administration.
         </div>
       )}
+      {journeyMapOpenCaseId != null && hasPerm("REFERRAL_REVIEW") && (
+        <section id="incoming-journey-map" className="mb-5">
+          <HospitalIncomingJourneyMapModal
+            journey={incomingJourneyMap?.emergency_case_id === journeyMapOpenCaseId ? incomingJourneyMap : null}
+            loading={loadingJourneyMap}
+            error={journeyMapError}
+            onRefresh={() => void refreshIncomingJourneyMap(journeyMapOpenCaseId)}
+            onClose={() => {
+              ++journeyRequest.current;
+              setJourneyMapOpenCaseId(null);
+              setIncomingJourneyMap(null);
+              setJourneyMapError(null);
+            }}
+          />
+        </section>
+      )}
       {hasPerm("REFERRAL_REVIEW") && (
         <HospitalIncomingBanner
           referrals={incomingReferrals}
           onInspectJourneyMap={(r) => {
             setJourneyMapOpenCaseId(r.emergency_case_id);
-            void refreshIncomingJourneyMap(r.emergency_case_id);
           }}
           onInspectBrief={(r) => void openMedicalBriefForReferral(r)}
           onOpenInbox={() => setActiveTab("referrals")}
         />
+      )}
+      {hasPerm("REFERRAL_REVIEW") && incomingReferralsError && (
+        <p role="status" className="mb-4 rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+          Incoming referrals could not be refreshed. {incomingReferralsError}
+        </p>
       )}
       {/* Top Banner / Navigation */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-navy-900/10 pb-4">
@@ -773,7 +814,7 @@ function HospitalOperationsDashboard() {
                   : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
               }`}
             >
-              🩺 Operational Resources ({operationalResources.length || resources.length})
+              🩺 Operational Resources ({operationalResources.length})
             </button>
           )}
           {hasPerm("PHYSICAL_RESOURCE_READ") && (
@@ -888,20 +929,21 @@ function HospitalOperationsDashboard() {
             </div>
           )}
 
-          <div className="mb-6 grid grid-cols-3 gap-3 sm:grid-cols-6">
-            {resources.map((r) => (
-              <div key={r.resource_type} className="card p-3 text-center">
+          <h2 className="mb-2 font-display text-lg font-bold text-navy-900">Resource Command Centre</h2>
+          {resourcesUnavailable && <p role="status" className="mb-2 text-sm text-amber-900">Resource data could not be refreshed.</p>}
+          <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {operationalResources.map((r) => (
+              <div key={r.id} className="card space-y-1 p-3 text-xs">
+                <p className="font-semibold text-navy-900">{r.resource_type.replaceAll("_", " ")}</p>
                 <p className="text-lg font-semibold text-navy-900">
-                  {r.usable_capacity ?? r.available}
-                  <span className="text-xs text-navy-900/40">/{r.total}</span>
+                  {resourcesUnavailable || r.freshness_status !== "FRESH" ? "Usable count unconfirmed" : `${r.usable_capacity} usable`}
                 </p>
-                <p className="text-xs text-navy-900/50">{r.resource_type.replace("_", " ")}</p>
-                {r.freshness_status && r.freshness_status !== "FRESH" && (
-                  <p className="mt-0.5 text-[10px] font-medium text-amber-700">{r.freshness_status}</p>
-                )}
+                <p>{r.freshness_status} · {r.operational_status}</p>
+                <p>Physical capacity {r.physical_capacity ?? "Unknown"} · Occupied {r.occupied_count}</p>
+                <p>Reserved {r.active_reserved_holds} · Cleaning {r.cleaning_count ?? "Unknown"}</p>
               </div>
             ))}
-            {!resources.length && !loadingQueue && (
+            {!operationalResources.length && !loadingQueue && !resourcesUnavailable && (
               <p className="card col-span-full p-3 text-center text-xs text-navy-900/50">
                 No hospital resources configured yet. Add or attest capacities in the Operational Resources tab.
               </p>
@@ -1356,7 +1398,6 @@ function HospitalOperationsDashboard() {
                         type="button"
                         onClick={() => {
                           setJourneyMapOpenCaseId(r.emergency_case_id);
-                          void refreshIncomingJourneyMap(r.emergency_case_id);
                         }}
                         className="rounded border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100"
                       >
@@ -3084,19 +3125,6 @@ function HospitalOperationsDashboard() {
         />
       )}
 
-      {journeyMapOpenCaseId != null && (
-        <HospitalIncomingJourneyMapModal
-          journey={incomingJourneyMap}
-          loading={loadingJourneyMap}
-          error={journeyMapError}
-          onRefresh={() => void refreshIncomingJourneyMap(journeyMapOpenCaseId)}
-          onClose={() => {
-            setJourneyMapOpenCaseId(null);
-            setIncomingJourneyMap(null);
-            setJourneyMapError(null);
-          }}
-        />
-      )}
     </div>
   );
 }

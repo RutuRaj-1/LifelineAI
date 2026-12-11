@@ -163,8 +163,8 @@ export function HospitalIncomingJourneyMapModal({
     const center: [number, number] =
       journey?.hospital_lat != null && journey?.hospital_lng != null
         ? [journey.hospital_lat, journey.hospital_lng]
-        : [18.5204, 73.8567];
-    const map = L.map(containerRef.current, { zoomControl: true }).setView(center, 13);
+        : [0, 0];
+    const map = L.map(containerRef.current, { zoomControl: true }).setView(center, journey?.hospital_lat != null && journey?.hospital_lng != null ? 13 : 2);
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
       maxZoom: 19,
@@ -193,8 +193,10 @@ export function HospitalIncomingJourneyMapModal({
         iconSize: [30, 30],
         iconAnchor: [15, 15],
       });
+      const hospitalLabel = document.createElement("strong");
+      hospitalLabel.textContent = journey.hospital_name || "Receiving hospital";
       L.marker([journey.hospital_lat, journey.hospital_lng], { icon: hIcon })
-        .bindPopup(`<strong>${journey.hospital_name || "Your Hospital"}</strong><br/>Receiving Destination`)
+        .bindPopup(hospitalLabel)
         .addTo(group);
     }
 
@@ -210,12 +212,10 @@ export function HospitalIncomingJourneyMapModal({
         iconSize: [24, 24],
         iconAnchor: [12, 12],
       });
+      const deviceLabel = document.createElement("span");
+      deviceLabel.textContent = `Incoming device · ${journey.location_source || "Source unavailable"}`;
       L.marker([journey.latest_lat, journey.latest_lng], { icon: pIcon })
-        .bindPopup(
-          `Incoming Device (${journey.location_source || "GPS"})<br/>Updated: ${
-            journey.last_location_at ? new Date(journey.last_location_at).toLocaleTimeString() : "Recent"
-          }`
-        )
+        .bindPopup(deviceLabel)
         .addTo(group);
 
       if (journey.accuracy_meters != null && journey.accuracy_meters > 0) {
@@ -246,8 +246,8 @@ export function HospitalIncomingJourneyMapModal({
   }, [journey]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/60 p-4 backdrop-blur-sm">
-      <div className="card w-full max-w-3xl bg-white p-5 space-y-4 text-xs shadow-2xl">
+    <div>
+      <div className="card w-full bg-white p-5 space-y-4 text-xs">
         <div className="flex flex-wrap items-start justify-between gap-2 border-b border-navy-900/10 pb-3">
           <div>
             <h3 className="font-display text-base font-bold text-navy-900">
@@ -317,9 +317,10 @@ export function HospitalIncomingJourneyMapModal({
 
             <div
               ref={containerRef}
-              className="w-full h-[320px] rounded-xl border border-navy-900/15 overflow-hidden z-0"
+              className="w-full h-[380px] rounded-xl border border-navy-900/15 overflow-hidden z-0"
               aria-label="Hospital incoming journey map"
             />
+            <p className="text-navy-900/60">The dashed line shows straight-line direction. Road distance and ETA, when available, come from routing.</p>
           </>
         )}
       </div>

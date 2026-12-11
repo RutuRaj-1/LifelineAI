@@ -100,3 +100,15 @@ To make a verified hospital appear on the Patient Emergency Map (`/patient/emerg
 1. Configure a Bharati Vidyapeeth-themed demo hospital and one secondary demo hospital via `/hospital/apply`, approve both via `/admin`, add `city`/`lat`/`lng` under `/hospital` -> **Profile**, and attest `ER_BED` / `ICU_BED` capacity.
 2. On `/patient/emergency/:caseId`, select the desired hospital -> enable live location sharing -> click **Notify Hospital & Start Journey** (single-click idempotent submission).
 3. Monitor active tracking (`watchPosition` or the clearly labeled `Academic Testing: Simulated Geolocation Step` helper), test **Pause Tracking** / **Switch Destination**, inspect the hospital's **`INCOMING EMERGENCY ALERTS`** banner, **Incoming Journey Map**, and **Medical Brief (`A`–`H`)**, then complete **Accept & Reserve Bed** -> **Confirm Arrival** -> existing **Doctor Dashboard** clinical assignment and consultation workflow.
+## Two-hospital provisioning dry run
+
+No demonstration records were created by this check. A bounded live read against the default Cloud Firestore database returned two hospital records, zero resource records, and zero referral records. The counts do not establish that either hospital is approved for this demonstration.
+
+| Proposed institution | Usable emergency beds | Usable ICU beds | Usable general beds | Usable ventilators |
+| --- | ---: | ---: | ---: | ---: |
+| Siddhi Hospital — Academic Demo | 0 | 0 | 2 | 0 |
+| Bharati Hospital — Academic Demo | 3 | 2 | 8 | 2 |
+
+These are proposed fictional capacities. Provisioning requires approved addresses and coordinates, identified coordinator accounts, identified junior and senior doctor accounts for Bharati, and explicit authorization for live changes. Match existing applications and memberships first. Use the institutional approval, staffing, inventory, and readiness attestation workflows. No synthetic admissions are needed to show reduced readiness.
+
+The Hospital Dashboard exposes a selected-case incoming map after a referral is opened. An authorization or fetch failure clears the displayed location. GPS events update the selected map without refetching the resource inventory or referral inbox. The dashed line is a straight-line indicator. Physical arrival still requires explicit confirmation by staff.
