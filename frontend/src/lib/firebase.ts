@@ -26,11 +26,25 @@ export async function signInWithGooglePopup(): Promise<{ idToken: string; email:
   const auth = getAuth(app);
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
-  const cred = await signInWithPopup(auth, provider);
-  const idToken = await cred.user.getIdToken();
-  return {
-    idToken,
-    email: cred.user.email,
-    displayName: cred.user.displayName,
-  };
+  const timeoutPromise = new Promise<never>((_, reject) =>
+    window.setTimeout(() => reject(new Error("Google Sign-In popup timed out or was blocked by your browser. Allow popups for localhost and try again.")), 45000)
+  );
+  try {
+    const cred = await Promise.race([signInWithPopup(auth, provider), timeoutPromise]);
+    const idToken = await cred.user.getIdToken();
+    return {
+      idToken,
+      email: cred.user.email,
+      displayName: cred.user.displayName,
+    };
+  } catch (err: any) {
+    const code = err?.code as string | undefined;
+    if (code === "auth/popup-blocked") {
+      throw new Error("Your browser blocked the Google Sign-In popup. Allow popups for this site and click again.");
+    }
+    if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+      throw new Error("Google Sign-In popup was closed before finishing sign in.");
+    }
+    throw err;
+  }
 }

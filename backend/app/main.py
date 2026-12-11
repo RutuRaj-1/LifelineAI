@@ -82,6 +82,32 @@ app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in settings.co
                    allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 
+try:
+    from google.api_core.exceptions import ResourceExhausted as _FirestoreResourceExhausted, RetryError as _FirestoreRetryError
+except Exception:  # pragma: no cover
+    _FirestoreResourceExhausted = None
+    _FirestoreRetryError = None
+
+if _FirestoreResourceExhausted is not None:
+    from fastapi.responses import JSONResponse as _JSONResponse
+
+    @app.exception_handler(_FirestoreResourceExhausted)
+    async def _firestore_quota_handler(_request, _exc):
+        return _JSONResponse(
+            status_code=503,
+            content={
+                "detail": "Cloud Firestore daily read quota exceeded (429 RESOURCE_EXHAUSTED). Wait for daily quota reset or upgrade Firebase billing.",
+            },
+        )
+
+    @app.exception_handler(_FirestoreRetryError)
+    async def _firestore_retry_handler(_request, exc):
+        return _JSONResponse(
+            status_code=503,
+            content={"detail": f"Cloud Firestore request timed out or quota exceeded: {exc}"},
+        )
+
+
 @app.get("/health", tags=["System"])
 @app.get("/api/health", tags=["System"])
 def health():

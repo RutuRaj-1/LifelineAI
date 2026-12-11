@@ -1151,7 +1151,11 @@ class FirestoreSession:
             return self._dirty[key]
         if key in self._pending:
             return self._pending[key]
-        snapshot = self.client.collection(collection).document(str(document_id)).get()
+        doc_ref = self.client.collection(collection).document(str(document_id))
+        try:
+            snapshot = doc_ref.get(timeout=8.0, retry=None)
+        except TypeError:
+            snapshot = doc_ref.get()
         if not snapshot.exists:
             return None
         data = snapshot.to_dict() or {}
@@ -1206,7 +1210,10 @@ class FirestoreSession:
                 pushed += 1
                 if pushed >= 3:
                     break
-        snapshots = query_ref.stream()
+        try:
+            snapshots = query_ref.stream(timeout=8.0, retry=None)
+        except TypeError:
+            snapshots = query_ref.stream()
         by_key: dict[str, FirestoreModel] = {}
         for snapshot in snapshots:
             key = f"{collection}/{snapshot.id}"

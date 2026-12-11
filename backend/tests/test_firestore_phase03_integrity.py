@@ -68,8 +68,21 @@ def test_live_configuration_rejects_endpoint_overrides():
     assert Settings(firebase_project_id="lifeline-ai-cdabc").firebase_mode == "live"
     with pytest.raises(ValueError, match="FIRESTORE_EMULATOR_HOST"):
         Settings(firebase_project_id="lifeline-ai-cdabc", firestore_emulator_host="localhost:1234")
-    with pytest.raises(ValueError, match="FIREBASE_MODE must be live"):
+    with pytest.raises(ValueError, match="FIRESTORE_EMULATOR_HOST"):
         Settings(firebase_mode="emulator")
+    emulator_settings = Settings(
+        firebase_mode="emulator",
+        firestore_emulator_host="127.0.0.1:8081",
+    )
+    assert emulator_settings.firebase_mode == "emulator"
+    with pytest.raises(ValueError, match="loopback"):
+        Settings(firebase_mode="emulator", firestore_emulator_host="example.com:8081")
+    with pytest.raises(ValueError, match="not allowed in production"):
+        Settings(
+            app_env="production",
+            firebase_mode="emulator",
+            firestore_emulator_host="127.0.0.1:8081",
+        )
     with pytest.raises(ValueError, match="Unexpected Firebase project"):
         Settings(app_env="development", firebase_project_id="unexpected-project")
 

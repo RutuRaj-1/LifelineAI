@@ -31,6 +31,7 @@ firebase-admin.json
 local_demo_data/
 demo_dataset/
 *import_manifest*.json
+.emulator_data/
 
 # OS
 .DS_Store

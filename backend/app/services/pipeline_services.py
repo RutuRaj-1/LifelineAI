@@ -225,9 +225,29 @@ class DbServices:
             previous_emergencies: list[dict] = []
             conditions_and_surgeries: list[dict] = []
             medications: list[dict] = []
+            functional_requirements: list[dict] = []
+            investigations: list[dict] = []
+            significant_events: list[dict] = []
 
             def _cat_permitted(cat_name: str) -> bool:
                 return allowed_cats is None or cat_name in allowed_cats
+
+            computed_age = None
+            if getattr(patient, "dob", None):
+                try:
+                    dob_year = int(str(patient.dob)[:4])
+                    computed_age = max(0, utc_now().year - dob_year)
+                except Exception:
+                    computed_age = None
+            patient_profile = {
+                "patient_id": patient.id,
+                "full_name": patient.display_name if _cat_permitted("PATIENT_IDENTITY_CONTACT") or allowed_cats is None else f"Patient #{patient.id}",
+                "dob": getattr(patient, "dob", None) if _cat_permitted("PATIENT_IDENTITY_CONTACT") or allowed_cats is None else None,
+                "age": computed_age,
+                "gender": getattr(patient, "gender", None),
+                "blood_group": getattr(patient, "blood_group", None),
+                "profile_type": getattr(patient, "profile_type", None),
+            }
 
             # A. Current emergency incident references
             if case is not None and _cat_permitted("EMERGENCY_INCIDENT"):
@@ -296,6 +316,42 @@ class DbServices:
                     )
                     allergies.append({
                         "statement": f"{safe_val} (Status: {status_tag})",
+                        "source_ref_id": ref_id,
+                        "verification_category": vcat,
+                        "source_date": s_date,
+                    })
+                elif ftype in ("FUNCTIONAL", "MOBILITY", "CARE_REQUIREMENT", "ASSISTANCE") and _cat_permitted("CONDITIONS"):
+                    source_refs[ref_id] = EvidenceSourceRef(
+                        source_ref_id=ref_id,
+                        patient_id=patient_id,
+                        source_type="CLINICAL_FACT",
+                        source_id=f.id,
+                        title=f"Functional / Care Requirement ({fstatus})",
+                        source_date=s_date,
+                        source_version=1,
+                        verification_category=vcat,
+                        excerpt=safe_val,
+                    )
+                    functional_requirements.append({
+                        "statement": f"{safe_val} ({fstatus})",
+                        "source_ref_id": ref_id,
+                        "verification_category": vcat,
+                        "source_date": s_date,
+                    })
+                elif ftype in ("LAB", "VITAL", "INVESTIGATION", "OBSERVATION") and _cat_permitted("CONDITIONS"):
+                    source_refs[ref_id] = EvidenceSourceRef(
+                        source_ref_id=ref_id,
+                        patient_id=patient_id,
+                        source_type="CLINICAL_FACT",
+                        source_id=f.id,
+                        title=f"Investigation / Observation ({fstatus})",
+                        source_date=s_date,
+                        source_version=1,
+                        verification_category=vcat,
+                        excerpt=safe_val,
+                    )
+                    investigations.append({
+                        "statement": f"{safe_val}",
                         "source_ref_id": ref_id,
                         "verification_category": vcat,
                         "source_date": s_date,
@@ -506,7 +562,9 @@ class DbServices:
                     dt = rx.prescription_date or (rx.created_at.date().isoformat() if rx.created_at else None)
                     vcat = "CLINICIAN_VERIFIED" if rx.verification_status == "CLINICIAN_VERIFIED" else "DOCUMENTED_RECORD"
                     is_stopped = rx.status != "ACTIVE"
-                    prefix = "[HISTORICAL / STOPPED — NOT ACTIVE] " if is_stopped else ""
+                    freq_l = (rx.frequency or "").lower()
+                    is_prn = (not is_stopped) and ("prn" in freq_l or "as needed" in freq_l)
+                    prefix = "[HISTORICAL / STOPPED — NOT ACTIVE] " if is_stopped else ("[PRN — AS NEEDED] " if is_prn else "")
                     stmt = f"{prefix}{sanitize_untrusted_text(rx.medication_name)} {rx.dosage or ''} — {rx.frequency or 'schedule not specified'} (documented {dt or 'date unknown'})".strip()
                     source_refs[ref_id] = EvidenceSourceRef(
                         source_ref_id=ref_id,
@@ -526,6 +584,7 @@ class DbServices:
                         "source_date": dt,
                         "is_reconciled": False,
                         "is_discontinued": is_stopped,
+                        "is_prn": is_prn,
                     })
 
             # E. Uploaded Medical Reports + pre-indexed patient-isolated Chunks
@@ -602,7 +661,7 @@ class DbServices:
 
                 event_rows = document_intelligence.current_events(db, patient_id, reports)
                 event_rows.sort(key=lambda event: (event.event_start_date or "", event.id), reverse=True)
-                for event in [row for row in event_rows if row.review_status != "REJECTED"][:12]:
+                for event in [row for row in event_rows if row.review_status != "REJECTED"][:30]:
                     base_ref = source_refs.get(f"RPT-{event.report_id}")
                     if base_ref is None:
                         continue
@@ -614,19 +673,47 @@ class DbServices:
                         "page_number": event.source_page,
                         "excerpt": excerpt[:300],
                     })
+                    status_label = (event.clinical_status or "DOCUMENTED").lower().replace("_", " ")
+                    ev_stmt = f"Prior document entry ({status_label}, {event.event_start_date or 'undated'}): {excerpt}"[:400]
                     conditions_and_surgeries.append({
-                        "statement": f"Prior document entry ({event.clinical_status.lower().replace('_', ' ')}): {excerpt}"[:400],
+                        "statement": ev_stmt,
                         "source_ref_id": ref_id,
                         "verification_category": "OCR_EXTRACTED_UNVERIFIED",
                         "source_date": event.event_start_date,
                     })
+                    low = excerpt.lower()
+                    if any(k in low for k in ("bedbound", "mobility", "assistance", "wheelchair", "walker", "transfer", "functional", "caregiver", "positioning", "toileting", "feeding")):
+                        functional_requirements.append({
+                            "statement": ev_stmt,
+                            "source_ref_id": ref_id,
+                            "verification_category": "OCR_EXTRACTED_UNVERIFIED",
+                            "source_date": event.event_start_date,
+                        })
+                    elif any(k in low for k in ("platelet", "hb", "hemoglobin", "wbc", "creatinine", "lab", "cbc", "blood", "x-ray", "xray", "mri", "ct ", "ultrasound", "ecg", "spo2", "bp ", "glucose", "/ul", "g/dl", "mg/dl")):
+                        investigations.append({
+                            "statement": ev_stmt,
+                            "source_ref_id": ref_id,
+                            "verification_category": "OCR_EXTRACTED_UNVERIFIED",
+                            "source_date": event.event_start_date,
+                        })
+                    elif any(k in low for k in ("fracture", "injury", "fall", "hospital", "admit", "admission", "surgery", "emergency", "icu", "episode", "skin", "rash", "ulcer", "swelling")):
+                        significant_events.append({
+                            "statement": ev_stmt,
+                            "source_ref_id": ref_id,
+                            "verification_category": "OCR_EXTRACTED_UNVERIFIED",
+                            "source_date": event.event_start_date,
+                        })
 
             return {
                 "consent_ai_summary": bool(patient.consent_ai_summary),
+                "patient_profile": patient_profile,
                 "allergies": allergies,
                 "previous_emergencies": previous_emergencies,
                 "conditions_and_surgeries": conditions_and_surgeries,
                 "medications": medications,
+                "functional_requirements": functional_requirements,
+                "investigations": investigations,
+                "significant_events": significant_events,
                 "docs": docs,
                 "stored_chunks": stored_chunks,
                 "source_refs": source_refs,

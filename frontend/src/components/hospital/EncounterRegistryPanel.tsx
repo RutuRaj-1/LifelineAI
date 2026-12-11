@@ -55,6 +55,10 @@ export default function EncounterRegistryPanel({ departments, perms, onRefreshPa
     clinical_authorization_ref: "",
   });
   const [transferring, setTransferring] = useState(false);
+  const [feeSelection, setFeeSelection] = useState<string>("NOT_RECORDED");
+  const [dispositionChoice, setDispositionChoice] = useState<"UNDER_OBSERVATION" | "ADMITTED" | "NOT_ADMITTED" | "TRANSFERRED">("ADMITTED");
+  const [dispositionReason, setDispositionReason] = useState("");
+  const [savingDisp, setSavingDisp] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -91,10 +95,11 @@ export default function EncounterRegistryPanel({ departments, perms, onRefreshPa
       setTransferAuths([]);
       return;
     }
+    setFeeSelection(selected.fee_status || "NOT_RECORDED");
     clinicalCoordinationApi.listTransferAuthorizations(selected.id)
       .then((rows) => setTransferAuths(rows.filter((a) => a.authorization_status === "APPROVED")))
       .catch(() => setTransferAuths([]));
-  }, [selected?.id]);
+  }, [selected?.id, selected?.fee_status]);
 
   async function handleWalkInSubmit(e: FormEvent) {
     e.preventDefault();
@@ -307,26 +312,128 @@ export default function EncounterRegistryPanel({ departments, perms, onRefreshPa
                 </p>
               </div>
               <div>
-                <p className="text-navy-900/60">Arrival & Registration</p>
+                <p className="text-navy-900/60">Arrival &amp; Reception Token</p>
                 <p className="font-medium text-navy-900">
+                  Token: <strong className="font-mono">{selected.reception_token || "Pending"}</strong> · Fee:{" "}
+                  <strong>{selected.fee_status || "NOT_RECORDED"}</strong>
+                </p>
+                <p className="text-[11px] text-navy-900/65">
                   Arrived: {selected.arrival_at ? new Date(selected.arrival_at).toLocaleString() : "Pending"}
+                  {selected.admission_disposition ? ` · Disposition: ${selected.admission_disposition}` : ""}
                 </p>
               </div>
             </div>
 
-            {/* Complete Registration / Status Transition */}
-            {hasPerm("ENCOUNTER_REGISTER") && selected.encounter_status === "ARRIVED" && (
-              <button
-                type="button"
-                onClick={async () => {
-                  await hospitalEncountersApi.register(selected.id, { encounter_status: "REGISTERED" });
-                  setNotice(`Registration completed for ${selected.encounter_reference}.`);
-                  await loadData();
-                }}
-                className="btn-secondary text-xs"
-              >
-                Complete Operational Registration
-              </button>
+            {/* Reception Registration, Token & Fee Status (never blocks clinical care) */}
+            {hasPerm("ENCOUNTER_REGISTER") && !["CLOSED", "CANCELLED"].includes(selected.encounter_status) && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-navy-900/10 bg-slate-50 p-3 text-xs">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await hospitalEncountersApi.register(selected.id, {
+                        encounter_status: selected.encounter_status === "ARRIVED" ? "REGISTERED" : undefined,
+                        generate_reception_token: true,
+                        fee_status: feeSelection,
+                      });
+                      setNotice(`Reception registration & fee status updated for ${selected.encounter_reference}.`);
+                      await loadData();
+                      onRefreshParent?.();
+                    } catch (err) {
+                      setError(err instanceof ApiError ? err.message : "Failed to update registration");
+                    }
+                  }}
+                  className="btn-secondary text-xs"
+                >
+                  {selected.encounter_status === "ARRIVED" ? "Complete Reception Registration" : "Update Reception / Token"}
+                </button>
+                <select
+                  className="input text-xs py-1"
+                  value={feeSelection}
+                  onChange={(e) => setFeeSelection(e.target.value)}
+                  aria-label="Administrative fee status"
+                >
+                  <option value="NOT_RECORDED">Fee: Not Recorded</option>
+                  <option value="PENDING">Fee: Pending</option>
+                  <option value="RECORDED">Fee: Recorded</option>
+                  <option value="NOT_APPLICABLE">Fee: Not Applicable</option>
+                </select>
+                {selected.active_allocation && selected.active_allocation.allocation_status !== "OCCUPIED" && hasPerm("BED_ASSIGN") && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await hospitalInventoryApi.occupyAllocation(selected.active_allocation!.id, selected.id);
+                        setNotice(`Physical bed ${selected.active_allocation!.unit_code || ""} marked OCCUPIED.`);
+                        await loadData();
+                        onRefreshParent?.();
+                      } catch (err) {
+                        setError(err instanceof ApiError ? err.message : "Failed to mark bed occupied");
+                      }
+                    }}
+                    className="btn-primary text-xs"
+                  >
+                    Mark Physical Bed Occupied
+                  </button>
+                )}
+                <span className="text-[10px] text-navy-900/55">
+                  Payment status is administrative only and never delays emergency care.
+                </span>
+              </div>
+            )}
+
+            {/* Admission Disposition (Clinician / Coordinator gated; releases bed on NOT_ADMITTED) */}
+            {!["CLOSED", "CANCELLED"].includes(selected.encounter_status) && (
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50/30 p-3 space-y-2 text-xs">
+                <h4 className="font-bold uppercase tracking-wider text-indigo-950 text-[11px]">
+                  Admission Disposition
+                </h4>
+                <div className="grid gap-2 sm:grid-cols-[200px_1fr_auto]">
+                  <select
+                    className="input text-xs py-1"
+                    value={dispositionChoice}
+                    onChange={(e) => setDispositionChoice(e.target.value as any)}
+                  >
+                    <option value="UNDER_OBSERVATION">UNDER_OBSERVATION</option>
+                    <option value="ADMITTED">ADMITTED</option>
+                    <option value="NOT_ADMITTED">NOT_ADMITTED (Release Bed)</option>
+                    <option value="TRANSFERRED">TRANSFERRED</option>
+                  </select>
+                  <input
+                    className="input text-xs py-1"
+                    placeholder="Reason / clinical disposition authorization notes *"
+                    value={dispositionReason}
+                    onChange={(e) => setDispositionReason(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    disabled={savingDisp || dispositionReason.trim().length < 2}
+                    onClick={async () => {
+                      setSavingDisp(true);
+                      setError(null);
+                      try {
+                        await hospitalEncountersApi.recordDisposition(selected.id, {
+                          admission_disposition: dispositionChoice,
+                          disposition_reason: dispositionReason.trim(),
+                          release_allocated_bed: true,
+                          turnaround_state: "CLEANING",
+                        });
+                        setNotice(`Admission disposition '${dispositionChoice}' recorded.`);
+                        setDispositionReason("");
+                        await loadData();
+                        onRefreshParent?.();
+                      } catch (err) {
+                        setError(err instanceof ApiError ? err.message : "Failed to record disposition");
+                      } finally {
+                        setSavingDisp(false);
+                      }
+                    }}
+                    className="btn-primary text-xs"
+                  >
+                    {savingDisp ? "Saving…" : "Record Disposition"}
+                  </button>
+                </div>
+              </div>
             )}
 
             {/* Internal Movement / Transfer Form */}

@@ -12,6 +12,7 @@ from cloud_test_config import isolated_cloud_environment
 CLOUD = os.environ.get("LIFELINE_CLOUD_TESTS") == "1"
 os.environ.update(
     APP_ENV="test", DATABASE_PROVIDER="firestore", FIREBASE_MODE="live",
+    FIRESTORE_EMULATOR_HOST="",
     FIREBASE_PROJECT_ID="lifeline-ai-cdabc", FIREBASE_CREDENTIALS_PATH="",
     GOOGLE_APPLICATION_CREDENTIALS="", STORAGE_BACKEND="local",
     JWT_SECRET="lifeline-test-secret-key-min-32-chars-long-abc123-secure",
@@ -30,6 +31,7 @@ OFFLINE_TESTS = {
     "test_emergency_phase01_reconstruction",
     "test_emergency_phase02_journey",
     "test_family_demo_importer",
+    "test_hospital_command_centre_and_ai",
     "test_live_configuration",
     "test_local_runtime_providers",
 }

@@ -6,7 +6,12 @@ from threading import Lock
 import firebase_admin
 from firebase_admin import credentials, firestore
 
-from ...config import FIREBASE_ROUTING_OVERRIDES, OPERATIONAL_FIREBASE_PROJECT, get_settings
+from ...config import (
+    FIREBASE_ROUTING_OVERRIDES,
+    OPERATIONAL_FIREBASE_PROJECT,
+    _is_local_firestore_emulator_host,
+    get_settings,
+)
 
 
 class FirebaseConfigurationError(RuntimeError):
@@ -21,7 +26,18 @@ def get_firebase_app():
     settings = get_settings()
     if settings.app_env == "test" and settings.firebase_project_id == OPERATIONAL_FIREBASE_PROJECT:
         raise FirebaseConfigurationError("Tests cannot connect to the operational Firebase project")
-    if any(os.environ.get(key, "").strip() for key in FIREBASE_ROUTING_OVERRIDES):
+    if settings.firebase_mode == "emulator":
+        emulator_host = os.environ.get("FIRESTORE_EMULATOR_HOST", "").strip()
+        if not emulator_host and _is_local_firestore_emulator_host(settings.firestore_emulator_host):
+            os.environ["FIRESTORE_EMULATOR_HOST"] = settings.firestore_emulator_host.strip()
+            emulator_host = os.environ["FIRESTORE_EMULATOR_HOST"]
+        if (
+            not _is_local_firestore_emulator_host(emulator_host)
+            or emulator_host != settings.firestore_emulator_host
+            or any(os.environ.get(key, "").strip() for key in FIREBASE_ROUTING_OVERRIDES[1:])
+        ):
+            raise FirebaseConfigurationError("Invalid or non-local Firestore emulator endpoint")
+    elif any(os.environ.get(key, "").strip() for key in FIREBASE_ROUTING_OVERRIDES):
         raise FirebaseConfigurationError("Firebase endpoint override detected")
     with _init_lock:
         try:
@@ -50,7 +66,7 @@ def get_firestore_client():
     with _init_lock:
         if _client is None:
             _client = firestore.client(app=app, database_id="(default)")
-    return _client, "live", app.project_id
+    return _client, get_settings().firebase_mode, app.project_id
 
 
 def check_firestore_health() -> bool:

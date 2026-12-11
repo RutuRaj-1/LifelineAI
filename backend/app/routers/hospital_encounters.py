@@ -4,7 +4,7 @@ from ..db import FirestoreSession as Session
 
 from ..db import get_db
 from ..models import PatientMovementHistory, User
-from ..schemas import EncounterCreateIn, EncounterRegisterIn, EncounterTransferIn
+from ..schemas import EncounterCreateIn, EncounterDispositionIn, EncounterRegisterIn, EncounterTransferIn
 from ..security import require_hospital_permission
 from ..services import access_service, encounter_service, institution_access_service, patient_movement_service
 from ..services.serialize import encounter_dict, movement_dict
@@ -75,6 +75,25 @@ def register_or_update_encounter(
     """Complete operational registration, reconcile temporary patient identity, or update location/status."""
     _, hosp = institution_access_service.require_hospital_permission(db, user, "ENCOUNTER_REGISTER")
     enc = encounter_service.register_or_update_encounter(
+        db,
+        hospital=hosp,
+        encounter_id=encounter_id,
+        actor_user=user,
+        payload=body,
+    )
+    return encounter_dict(enc, detail=True)
+
+
+@router.post("/{encounter_id}/disposition")
+def record_encounter_disposition(
+    encounter_id: int,
+    body: EncounterDispositionIn,
+    user: User = Depends(require_hospital_permission("ENCOUNTER_READ_OPERATIONAL")),
+    db: Session = Depends(get_db),
+):
+    """Record authorized admission/observation disposition and release unneeded beds on NOT_ADMITTED."""
+    _, hosp = institution_access_service.require_hospital_permission(db, user, "ENCOUNTER_READ_OPERATIONAL")
+    enc = encounter_service.record_admission_disposition(
         db,
         hospital=hosp,
         encounter_id=encounter_id,

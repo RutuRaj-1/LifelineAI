@@ -15,6 +15,17 @@ FIREBASE_ROUTING_OVERRIDES = (
     "FIRESTORE_EMULATOR_HOST", "FIREBASE_AUTH_EMULATOR_HOST", "FIREBASE_STORAGE_EMULATOR_HOST",
     "STORAGE_EMULATOR_HOST", "DATASTORE_EMULATOR_HOST",
 )
+_NON_FIRESTORE_EMULATOR_OVERRIDES = FIREBASE_ROUTING_OVERRIDES[1:]
+
+
+def _is_local_firestore_emulator_host(host: str) -> bool:
+    address, separator, port = host.strip().rpartition(":")
+    return (
+        separator == ":"
+        and address in {"127.0.0.1", "localhost", "[::1]"}
+        and port.isdecimal()
+        and 1 <= int(port) <= 65535
+    )
 
 
 class Settings(BaseSettings):
@@ -47,8 +58,8 @@ class Settings(BaseSettings):
     ollama_model: str = "gemma3:1b"
     ollama_timeout_seconds: int = 120
     ollama_temperature: float = 0
-    ollama_num_ctx: int = 2048
-    ollama_max_output_tokens: int = 768
+    ollama_num_ctx: int = 4096
+    ollama_max_output_tokens: int = 1536
     llm_max_concurrent: int = 2
     llm_retry_attempts: int = 2
     embedding_provider: str = "ollama"
@@ -68,11 +79,18 @@ class Settings(BaseSettings):
     def validate_jwt_and_security(self) -> "Settings":
         if self.database_provider != "firestore":
             raise ValueError("DATABASE_PROVIDER must be firestore")
-        if self.firebase_mode != "live":
-            raise ValueError("FIREBASE_MODE must be live")
+        if self.firebase_mode not in {"live", "emulator"}:
+            raise ValueError("FIREBASE_MODE must be live or emulator")
         for variable in FIREBASE_ROUTING_OVERRIDES:
+            if self.firebase_mode == "emulator" and variable == "FIRESTORE_EMULATOR_HOST":
+                continue
             if os.environ.get(variable, "").strip() or getattr(self, variable.lower()).strip():
                 raise ValueError(f"Remove {variable} before using Cloud Firestore")
+        if self.firebase_mode == "emulator":
+            if self.app_env.lower() in {"production", "prod"}:
+                raise ValueError("Firestore Emulator mode is not allowed in production")
+            if not _is_local_firestore_emulator_host(self.firestore_emulator_host):
+                raise ValueError("FIRESTORE_EMULATOR_HOST must be a loopback host and valid port")
         if self.firebase_project_id != OPERATIONAL_FIREBASE_PROJECT and not (
             self.app_env == "test"
             and os.environ.get("LIFELINE_CLOUD_TESTS") == "1"

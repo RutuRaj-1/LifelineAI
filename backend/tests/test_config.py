@@ -69,3 +69,46 @@ def test_operational_firestore_client_is_blocked_during_tests(monkeypatch):
     monkeypatch.setattr(client, "get_settings", lambda: settings)
     with pytest.raises(client.FirebaseConfigurationError, match="operational"):
         client.get_firestore_client()
+
+
+def test_firestore_emulator_client_requires_the_configured_local_endpoint(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.infrastructure.firebase import client
+
+    endpoint = "127.0.0.1:8081"
+    settings = Settings(
+        _env_file=None,
+        app_env="development",
+        firebase_mode="emulator",
+        firestore_emulator_host=endpoint,
+    )
+    app = SimpleNamespace(project_id=settings.firebase_project_id)
+    firestore_client = object()
+    monkeypatch.setenv("FIRESTORE_EMULATOR_HOST", endpoint)
+    monkeypatch.setattr(client, "get_settings", lambda: settings)
+    monkeypatch.setattr(client.firebase_admin, "get_app", lambda name: app)
+    monkeypatch.setattr(client.firestore, "client", lambda **kwargs: firestore_client)
+    monkeypatch.setattr(client, "_client", None)
+
+    resolved_client, mode, project_id = client.get_firestore_client()
+
+    assert resolved_client is firestore_client
+    assert mode == "emulator"
+    assert project_id == settings.firebase_project_id
+
+
+def test_firestore_emulator_client_rejects_mismatched_environment_endpoint(monkeypatch):
+    from app.infrastructure.firebase import client
+
+    settings = Settings(
+        _env_file=None,
+        app_env="development",
+        firebase_mode="emulator",
+        firestore_emulator_host="127.0.0.1:8081",
+    )
+    monkeypatch.setenv("FIRESTORE_EMULATOR_HOST", "127.0.0.1:8080")
+    monkeypatch.setattr(client, "get_settings", lambda: settings)
+
+    with pytest.raises(client.FirebaseConfigurationError, match="Invalid or non-local"):
+        client.get_firebase_app()

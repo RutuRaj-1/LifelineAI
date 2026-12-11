@@ -9,7 +9,9 @@ import {
   emergencyOrchApi,
   HospitalAiReadinessResponse,
   HospitalCapability,
+  HospitalCommandCentreSummaryResponse,
   HospitalDepartment,
+  HospitalIncomingJourneyItem,
   HospitalIncomingJourneyResponse,
   HospitalPrearrivalPacketResponse,
   HospitalProfile,
@@ -35,6 +37,7 @@ import { TYPE_LABEL, priorityLabel, timeAgo } from "../lib/format";
 import {
   HospitalIncomingBanner,
   HospitalIncomingJourneyMapModal,
+  HospitalLiveIncomingMap,
   HospitalMedicalBriefModal,
 } from "../components/hospital/HospitalIncomingJourneyCard";
 import StatusStepper from "../components/StatusStepper";
@@ -130,6 +133,11 @@ function HospitalOperationsDashboard() {
   const [loadingJourneyMap, setLoadingJourneyMap] = useState(false);
   const [journeyMapError, setJourneyMapError] = useState<string | null>(null);
   const [journeyMapOpenCaseId, setJourneyMapOpenCaseId] = useState<number | null>(null);
+  const [commandSummary, setCommandSummary] = useState<HospitalCommandCentreSummaryResponse | null>(null);
+  const [allIncomingJourneys, setAllIncomingJourneys] = useState<HospitalIncomingJourneyItem[]>([]);
+  const [loadingAllJourneys, setLoadingAllJourneys] = useState(false);
+  const [allJourneysError, setAllJourneysError] = useState<string | null>(null);
+  const [focusedMapCaseId, setFocusedMapCaseId] = useState<number | null>(null);
   const journeyRequest = useRef(0);
   const wsStatus = useWsConnectionStatus();
   const [handoverDetail, setHandoverDetail] = useState<ClinicalHandoverItem | null>(null);
@@ -206,7 +214,12 @@ function HospitalOperationsDashboard() {
         setResourcesUnavailable(false);
       })
       .catch(() => setResourcesUnavailable(true));
-  }, []);
+    if (perms.includes("RESOURCE_READ")) {
+      referralApi.getCommandCentreSummary()
+        .then(setCommandSummary)
+        .catch(() => {});
+    }
+  }, [perms]);
 
   const loadRegistry = useCallback(() => {
     Promise.all([
@@ -234,6 +247,16 @@ function HospitalOperationsDashboard() {
       });
   }, []);
 
+  const loadAllIncomingJourneys = useCallback(() => {
+    if (!perms.includes("REFERRAL_REVIEW")) return;
+    setLoadingAllJourneys(true);
+    setAllJourneysError(null);
+    referralApi.getAllIncomingJourneys()
+      .then((res) => setAllIncomingJourneys(res.journeys || []))
+      .catch((err) => setAllJourneysError(err instanceof ApiError ? err.message : "Could not load live incoming map"))
+      .finally(() => setLoadingAllJourneys(false));
+  }, [perms]);
+
   const loadIncomingReferrals = useCallback(() => {
     setLoadingReferrals(true);
     referralApi
@@ -247,7 +270,8 @@ function HospitalOperationsDashboard() {
       })
       .finally(() => setLoadingReferrals(false));
     aiIntelApi.getHospitalReadiness().then(setHospReadiness).catch(() => {});
-  }, [referralFilter]);
+    loadAllIncomingJourneys();
+  }, [referralFilter, loadAllIncomingJourneys]);
 
   async function handleAcceptReferral() {
     if (!acceptModalRef) return;
@@ -394,6 +418,9 @@ function HospitalOperationsDashboard() {
   useEmergencyEvents((msg) => {
     const cid = msg?.case_id ?? msg?.data?.emergency_case_id;
     if (msg?.type === "INCIDENT_LOCATION_UPDATED") {
+      if (perms.includes("REFERRAL_REVIEW")) {
+        loadAllIncomingJourneys();
+      }
       if (journeyMapOpenCaseId != null && Number(cid) === journeyMapOpenCaseId) {
         void refreshIncomingJourneyMap(journeyMapOpenCaseId);
       }
@@ -913,25 +940,107 @@ function HospitalOperationsDashboard() {
         </div>
       )}
 
-      {/* --- TAB 1: EMERGENCY QUEUE --- */}
+      {/* --- TAB 1: COMMAND CENTRE (SECTIONS A-H) --- */}
       {activeTab === "queue" && (
-        <>
-          <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="font-display text-lg font-semibold text-navy-900">Active Incoming Patients</h2>
-            <button onClick={refreshQueue} className="btn-secondary text-xs">
-              🔄 Refresh Queue
-            </button>
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-lg font-bold text-navy-900">B. Resource Command Centre</h2>
+              <p className="text-[11px] text-navy-900/60">
+                Authoritative capacity metrics · Last attested:{" "}
+                {commandSummary?.last_attested_at ? timeAgo(commandSummary.last_attested_at) : "Not attested yet"} · WebSocket:{" "}
+                <strong>{wsStatus}</strong>
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  refreshQueue();
+                  loadOperationalResources();
+                  if (hasPerm("REFERRAL_REVIEW")) loadIncomingReferrals();
+                }}
+                className="btn-secondary text-xs"
+              >
+                🔄 Refresh Command Centre
+              </button>
+            </div>
           </div>
 
           {queueError && (
-            <div className="mb-4 rounded-lg bg-rose-50 p-3 text-xs font-medium text-rose-800 border border-rose-200">
+            <div className="rounded-lg bg-rose-50 p-3 text-xs font-medium text-rose-800 border border-rose-200">
               ⚠️ {queueError}
             </div>
           )}
+          {resourcesUnavailable && (
+            <p role="status" className="rounded border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-950">
+              Resource data could not be refreshed. Usable availability is unconfirmed.
+            </p>
+          )}
 
-          <h2 className="mb-2 font-display text-lg font-bold text-navy-900">Resource Command Centre</h2>
-          {resourcesUnavailable && <p role="status" className="mb-2 text-sm text-amber-900">Resource data could not be refreshed.</p>}
-          <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {/* Authoritative 12-tile Command Centre KPI grid */}
+          {commandSummary && (
+            <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 text-xs">
+              {[
+                { label: "Total Physical Beds", val: commandSummary.beds_summary.total_physical_beds, tone: "border-navy-900/15" },
+                {
+                  label: "Usable Emergency Beds",
+                  val: commandSummary.categories.ER_BED.freshness_status === "FRESH"
+                    ? commandSummary.categories.ER_BED.usable
+                    : "Unconfirmed",
+                  sub: commandSummary.categories.ER_BED.freshness_status,
+                  tone: "border-teal-300 bg-teal-50/40",
+                },
+                {
+                  label: "Usable ICU Beds",
+                  val: commandSummary.categories.ICU_BED.freshness_status === "FRESH"
+                    ? commandSummary.categories.ICU_BED.usable
+                    : "Unconfirmed",
+                  sub: commandSummary.categories.ICU_BED.freshness_status,
+                  tone: "border-teal-300 bg-teal-50/40",
+                },
+                {
+                  label: "Usable General Beds",
+                  val: commandSummary.categories.GENERAL_BED.freshness_status === "FRESH"
+                    ? commandSummary.categories.GENERAL_BED.usable
+                    : "Unconfirmed",
+                  sub: commandSummary.categories.GENERAL_BED.freshness_status,
+                  tone: "border-teal-200",
+                },
+                { label: "Occupied Beds", val: commandSummary.beds_summary.occupied_beds, tone: "border-indigo-200 bg-indigo-50/30" },
+                { label: "Temporarily Reserved", val: commandSummary.beds_summary.reserved_beds, tone: "border-sky-200 bg-sky-50/40" },
+                { label: "Awaiting Cleaning", val: commandSummary.beds_summary.cleaning_beds, tone: "border-amber-200 bg-amber-50/40" },
+                { label: "Unavailable / Unstaffed", val: commandSummary.beds_summary.unavailable_or_unstaffed_beds, tone: "border-rose-200 bg-rose-50/30" },
+                {
+                  label: "Usable Ventilators",
+                  val: commandSummary.categories.VENTILATOR.freshness_status === "FRESH"
+                    ? commandSummary.categories.VENTILATOR.usable
+                    : "Unconfirmed",
+                  sub: commandSummary.categories.VENTILATOR.freshness_status,
+                  tone: "border-navy-900/15",
+                },
+                {
+                  label: "Oxygen-Supported",
+                  val: commandSummary.categories.OXYGEN_SUPPORT.freshness_status === "FRESH"
+                    ? commandSummary.categories.OXYGEN_SUPPORT.usable
+                    : "Unconfirmed",
+                  sub: commandSummary.categories.OXYGEN_SUPPORT.freshness_status,
+                  tone: "border-navy-900/15",
+                },
+                { label: "Incoming Requests", val: commandSummary.incoming_requests_count, tone: "border-coral-300 bg-coral-50/40" },
+                { label: "Active Encounters", val: commandSummary.active_encounters_count, tone: "border-emerald-200 bg-emerald-50/40" },
+              ].map((card) => (
+                <div key={card.label} className={`card p-3 border ${card.tone}`}>
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-navy-900/60">{card.label}</p>
+                  <p className="mt-1 text-xl font-bold text-navy-900">{card.val ?? "Unknown"}</p>
+                  {card.sub && <p className="text-[10px] text-navy-900/55">{card.sub}</p>}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Per-resource aggregate readiness cards */}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {operationalResources.map((r) => (
               <div key={r.id} className="card space-y-1 p-3 text-xs">
                 <p className="font-semibold text-navy-900">{r.resource_type.replaceAll("_", " ")}</p>
@@ -950,6 +1059,173 @@ function HospitalOperationsDashboard() {
             )}
           </div>
 
+          {/* C. Live Incoming Patient Map */}
+          {hasPerm("REFERRAL_REVIEW") && (
+            <HospitalLiveIncomingMap
+              hospitalName={profile?.name}
+              hospitalLat={profile?.lat}
+              hospitalLng={profile?.lng}
+              journeys={allIncomingJourneys}
+              selectedCaseId={focusedMapCaseId ?? selected?.id ?? null}
+              loading={loadingAllJourneys}
+              error={allJourneysError}
+              onSelectCase={(cid) => {
+                setFocusedMapCaseId(cid);
+                const matchQueue = queue.find((q) => q.id === cid);
+                if (matchQueue) setSelected(matchQueue);
+              }}
+              onRefresh={loadAllIncomingJourneys}
+            />
+          )}
+
+          {/* D. Incoming Cases & AI Medical Intelligence */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-bold text-navy-900">
+                D. Incoming Cases &amp; AI Medical Intelligence
+              </h2>
+              {hasPerm("REFERRAL_REVIEW") && (
+                <button type="button" onClick={() => setActiveTab("referrals")} className="btn-secondary text-xs">
+                  Open Full Referrals Inbox ({incomingReferrals.length}) →
+                </button>
+              )}
+            </div>
+            {hasPerm("REFERRAL_REVIEW") && incomingReferrals.filter((r) => ["SENT", "REVIEWING", "CLARIFICATION_REQUIRED", "ACCEPTED"].includes(r.status)).length > 0 && (
+              <div className="grid gap-3 md:grid-cols-2">
+                {incomingReferrals
+                  .filter((r) => ["SENT", "REVIEWING", "CLARIFICATION_REQUIRED", "ACCEPTED"].includes(r.status))
+                  .map((r) => {
+                    const p = r.patient_summary;
+                    const j = r.journey_summary;
+                    const isFocused = (focusedMapCaseId ?? selected?.id) === r.emergency_case_id;
+                    const isPending = ["SENT", "REVIEWING", "CLARIFICATION_REQUIRED"].includes(r.status);
+                    return (
+                      <div
+                        key={`cc-ref-${r.id}`}
+                        className={`card p-4 space-y-2.5 text-xs border transition ${
+                          isFocused ? "ring-2 ring-teal-600 border-teal-500 bg-teal-50/15" : "border-navy-900/10"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <strong className="text-sm text-navy-900">{p?.full_name || `Emergency Case #${r.emergency_case_id}`}</strong>
+                              {p?.age != null && <span className="pill bg-slate-100 text-slate-700 text-[10px]">Age {p.age}</span>}
+                              <span className="pill bg-navy-900/10 text-navy-900 font-mono text-[10px]">{r.request_reference}</span>
+                              <span className={`pill text-[10px] font-bold ${
+                                r.status === "ACCEPTED" ? "bg-emerald-100 text-emerald-800" : "bg-sky-100 text-sky-800"
+                              }`}>{r.status}</span>
+                            </div>
+                            <p className="text-[11px] text-navy-900/70 mt-0.5">
+                              {TYPE_LABEL[p?.emergency_type || ""] || p?.emergency_type || "Emergency"} ·{" "}
+                              {p?.symptoms || "No incident narrative recorded"}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-3 text-[11px] text-navy-900/75">
+                          <span>Journey: <strong>{j?.journey_state?.replaceAll("_", " ") || "NOT STARTED"}</strong></span>
+                          {j?.location_sharing_status === "ACTIVE" ? (
+                            <span>
+                              {j.remaining_distance_km != null ? `${j.remaining_distance_km} km` : "GPS Active"}
+                              {j.eta_minutes != null ? ` (~${j.eta_minutes}m)` : ""}
+                              {j.last_location_at ? ` · ${timeAgo(j.last_location_at)}` : ""}
+                            </span>
+                          ) : (
+                            <span className="text-navy-900/50">Location withheld / paused</span>
+                          )}
+                          <span>
+                            Hold: <strong>{r.physical_allocation ? `${r.physical_allocation.unit_code} (${r.physical_allocation.allocation_status})` : r.active_reservation_status || "None"}</strong>
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5 pt-1 border-t border-navy-900/5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFocusedMapCaseId(r.emergency_case_id);
+                              void openMedicalBriefForReferral(r);
+                            }}
+                            className="rounded border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-900 hover:bg-indigo-100"
+                          >
+                            View Medical Case (A–K)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setFocusedMapCaseId(r.emergency_case_id)}
+                            className="btn-secondary !py-1 !px-2 text-[11px]"
+                          >
+                            Focus on Map
+                          </button>
+                          {isPending && hasPerm("REFERRAL_RESPOND") && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAcceptModalRef(r);
+                                  setAcceptNotes("");
+                                  setAcceptResourceType(
+                                    r.is_general_intake || !r.requested_resource_type || r.requested_resource_type === "GENERAL_EMERGENCY"
+                                      ? "ER_BED"
+                                      : r.requested_resource_type
+                                  );
+                                }}
+                                className="btn-primary !py-1 !px-2.5 text-[11px]"
+                              >
+                                Accept &amp; Reserve
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeclineModalRef(r);
+                                  setDeclineReason("NO_BEDS");
+                                  setDeclineNotes("");
+                                }}
+                                className="rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+                              >
+                                Decline
+                              </button>
+                            </>
+                          )}
+                          {r.status === "ACCEPTED" && r.active_reservation_id && !r.physical_allocation && hasPerm("BED_ASSIGN") && (
+                            <button
+                              type="button"
+                              onClick={() => openBindBedPicker(r)}
+                              className="btn-secondary !py-1 !px-2 text-[11px]"
+                            >
+                              Reserve Physical Bed
+                            </button>
+                          )}
+                          {r.status === "ACCEPTED" && hasPerm("ARRIVAL_CONFIRM") && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await emergencyOrchApi.recordArrival(r.emergency_case_id, "Physical patient arrival confirmed.");
+                                  loadIncomingReferrals();
+                                  loadOperationalResources();
+                                  refreshQueue();
+                                  setRegistryMessage(`Physical arrival confirmed for Case #${r.emergency_case_id}.`);
+                                } catch (e: any) {
+                                  setActionError(e.message || "Failed to confirm arrival");
+                                }
+                              }}
+                              className="rounded bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700"
+                            >
+                              Confirm Physical Arrival
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+
+          <h3 className="font-display text-base font-bold text-navy-900">
+            E–H. Active Case Operations, Reception &amp; Clinical Handover
+          </h3>
           <div className="grid gap-5 lg:grid-cols-[380px_1fr]">
             <div className="space-y-3">
               {queue.map((c) => {
@@ -957,7 +1233,10 @@ function HospitalOperationsDashboard() {
                 return (
                   <button
                     key={c.id}
-                    onClick={() => setSelected(c)}
+                    onClick={() => {
+                      setSelected(c);
+                      setFocusedMapCaseId(c.id);
+                    }}
                     className={`card block w-full p-4 text-left transition ${
                       selected?.id === c.id ? "ring-2 ring-teal-600 bg-teal-50/20" : ""
                     }`}
@@ -980,7 +1259,7 @@ function HospitalOperationsDashboard() {
               )}
               {!queue.length && !loadingQueue && (
                 <p className="card p-4 text-sm text-navy-900/50">
-                  No active incoming emergency requests at this facility.
+                  No active accepted emergency encounters at this facility yet.
                 </p>
               )}
             </div>
@@ -1205,7 +1484,54 @@ function HospitalOperationsDashboard() {
               </div>
             )}
           </div>
-        </>
+
+          {/* H. Expandable Operational Activity & Audit History */}
+          <details className="card p-4 text-xs border border-navy-900/10">
+            <summary className="cursor-pointer font-bold text-navy-900">
+              H. Expandable Operational Activity &amp; Audit History ({staffAudit.length} staff/institution event
+              {staffAudit.length === 1 ? "" : "s"} · {selected?.encounter?.movements?.length ?? 0} case movement
+              {(selected?.encounter?.movements?.length ?? 0) === 1 ? "" : "s"})
+            </summary>
+            <div className="mt-3 grid gap-3 md:grid-cols-2">
+              <div className="space-y-1.5">
+                <p className="font-semibold text-navy-900/75">Selected Case / Encounter Operational History</p>
+                {selected?.encounter?.movements?.length ? (
+                  selected.encounter.movements.slice(0, 10).map((mv) => (
+                    <div key={`mv-${mv.id}`} className="rounded bg-slate-50 px-2.5 py-1.5 border border-navy-900/10">
+                      <span className="font-mono font-bold text-teal-900">
+                        {mv.from_bed_code || mv.from_ward_name || "Arrival"} → {mv.to_bed_code || mv.to_ward_name || "Updated"}
+                      </span>{" "}
+                      · <span>{mv.movement_reason}</span>
+                      <span className="block text-[10px] text-navy-900/50">
+                        {mv.recorded_by_name || "Staff"} · {mv.moved_at ? new Date(mv.moved_at).toLocaleString() : ""}
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-navy-900/50">
+                    {selected ? `Case #${selected.id} (${selected.status}) — no internal bed movements logged yet.` : "Select an active case to inspect its operational history."}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <p className="font-semibold text-navy-900/75">Hospital Institutional &amp; Staff Audit Trail</p>
+                {staffAudit.length ? (
+                  staffAudit.slice(0, 10).map((ev) => (
+                    <div key={`sa-${ev.id}`} className="rounded bg-slate-50 px-2.5 py-1.5 border border-navy-900/10">
+                      <span className="font-mono font-bold text-navy-900">{ev.event_type}</span> ·{" "}
+                      <span>{ev.notes || ev.new_status || "Recorded"}</span>
+                      <span className="block text-[10px] text-navy-900/50">
+                        {ev.created_at ? new Date(ev.created_at).toLocaleString() : ""}
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-navy-900/50">Staff/institutional audit events load for Hospital Administrators.</p>
+                )}
+              </div>
+            </div>
+          </details>
+        </div>
       )}
 
       {/* --- TAB: INCOMING REFERRALS (Prompt 07) --- */}

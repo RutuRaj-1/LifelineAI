@@ -34,7 +34,9 @@ export default function Login() {
   const [qualification, setQualification] = useState("MD");
 
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const busy = passwordBusy || googleBusy;
 
   function switchPortal(next: LoginPortal) {
     setPortal(next);
@@ -49,7 +51,7 @@ export default function Login() {
   async function handleSignInSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    setBusy(true);
+    setPasswordBusy(true);
     try {
       const me = await login(email, password);
       if (portal === "hospital" && me.role !== "hospital" && me.role !== "applicant" && me.role !== "admin") {
@@ -64,14 +66,14 @@ export default function Login() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not sign in");
     } finally {
-      setBusy(false);
+      setPasswordBusy(false);
     }
   }
 
   async function handleCreateHospitalProfile(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    setBusy(true);
+    setPasswordBusy(true);
     try {
       await register({
         role: "applicant",
@@ -84,7 +86,7 @@ export default function Login() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not create hospital representative account");
     } finally {
-      setBusy(false);
+      setPasswordBusy(false);
     }
   }
 
@@ -95,7 +97,7 @@ export default function Login() {
       return;
     }
     setError(null);
-    setBusy(true);
+    setPasswordBusy(true);
     try {
       const res = await hospitalStaffApi.acceptInvitation({
         token: inviteToken.trim(),
@@ -111,13 +113,13 @@ export default function Login() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not activate doctor profile");
     } finally {
-      setBusy(false);
+      setPasswordBusy(false);
     }
   }
 
   async function handleGoogleLogin() {
     setError(null);
-    setBusy(true);
+    setGoogleBusy(true);
     try {
       const { idToken } = await signInWithGooglePopup();
       const targetRole = portal === "hospital" ? "applicant" : "family";
@@ -139,7 +141,7 @@ export default function Login() {
         setError("Could not sign in with Google");
       }
     } finally {
-      setBusy(false);
+      setGoogleBusy(false);
     }
   }
 
@@ -225,7 +227,7 @@ export default function Login() {
               <input className="input" type="password" required value={password} onChange={(e) => setPassword(e.target.value)} />
             </div>
             <button className="btn-primary w-full" disabled={busy}>
-              {busy
+              {passwordBusy
                 ? "Signing in…"
                 : portal === "hospital"
                 ? "Sign in as Hospital"
@@ -243,7 +245,7 @@ export default function Login() {
                 </div>
                 <GoogleSignInButton
                   label={
-                    busy
+                    googleBusy
                       ? "Connecting to Google…"
                       : portal === "hospital"
                       ? "Continue as Hospital with Google"

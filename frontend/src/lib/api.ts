@@ -18,7 +18,23 @@ async function req<T>(path: string, opts: RequestInit = {}): Promise<T> {
   if (t) headers["Authorization"] = `Bearer ${t}`;
   const isForm = opts.body instanceof FormData;
   if (!isForm && opts.body) headers["Content-Type"] = "application/json";
-  const res = await fetch(`${BASE}${path}`, { ...opts, headers });
+  const controller = opts.signal ? null : new AbortController();
+  const timeoutId = controller ? window.setTimeout(() => controller.abort(), 20000) : null;
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      ...opts,
+      headers,
+      signal: opts.signal || controller?.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new ApiError(504, "Server request timed out. Check backend / Cloud Firestore availability.");
+    }
+    throw err;
+  } finally {
+    if (timeoutId !== null) window.clearTimeout(timeoutId);
+  }
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -457,6 +473,65 @@ export interface ReferralJourneySummary {
   eta_minutes?: number | null;
 }
 
+export interface HospitalIncomingJourneyItem extends HospitalIncomingJourneyResponse {
+  referral_id?: number;
+  request_reference?: string;
+  patient_display_name?: string;
+  emergency_type?: string;
+}
+
+export interface HospitalIncomingJourneysListResponse {
+  hospital_id: number;
+  hospital_name?: string | null;
+  hospital_city?: string | null;
+  hospital_lat?: number | null;
+  hospital_lng?: number | null;
+  journeys: HospitalIncomingJourneyItem[];
+}
+
+export interface CommandCentreCategoryMetric {
+  resource_type: string;
+  usable: number | null;
+  physical: number | null;
+  occupied: number;
+  reserved: number;
+  cleaning: number;
+  freshness_status: string;
+  operational_status: string;
+}
+
+export interface HospitalCommandCentreSummaryResponse {
+  hospital: {
+    id: number;
+    name: string;
+    city?: string | null;
+    lat?: number | null;
+    lng?: number | null;
+    status: string;
+    operational_status: string;
+  };
+  beds_summary: {
+    total_physical_beds: number;
+    occupied_beds: number;
+    reserved_beds: number;
+    cleaning_beds: number;
+    unavailable_or_unstaffed_beds: number;
+  };
+  categories: {
+    ER_BED: CommandCentreCategoryMetric;
+    ICU_BED: CommandCentreCategoryMetric;
+    GENERAL_BED: CommandCentreCategoryMetric;
+    VENTILATOR: CommandCentreCategoryMetric;
+    OXYGEN_SUPPORT: CommandCentreCategoryMetric;
+  };
+  incoming_requests_count: number;
+  pending_requests_count: number;
+  active_encounters_count: number;
+  any_stale_resources: boolean;
+  last_attested_at?: string | null;
+  resources: OperationalResource[];
+}
+
 export interface HospitalIncomingJourneyResponse {
   emergency_case_id: number;
   hospital_id: number;
@@ -609,6 +684,12 @@ export const referralApi = {
 
   getIncomingJourney: (caseId: number) =>
     api.get<HospitalIncomingJourneyResponse>(`/hospital/cases/${caseId}/journey`),
+
+  getAllIncomingJourneys: () =>
+    api.get<HospitalIncomingJourneysListResponse>("/hospital/incoming-journeys"),
+
+  getCommandCentreSummary: () =>
+    api.get<HospitalCommandCentreSummaryResponse>("/hospital/command-centre/summary"),
 };
 
 // ==============================================================================
@@ -2159,6 +2240,12 @@ export interface PatientEncounterItem {
   current_bed_code?: string | null;
   arrival_at?: string | null;
   registered_at?: string | null;
+  reception_token?: string | null;
+  fee_status?: "NOT_RECORDED" | "PENDING" | "RECORDED" | "NOT_APPLICABLE" | string;
+  admission_disposition?: string | null;
+  disposition_reason?: string | null;
+  disposition_decided_by_user_id?: number | null;
+  disposition_decided_at?: string | null;
   operational_notes?: string | null;
   active_allocation?: ResourceAllocationItem | null;
   allocations?: ResourceAllocationItem[];
@@ -2262,7 +2349,14 @@ export const hospitalEncountersApi = {
   register: (encounterId: number, data: {
     patient_id?: number; operational_notes?: string; encounter_status?: string;
     department_id?: number; ward_id?: number; room_id?: number;
+    fee_status?: string; generate_reception_token?: boolean;
   }) => api.post<PatientEncounterItem>(`/hospital/encounters/${encounterId}/register`, data),
+  recordDisposition: (encounterId: number, data: {
+    admission_disposition: "UNDER_OBSERVATION" | "ADMITTED" | "NOT_ADMITTED" | "TRANSFERRED" | "CANCELLED";
+    disposition_reason: string;
+    release_allocated_bed?: boolean;
+    turnaround_state?: "AVAILABLE" | "CLEANING";
+  }) => api.post<PatientEncounterItem>(`/hospital/encounters/${encounterId}/disposition`, data),
   transfer: (encounterId: number, data: {
     to_department_id?: number; to_ward_id?: number; to_room_id?: number; to_bed_id?: number;
     movement_reason: string; clinical_authorization_ref?: string;
@@ -2659,6 +2753,47 @@ export interface StructuredSummaryContent {
   };
   section_e_missing_and_conflicting: MissingConflictingItem[];
   section_f_evidence_references: EvidenceSourceRef[];
+  summary_mode?: string;
+  hospital_detailed_summary?: {
+    A_patient_profile_overview?: string;
+    B_current_reported_incident?: {
+      emergency_type?: string;
+      reported_symptoms?: string;
+      incident_observations?: {
+        reporter_type?: string;
+        report_type?: string;
+        reported_text?: string;
+        received_at?: string | null;
+      }[];
+      historical_separation_note?: string;
+    };
+    C_detailed_documented_medical_history?: EvidenceStatement[];
+    D_significant_medical_events?: EvidenceStatement[];
+    E_reported_allergies_and_reactions?: EvidenceStatement[];
+    F_medication_information?: {
+      active?: EvidenceStatement[];
+      historical_or_stopped?: EvidenceStatement[];
+      prn?: EvidenceStatement[];
+    };
+    G_functional_and_care_requirements?: EvidenceStatement[];
+    H_relevant_investigation_findings?: EvidenceStatement[];
+    I_previous_approved_outcomes?: EvidenceStatement[];
+    J_missing_and_conflicting_information?: MissingConflictingItem[];
+    K_supporting_evidence_ids?: string[];
+  } | null;
+  generation_metadata?: {
+    model?: string;
+    generation_mode?: string;
+    summary_mode?: string;
+    truncated?: boolean;
+    done_reason?: string | null;
+    latency_ms?: number | null;
+    prompt_eval_count?: number | null;
+    eval_count?: number | null;
+    retrieved_report_count?: number;
+    retrieved_source_count?: number;
+    review_status?: string;
+  } | null;
   disclaimer: string;
 }
 

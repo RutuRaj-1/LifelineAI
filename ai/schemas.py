@@ -95,7 +95,24 @@ class MissingConflictingItem(BaseModel):
     requires_confirmation: bool = True
 
 
+class HospitalDetailedCaseSummary(BaseModel):
+    A_patient_profile_overview: str = ""
+    B_current_reported_incident: dict[str, Any] = Field(default_factory=dict)
+    C_detailed_documented_medical_history: list[EvidenceStatement] = Field(default_factory=list)
+    D_significant_medical_events: list[EvidenceStatement] = Field(default_factory=list)
+    E_reported_allergies_and_reactions: list[EvidenceStatement] = Field(default_factory=list)
+    F_medication_information: dict[str, list[EvidenceStatement]] = Field(
+        default_factory=lambda: {"active": [], "historical_or_stopped": [], "prn": []}
+    )
+    G_functional_and_care_requirements: list[EvidenceStatement] = Field(default_factory=list)
+    H_relevant_investigation_findings: list[EvidenceStatement] = Field(default_factory=list)
+    I_previous_approved_outcomes: list[EvidenceStatement] = Field(default_factory=list)
+    J_missing_and_conflicting_information: list[MissingConflictingItem] = Field(default_factory=list)
+    K_supporting_evidence_ids: list[str] = Field(default_factory=list)
+
+
 class StructuredSummaryContent(BaseModel):
+    summary_mode: str = "STANDARD"
     section_a_current_emergency: dict[str, Any] = Field(default_factory=dict)
     section_b_previous_emergencies: list[EvidenceStatement] = Field(default_factory=list)
     section_c_longitudinal_history: list[EvidenceStatement] = Field(default_factory=list)
@@ -104,6 +121,8 @@ class StructuredSummaryContent(BaseModel):
     )
     section_e_missing_and_conflicting: list[MissingConflictingItem] = Field(default_factory=list)
     section_f_evidence_references: list[EvidenceSourceRef] = Field(default_factory=list)
+    hospital_detailed_summary: HospitalDetailedCaseSummary | None = None
+    generation_metadata: dict[str, Any] = Field(default_factory=dict)
     disclaimer: str = MANDATORY_DISCLAIMER
 
 
@@ -236,6 +255,53 @@ def validate_summary_draft(
     for item in parsed.section_a_current_emergency.get("incident_items", []) or []:
         if item.get("source_ref_id") in authorized_sources:
             cited_ids.add(item["source_ref_id"])
+
+    if parsed.hospital_detailed_summary is not None:
+        hds = parsed.hospital_detailed_summary
+        ov = sanitize_untrusted_text((hds.A_patient_profile_overview or "").strip())
+        if (
+            DIAGNOSIS_LANGUAGE_RE.search(ov)
+            or PRESCRIPTION_COMMAND_RE.search(ov)
+            or OPERATIONAL_COMMAND_RE.search(ov)
+            or detect_prompt_injection(ov)
+        ):
+            rejected_count += 1
+            warnings.append("Sanitized prohibited language from patient profile overview narrative.")
+            hds.A_patient_profile_overview = "Profile overview requires direct clinician review of authorized records."
+        else:
+            hds.A_patient_profile_overview = ov[:900]
+
+        hds.C_detailed_documented_medical_history = _validate_statement_list(hds.C_detailed_documented_medical_history)
+        hds.D_significant_medical_events = _validate_statement_list(hds.D_significant_medical_events)
+        hds.E_reported_allergies_and_reactions = _validate_statement_list(hds.E_reported_allergies_and_reactions)
+        meds_detail = dict(hds.F_medication_information or {})
+        hds.F_medication_information = {
+            "active": _validate_statement_list(meds_detail.get("active", [])),
+            "historical_or_stopped": _validate_statement_list(meds_detail.get("historical_or_stopped", [])),
+            "prn": _validate_statement_list(meds_detail.get("prn", [])),
+        }
+        hds.G_functional_and_care_requirements = _validate_statement_list(hds.G_functional_and_care_requirements)
+        hds.H_relevant_investigation_findings = _validate_statement_list(hds.H_relevant_investigation_findings)
+        hds.I_previous_approved_outcomes = _validate_statement_list(hds.I_previous_approved_outcomes)
+        hds_groups = (
+            hds.C_detailed_documented_medical_history,
+            hds.D_significant_medical_events,
+            hds.E_reported_allergies_and_reactions,
+            hds.F_medication_information["active"],
+            hds.F_medication_information["historical_or_stopped"],
+            hds.F_medication_information["prn"],
+            hds.G_functional_and_care_requirements,
+            hds.H_relevant_investigation_findings,
+            hds.I_previous_approved_outcomes,
+        )
+        hds_cited: list[str] = []
+        for grp in hds_groups:
+            for s in grp:
+                for rid in s.source_ref_ids:
+                    if rid not in hds_cited:
+                        hds_cited.append(rid)
+                    cited_ids.add(rid)
+        hds.K_supporting_evidence_ids = hds_cited
 
     parsed.section_f_evidence_references = [
         ref for rid, ref in authorized_sources.items() if ref.patient_id == patient_id and (not cited_ids or rid in cited_ids)

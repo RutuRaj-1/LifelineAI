@@ -163,6 +163,7 @@ async def execute_ai_task(task_id: int) -> None:
             "requesting_user_id": t.requested_by_user_id,
             "purpose": t.purpose or t.operation_type,
             "draft_type": "CONSULTATION_PACKET" if t.consultation_request_id else ("HOSPITAL_PREARRIVAL" if t.recipient_hospital_id else "EMERGENCY_CONTEXT"),
+            "summary_mode": "HOSPITAL_DETAILED_CASE_SUMMARY" if (t.recipient_hospital_id or t.operation_type in ("HOSPITAL_PREARRIVAL", "HOSPITAL_DETAILED_CASE_SUMMARY")) else "STANDARD",
             "emergency_type": c.emergency_type if c else "other",
             "symptoms": c.symptoms if c else "",
             "lat": c.current_lat if c else None,
@@ -193,7 +194,7 @@ async def execute_ai_task(task_id: int) -> None:
                 except IntegrityError:
                     pass
             return
-        final_state = await asyncio.wait_for(get_pipeline().run(state), timeout=45.0)
+        final_state = await asyncio.wait_for(get_pipeline().run(state), timeout=60.0)
         if isinstance(final_state, dict) and final_state.get("agent_trace"):
             def sync_final_trace(db):
                 t = db.get(AiIntelligenceTask, task_id)

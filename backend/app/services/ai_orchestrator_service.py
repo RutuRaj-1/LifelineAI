@@ -309,12 +309,38 @@ def get_case_ai_context(db: Session, case_id: int, user: User) -> dict:
             draft = pre_draft
         else:
             draft = (
-                draft_q.filter(AiContextDraft.draft_type != "HOSPITAL_PREARRIVAL")
+                draft_q.filter(AiContextDraft.draft_type == "HOSPITAL_PREARRIVAL")
                 .order_by(AiContextDraft.created_at.desc())
                 .first()
             )
             if not draft:
-                draft = draft_q.order_by(AiContextDraft.created_at.desc()).first()
+                draft = (
+                    draft_q.filter(AiContextDraft.draft_type != "HOSPITAL_PREARRIVAL")
+                    .order_by(AiContextDraft.created_at.desc())
+                    .first()
+                )
+            has_detailed = bool(
+                draft
+                and isinstance(getattr(draft, "structured_content", None), dict)
+                and draft.structured_content.get("hospital_detailed_summary")
+            )
+            if not has_detailed:
+                res = generate_context_draft(
+                    db,
+                    acting_user=user,
+                    emergency_case_id=case.id,
+                    recipient_hospital_id=hosp.id,
+                    operation_type="HOSPITAL_DETAILED_CASE_SUMMARY",
+                    purpose="Hospital detailed clinical handover brief",
+                    run_async=False,
+                )
+                if res.get("draft"):
+                    return {
+                        "emergency_case_id": case.id,
+                        "latest_task": res["task"],
+                        "current_draft": res["draft"],
+                        "legacy_summary": None,
+                    }
     else:
         draft = (
             draft_q.filter(AiContextDraft.draft_type != "HOSPITAL_PREARRIVAL")

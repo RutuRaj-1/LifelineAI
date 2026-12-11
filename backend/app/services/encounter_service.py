@@ -20,7 +20,7 @@ from ..models import (
     ResourceAllocation,
     User,
 )
-from ..schemas import EncounterCreateIn, EncounterRegisterIn
+from ..schemas import AllocationReleaseIn, EncounterCreateIn, EncounterDispositionIn, EncounterRegisterIn
 
 logger = logging.getLogger("lifeline.encounter_service")
 
@@ -95,6 +95,8 @@ def create_or_link_referral_encounter(
             existing.arrival_at = case.arrived_at
         if existing.encounter_status == "EXPECTED":
             existing.encounter_status = "REGISTERED" if register_immediately else "ARRIVED"
+        if not getattr(existing, "reception_token", None):
+            existing.reception_token = f"TKN-{hospital_id}-{uuid.uuid4().hex[:5].upper()}"
         if register_immediately and existing.registered_at is None:
             existing.registered_at = now
             existing.registered_by_user_id = actor_user.id
@@ -105,11 +107,14 @@ def create_or_link_referral_encounter(
         return existing, False
 
     ref = f"ENC-{hospital_id}-{uuid.uuid4().hex[:8].upper()}"
+    token_val = f"TKN-{hospital_id}-{uuid.uuid4().hex[:5].upper()}"
     enc = PatientEncounter(
         hospital_id=hospital_id,
         patient_id=case.patient_id,
         emergency_case_id=case.id,
         encounter_reference=ref,
+        reception_token=token_val,
+        fee_status="NOT_RECORDED",
         encounter_type="EMERGENCY_REFERRAL",
         encounter_status="REGISTERED" if register_immediately else "ARRIVED",
         identity_status="LINKED" if case.patient_id else "TEMPORARY_UNIDENTIFIED",
@@ -212,6 +217,8 @@ def create_encounter(
         patient_id=linked_patient.id if linked_patient else None,
         emergency_case_id=None,
         encounter_reference=ref,
+        reception_token=f"TKN-{hospital.id}-{uuid.uuid4().hex[:5].upper()}",
+        fee_status=payload.fee_status or "NOT_RECORDED",
         encounter_type=payload.encounter_type,
         encounter_status="REGISTERED",
         identity_status=identity_status,
@@ -285,8 +292,21 @@ def register_or_update_encounter(
     if enc.registered_at is None:
         enc.registered_at = now
         enc.registered_by_user_id = actor_user.id
+    if payload.generate_reception_token or not getattr(enc, "reception_token", None):
+        enc.reception_token = getattr(enc, "reception_token", None) or f"TKN-{hospital.id}-{uuid.uuid4().hex[:5].upper()}"
+    if payload.fee_status is not None:
+        enc.fee_status = payload.fee_status
 
     if payload.encounter_status is not None:
+        if payload.encounter_status == "ADMITTED":
+            from . import institution_access_service
+
+            mem = institution_access_service.get_active_staff_membership(db, actor_user)
+            if mem and mem.staff_role == "RECEPTIONIST":
+                raise HTTPException(
+                    status.HTTP_403_FORBIDDEN,
+                    "Receptionists cannot record physician admission disposition decisions; use clinical disposition workflow.",
+                )
         enc.encounter_status = payload.encounter_status
         if payload.encounter_status == "DISCHARGED":
             enc.discharge_at = now
@@ -299,6 +319,107 @@ def register_or_update_encounter(
     db.commit()
     db.refresh(enc)
     _emit_ws("ENCOUNTER_REGISTERED", hospital.id, enc.patient_id, {"encounter_id": enc.id})
+    return enc
+
+
+def record_admission_disposition(
+    db: Session,
+    *,
+    hospital: Hospital,
+    encounter_id: int,
+    actor_user: User,
+    payload: EncounterDispositionIn,
+) -> PatientEncounter:
+    """Authorized admission/observation disposition with non-admission resource release."""
+    from . import institution_access_service, resource_allocation_service, resource_service
+
+    enc = db.get(PatientEncounter, encounter_id)
+    if not enc or enc.hospital_id != hospital.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Patient encounter not found at your hospital.")
+    if enc.encounter_status in ("CLOSED", "CANCELLED"):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Encounter is already in terminal state '{enc.encounter_status}'.")
+
+    mem = institution_access_service.get_active_staff_membership(db, actor_user)
+    if payload.admission_disposition in ("ADMITTED", "NOT_ADMITTED", "TRANSFERRED"):
+        if actor_user.role != "doctor" and (not mem or mem.staff_role == "RECEPTIONIST"):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Clinical admission disposition requires an authorized doctor or clinical coordinator (not receptionist).",
+            )
+
+    now = utc_now()
+    enc.admission_disposition = payload.admission_disposition
+    enc.disposition_reason = payload.disposition_reason.strip()
+    enc.disposition_decided_by_user_id = actor_user.id
+    enc.disposition_decided_at = now
+    if payload.admission_disposition == "ADMITTED":
+        enc.encounter_status = "ADMITTED"
+    elif payload.admission_disposition == "UNDER_OBSERVATION":
+        enc.encounter_status = "ACTIVE"
+    elif payload.admission_disposition == "TRANSFERRED":
+        enc.encounter_status = "TRANSFERRED"
+    elif payload.admission_disposition in ("NOT_ADMITTED", "CANCELLED"):
+        enc.encounter_status = "DISCHARGED" if payload.admission_disposition == "NOT_ADMITTED" else "CANCELLED"
+        enc.closed_at = now
+
+    enc.updated_at = now
+    db.commit()
+
+    if payload.admission_disposition in ("NOT_ADMITTED", "CANCELLED") and payload.release_allocated_bed:
+        active_allocs = (
+            db.query(ResourceAllocation)
+            .filter(
+                ResourceAllocation.hospital_id == hospital.id,
+                ResourceAllocation.patient_encounter_id == enc.id,
+                ResourceAllocation.allocation_status.in_(["HELD", "RESERVED", "OCCUPIED"]),
+            )
+            .all()
+        )
+        for alloc in active_allocs:
+            resource_allocation_service.release_allocation(
+                db,
+                hospital=hospital,
+                allocation_id=alloc.id,
+                actor_user=actor_user,
+                payload=AllocationReleaseIn(
+                    release_reason=f"{payload.admission_disposition}: {payload.disposition_reason[:100]}",
+                    mark_cleaning=(payload.turnaround_state == "CLEANING"),
+                ),
+            )
+        if enc.emergency_case_id:
+            from ..models import ReferralRequest, ResourceReservation
+
+            refs = (
+                db.query(ReferralRequest)
+                .filter(
+                    ReferralRequest.emergency_case_id == enc.emergency_case_id,
+                    ReferralRequest.hospital_id == hospital.id,
+                )
+                .all()
+            )
+            for rf in refs:
+                resvs = (
+                    db.query(ResourceReservation)
+                    .filter(
+                        ResourceReservation.referral_request_id == rf.id,
+                        ResourceReservation.reservation_status.in_(["HELD", "CONFIRMED"]),
+                    )
+                    .all()
+                )
+                for rv in resvs:
+                    resource_service.release_reservation(
+                        db,
+                        rv.id,
+                        reason=f"{payload.admission_disposition}: {payload.disposition_reason[:100]}",
+                        commit=True,
+                    )
+
+    db.refresh(enc)
+    _emit_ws("ADMISSION_DISPOSITION_UPDATED", hospital.id, enc.patient_id, {
+        "encounter_id": enc.id,
+        "admission_disposition": enc.admission_disposition,
+        "encounter_status": enc.encounter_status,
+    })
     return enc
 
 

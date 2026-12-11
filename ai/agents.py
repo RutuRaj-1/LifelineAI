@@ -200,11 +200,11 @@ class SummaryAgent:
         model: str = "",
         provider: str = "",
         ollama_base_url: str = "http://127.0.0.1:11434",
-        ollama_model: str = "qwen2.5:1.5b",
+        ollama_model: str = "gemma3:1b",
         ollama_timeout_seconds: int = 120,
         ollama_temperature: float = 0,
-        ollama_num_ctx: int = 2048,
-        ollama_max_output_tokens: int = 768,
+        ollama_num_ctx: int = 4096,
+        ollama_max_output_tokens: int = 1536,
         llm_retry_attempts: int = 2,
     ):
         self.rag = rag
@@ -235,6 +235,10 @@ class SummaryAgent:
             "missing_information": [],
         }
         consent = bool(bundle.get("consent_ai_summary", True))
+        draft_type = s.get("draft_type") or "EMERGENCY_CONTEXT"
+        summary_mode = s.get("summary_mode") or (
+            "HOSPITAL_DETAILED_CASE_SUMMARY" if draft_type == "HOSPITAL_PREARRIVAL" else "STANDARD"
+        )
         synthesis = await asyncio.to_thread(
             synthesize_structured_context,
             patient_id=s["patient_id"],
@@ -252,6 +256,7 @@ class SummaryAgent:
             ollama_num_ctx=self.ollama_num_ctx,
             ollama_max_output_tokens=self.ollama_max_output_tokens,
             llm_retry_attempts=self.llm_retry_attempts,
+            summary_mode=summary_mode,
         )
         trace = {
             "agent": self.agent_name,

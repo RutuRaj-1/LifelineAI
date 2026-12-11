@@ -1033,6 +1033,177 @@ def get_hospital_incoming_journey(db: Session, case_id: int, hospital_user: User
     }
 
 
+def get_hospital_all_incoming_journeys(db: Session, hospital_user: User) -> dict:
+    """Returns all active incoming journeys scoped strictly to the caller's hospital."""
+    from . import institution_access_service
+
+    _, hosp = institution_access_service.require_hospital_permission(db, hospital_user, "REFERRAL_REVIEW")
+    refs = (
+        db.query(ReferralRequest)
+        .filter(
+            ReferralRequest.hospital_id == hosp.id,
+            ReferralRequest.status.in_(["SENT", "REVIEWING", "CLARIFICATION_REQUIRED", "ACCEPTED"]),
+        )
+        .order_by(ReferralRequest.created_at.desc())
+        .all()
+    )
+    items: list[dict] = []
+    seen_cases: set[int] = set()
+    for rf in refs:
+        if rf.emergency_case_id in seen_cases:
+            continue
+        case = db.get(EmergencyCase, rf.emergency_case_id)
+        if not case or case.status in TERMINAL_CASE_STATUSES or case.status in ("ARRIVED", "PATIENT_ARRIVED"):
+            continue
+        seen_cases.add(case.id)
+        snap = get_hospital_incoming_journey(db, case.id, hospital_user)
+        pat = db.get(Patient, case.patient_id) if case.patient_id else None
+        snap["referral_id"] = rf.id
+        snap["request_reference"] = rf.request_reference
+        snap["patient_display_name"] = pat.display_name if pat else f"Case #{case.id}"
+        snap["emergency_type"] = case.emergency_type
+        items.append(snap)
+
+    return {
+        "hospital_id": hosp.id,
+        "hospital_name": hosp.name,
+        "hospital_city": hosp.city,
+        "hospital_lat": hosp.lat,
+        "hospital_lng": hosp.lng,
+        "journeys": items,
+    }
+
+
+def get_hospital_command_centre_summary(db: Session, hospital_user: User) -> dict:
+    """Authoritative Resource Command Centre & operational stats aggregated from live hospital models."""
+    from . import institution_access_service, physical_resource_service
+    from ..models import PatientEncounter, PhysicalResourceUnit
+    from .serialize import resource_dict
+
+    _, hosp = institution_access_service.require_hospital_permission(db, hospital_user, "RESOURCE_READ")
+    res_rows = (
+        db.query(HospitalResource)
+        .filter(HospitalResource.hospital_id == hosp.id)
+        .all()
+    )
+    res_items = [resource_dict(db, r) for r in res_rows]
+    units = physical_resource_service.list_physical_units(db, hospital_id=hosp.id)
+
+    def _unit_stats(unit_list: list[PhysicalResourceUnit]) -> dict:
+        displays = [resource_service.derive_unit_display_status(db, u) for u in unit_list]
+        return {
+            "total": len(unit_list),
+            "available": sum(1 for d in displays if d == "Available"),
+            "reserved": sum(1 for d in displays if d == "Reserved"),
+            "occupied": sum(1 for d in displays if d == "Occupied"),
+            "cleaning": sum(1 for d in displays if d == "Cleaning"),
+            "maintenance": sum(1 for d in displays if d == "Maintenance"),
+            "unstaffed": sum(1 for d in displays if d == "Unstaffed"),
+            "unknown": sum(1 for d in displays if d in ("Unknown", "Unavailable")),
+        }
+
+    bed_types = {"ER_BED", "ICU_BED", "GENERAL_BED", "PEDIATRIC_BED", "MATERNITY_BED", "ISOLATION_BED"}
+    bed_units = [u for u in units if (u.resource_type or "").upper() in bed_types]
+    overall_beds = _unit_stats(bed_units)
+
+    def _cat_usable(rtype: str) -> dict:
+        matching_units = [u for u in units if (u.resource_type or "").upper() == rtype]
+        matching_agg = next((r for r in res_items if (r.get("resource_type") or "").upper() == rtype), None)
+        if matching_agg:
+            freshness = matching_agg.get("freshness_status") or "UNKNOWN"
+            return {
+                "resource_type": rtype,
+                "usable": matching_agg.get("usable_capacity") if freshness == "FRESH" else None,
+                "physical": matching_agg.get("physical_capacity"),
+                "occupied": matching_agg.get("occupied_count", 0),
+                "reserved": matching_agg.get("active_reserved_holds", 0),
+                "cleaning": matching_agg.get("cleaning_count", 0),
+                "freshness_status": freshness,
+                "operational_status": matching_agg.get("operational_status"),
+            }
+        if matching_units:
+            st = _unit_stats(matching_units)
+            return {
+                "resource_type": rtype,
+                "usable": st["available"],
+                "physical": st["total"],
+                "occupied": st["occupied"],
+                "reserved": st["reserved"],
+                "cleaning": st["cleaning"],
+                "freshness_status": "FRESH",
+                "operational_status": "FUNCTIONAL",
+            }
+        return {
+            "resource_type": rtype,
+            "usable": None,
+            "physical": None,
+            "occupied": 0,
+            "reserved": 0,
+            "cleaning": 0,
+            "freshness_status": "UNCONFIGURED",
+            "operational_status": "UNKNOWN",
+        }
+
+    active_refs = (
+        db.query(ReferralRequest)
+        .filter(
+            ReferralRequest.hospital_id == hosp.id,
+            ReferralRequest.status.in_(["SENT", "REVIEWING", "CLARIFICATION_REQUIRED", "ACCEPTED"]),
+        )
+        .all()
+    )
+    active_encs = (
+        db.query(PatientEncounter)
+        .filter(
+            PatientEncounter.hospital_id == hosp.id,
+            PatientEncounter.encounter_status.in_(["EXPECTED", "ARRIVED", "REGISTERED", "ACTIVE", "ADMITTED"]),
+        )
+        .all()
+    )
+    verified_timestamps = [r.get("last_verified_at") for r in res_items if r.get("last_verified_at")]
+    return {
+        "hospital": {
+            "id": hosp.id,
+            "name": hosp.name,
+            "city": hosp.city,
+            "lat": hosp.lat,
+            "lng": hosp.lng,
+            "status": hosp.status,
+            "operational_status": getattr(hosp, "operational_status", "ACTIVE"),
+        },
+        "beds_summary": {
+            "total_physical_beds": overall_beds["total"] if bed_units else sum(
+                r.get("physical_capacity") or 0 for r in res_items if (r.get("resource_type") or "").upper() in bed_types
+            ),
+            "occupied_beds": overall_beds["occupied"] if bed_units else sum(
+                r.get("occupied_count") or 0 for r in res_items if (r.get("resource_type") or "").upper() in bed_types
+            ),
+            "reserved_beds": overall_beds["reserved"] if bed_units else sum(
+                r.get("active_reserved_holds") or 0 for r in res_items if (r.get("resource_type") or "").upper() in bed_types
+            ),
+            "cleaning_beds": overall_beds["cleaning"] if bed_units else sum(
+                r.get("cleaning_count") or 0 for r in res_items if (r.get("resource_type") or "").upper() in bed_types
+            ),
+            "unavailable_or_unstaffed_beds": (overall_beds["maintenance"] + overall_beds["unstaffed"] + overall_beds["unknown"])
+            if bed_units
+            else sum(r.get("maintenance_count") or 0 for r in res_items if (r.get("resource_type") or "").upper() in bed_types),
+        },
+        "categories": {
+            "ER_BED": _cat_usable("ER_BED"),
+            "ICU_BED": _cat_usable("ICU_BED"),
+            "GENERAL_BED": _cat_usable("GENERAL_BED"),
+            "VENTILATOR": _cat_usable("VENTILATOR"),
+            "OXYGEN_SUPPORT": _cat_usable("OXYGEN_SUPPORT"),
+        },
+        "incoming_requests_count": len(active_refs),
+        "pending_requests_count": sum(1 for r in active_refs if r.status in ("SENT", "REVIEWING", "CLARIFICATION_REQUIRED")),
+        "active_encounters_count": len(active_encs),
+        "any_stale_resources": any(r.get("freshness_status") != "FRESH" for r in res_items),
+        "last_attested_at": max(verified_timestamps) if verified_timestamps else None,
+        "resources": res_items,
+    }
+
+
 ALLOWED_AUDIO_MIME_TYPES = {
     "audio/webm",
     "audio/ogg",

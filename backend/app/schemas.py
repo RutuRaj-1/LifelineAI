@@ -1647,6 +1647,10 @@ class InventoryModeUpdateIn(BaseModel):
     tracking_mode: InventoryTrackingMode
 
 
+FeeStatus = Literal["NOT_RECORDED", "PENDING", "RECORDED", "NOT_APPLICABLE"]
+AdmissionDisposition = Literal["UNDER_OBSERVATION", "ADMITTED", "NOT_ADMITTED", "TRANSFERRED", "CANCELLED"]
+
+
 class EncounterCreateIn(BaseModel):
     patient_id: int | None = None
     emergency_case_id: int | None = None
@@ -1658,6 +1662,7 @@ class EncounterCreateIn(BaseModel):
     ward_id: int | None = None
     room_id: int | None = None
     operational_notes: str | None = Field(default=None, max_length=1000)
+    fee_status: FeeStatus | None = None
 
 
 class EncounterRegisterIn(BaseModel):
@@ -1670,6 +1675,15 @@ class EncounterRegisterIn(BaseModel):
     room_id: int | None = None
     operational_notes: str | None = Field(default=None, max_length=1000)
     encounter_status: EncounterStatus | None = None
+    fee_status: FeeStatus | None = None
+    generate_reception_token: bool = False
+
+
+class EncounterDispositionIn(BaseModel):
+    admission_disposition: AdmissionDisposition
+    disposition_reason: str = Field(..., min_length=2, max_length=500)
+    release_allocated_bed: bool = True
+    turnaround_state: Literal["AVAILABLE", "CLEANING"] = "CLEANING"
 
 
 class AllocationCreateIn(BaseModel):

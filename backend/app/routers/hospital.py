@@ -774,6 +774,24 @@ def request_referral_clarification(
     return referral_request_dict(clarified, role="hospital", detail=True)
 
 
+@router.get("/command-centre/summary")
+def get_hospital_command_centre_summary(
+    user: User = Depends(require_hospital_permission("RESOURCE_READ")),
+    db: Session = Depends(get_db),
+):
+    """Authoritative Resource Command Centre KPIs and freshness metadata for the caller's hospital."""
+    return emergency_service.get_hospital_command_centre_summary(db, user)
+
+
+@router.get("/incoming-journeys")
+def list_hospital_incoming_journeys(
+    user: User = Depends(require_hospital_permission("REFERRAL_REVIEW")),
+    db: Session = Depends(get_db),
+):
+    """All hospital-scoped active incoming journeys for the Live Incoming Patient Map."""
+    return emergency_service.get_hospital_all_incoming_journeys(db, user)
+
+
 @router.get("/cases/{case_id}/journey")
 def get_hospital_case_journey(
     case_id: int,
