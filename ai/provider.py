@@ -31,6 +31,7 @@ def ollama_chat_json(
     num_ctx: int = 2048,
     max_output_tokens: int = 768,
     retry_attempts: int = 2,
+    response_schema: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     url = base_url.rstrip("/") + "/api/chat"
     payload = {
@@ -40,7 +41,7 @@ def ollama_chat_json(
             {"role": "user", "content": human},
         ],
         "stream": False,
-        "format": "json",
+        "format": response_schema if response_schema is not None else "json",
         "options": {
             "temperature": temperature,
             "num_ctx": num_ctx,

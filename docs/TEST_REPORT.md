@@ -54,3 +54,9 @@ The complete backend rerun reported 153 passes and one Firestore Emulator RPC ti
 - The offline pytest run reported 22 passes and 137 cloud integration skips. The mock checks covered six-agent readiness and propagation of a filtered query failure without an unrestricted retry. Test guards rejected access to the operational project. The full transaction, workflow and scanned-document suites need a separately authorized empty test project.
 - Chromium rendered the landing page and verified authenticated Firestore connectivity through the deployed-style frontend proxy with background workers stopped. The full role-based browser walkthrough and cloud write concurrency were not executed.
 - Configured local Ollama JSON inference passed with `gemma3:1b`. The Nomic call returned a 768-dimensional vector. These runtime checks did not create medical records or run the longitudinal generation workflow against live data.
+## Live runtime and Phase 02 follow-up
+
+- A live, write-forbidden service check loaded an existing self-owned profile's Health Vault and document timeline after checking the current owner scope. The checks also confirmed one household and six report metadata records. Existing interactive account sign-in was not exercised.
+- The actual LangGraph longitudinal workflow accepted locally generated structured output from Ollama `gemma3:1b` on synthetic evidence and reported `CONFIGURED_LLM`. The configured Nomic model returned 768 dimensions. No draft or clinical evidence was saved by this check.
+- The new mocked tests cover task publication, a superseded report task, and rejection of out-of-scope or extra model output. They do not establish live transaction concurrency.
+- Full cloud acceptance, authenticated dashboard browsing, existing live document reprocessing, and image-only PDF OCR were not executed. The integration suite needs a separate authorized empty cloud project. The current host lacks the Tesseract executable.

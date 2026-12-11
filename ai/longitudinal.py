@@ -1,7 +1,7 @@
 """Evidence selection for the longitudinal Summary Agent workflow."""
 import json
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
 from .provider import ProviderUnavailableError, ollama_chat_json
 
@@ -10,7 +10,8 @@ LONGITUDINAL_PROFILE_SUMMARY = "LONGITUDINAL_PROFILE_SUMMARY"
 
 
 class EvidenceSelection(BaseModel):
-    evidence_ids: list[int] = Field(min_length=1, max_length=8)
+    model_config = ConfigDict(extra="forbid")
+    evidence_ids: list[StrictInt] = Field(min_length=1, max_length=8)
 
 
 def summarize_profile(agent, evidence: list[dict], allow_model: bool) -> dict:
@@ -19,6 +20,9 @@ def summarize_profile(agent, evidence: list[dict], allow_model: bool) -> dict:
     chosen = list(by_id)[:8]
     mode, model = "DETERMINISTIC_FALLBACK", None
     if evidence and allow_model and agent.provider == "ollama":
+        allowed_ids = list(by_id)[:16]
+        response_schema = EvidenceSelection.model_json_schema()
+        response_schema["properties"]["evidence_ids"]["items"]["enum"] = allowed_ids
         try:
             result = ollama_chat_json(
                 base_url=agent.ollama_base_url,
@@ -33,9 +37,10 @@ def summarize_profile(agent, evidence: list[dict], allow_model: bool) -> dict:
                 num_ctx=agent.ollama_num_ctx,
                 max_output_tokens=128,
                 retry_attempts=1,
+                response_schema=response_schema,
             )
             ids = EvidenceSelection.model_validate(result).evidence_ids
-            if len(ids) == len(set(ids)) and set(ids).issubset(list(by_id)[:16]):
+            if len(ids) == len(set(ids)) and set(ids).issubset(allowed_ids):
                 chosen = ids
                 mode, model = "CONFIGURED_LLM", agent.ollama_model
         except (ProviderUnavailableError, ValidationError):

@@ -195,3 +195,4 @@ CREATED ─▶ [INTAKE_IN_PROGRESS / COORDINATION_ACTIVE] ─▶ REFERRAL_IN_PRO
 ## Runtime health
 
 `GET /api/health` returns the result of a bounded authenticated Firestore read, the configured project, database mode, local Ollama availability, embedding provider, storage readiness and background worker status. WebSocket connectivity is displayed separately.
+Append `?background=true` to the selected-report retry endpoint to queue reprocessing. The report response carries the background task state. The compatibility route remains synchronous when the query parameter is absent.

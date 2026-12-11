@@ -657,3 +657,4 @@ flowchart LR
 New patient uploads store an explicit document category and a patient-scoped SHA-256 identity. Ingestion builds source-linked clinical candidates from dated entries and labeled fields, keeps uploads in Document Activity, and exposes a document-based member summary. Selected-document reprocessing preserves the uploaded report and versions its derived evidence. The member view distinguishes technical extraction, transcription review, and clinical verification.
 
 The current longitudinal view uses deterministic extraction and direct source excerpts. Coverage reflects the dates extracted by this implementation. See [Architecture](docs/ARCHITECTURE.md) and [Test Report](docs/TEST_REPORT.md) for scope and verification.
+The Family Health Vault queues explicit document reprocessing in Cloud Firestore. Report evidence and the terminal task state publish together. Failed OCR on a previously processed report leaves its current evidence available.

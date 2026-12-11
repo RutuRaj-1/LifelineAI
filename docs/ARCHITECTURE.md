@@ -69,3 +69,4 @@ Processing is synchronous on the current upload and reprocess routes. Durable pr
 ## Live database boundary
 
 The backend initializes one named Firebase Admin app with a service account bound to the configured project and reuses its authenticated client for the default Cloud Firestore database. Filtered reads and uniqueness checks propagate query failures instead of retrying as unscoped collection reads. The compatibility layer still applies some ordering, pagination and predicates in process. Deployment of repository index definitions requires separate authorization.
+Family workspace reprocessing uses the same persisted document task as upload. The task captures the input report version and optional category correction. The worker checks ownership at execution and publishes its terminal state in the transaction that publishes the report, chunks and derived events. A failed retry leaves previously processed evidence available.

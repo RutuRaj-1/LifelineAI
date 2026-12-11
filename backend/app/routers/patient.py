@@ -1244,6 +1244,7 @@ def get_report_processing_status(
 def retry_report_processing_endpoint(
     report_id: int,
     body: dict[str, str] | None = None,
+    background: bool = Query(False),
     user: User = Depends(require_roles("patient", "family")),
     db: Session = Depends(get_db),
 ):
@@ -1254,13 +1255,21 @@ def retry_report_processing_endpoint(
     linked_task = db.get(AiIntelligenceTask, r.document_task_id) if r.document_task_id else None
     if linked_task and linked_task.task_status in {"QUEUED", "RUNNING"}:
         raise HTTPException(409, "This report is already queued or being processed")
+    corrected_type = None
     if body and "report_type" in body:
         corrected_type = document_intelligence.canonical_report_type(body["report_type"])
         if corrected_type not in document_intelligence.REPORT_TYPES:
             raise HTTPException(422, "Unsupported medical document category")
-        r.report_type = corrected_type
     try:
-        updated = document_ingestion_service.retry_report_processing(db, r, actor_user=user)
+        if background:
+            task = document_tasks.queue(db, r, user, reprocess=True, report_type=corrected_type)
+            db.commit()
+            runner.spawn(runner.execute_ai_task(task.id))
+            updated = r
+        else:
+            if corrected_type:
+                r.report_type = corrected_type
+            updated = document_ingestion_service.retry_report_processing(db, r, actor_user=user)
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(409, "The report changed during reprocessing") from exc

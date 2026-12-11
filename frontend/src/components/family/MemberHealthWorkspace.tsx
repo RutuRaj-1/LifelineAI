@@ -325,8 +325,8 @@ export default function MemberHealthWorkspace({
     setOkMsg(null);
     setExtractedText(undefined);
     try {
-      const updated = await householdApi.retryReportProcessing(reportId, reportType);
-      setOkMsg(`Document processing finished. Medical extraction: ${(updated.medical_extraction_status ?? "unavailable").replaceAll("_", " ").toLowerCase()}.`);
+      await householdApi.retryReportProcessing(reportId, reportType);
+      setOkMsg("Document reprocessing requested.");
       setDocumentRevision((value) => value + 1);
       loadMemberData();
     } catch (err) {

@@ -56,6 +56,8 @@ def process_report_document(
     actor_user: User | None = None,
     require_upload_scope: bool = False,
     model_assisted: bool = False,
+    on_publish=None,
+    requested_report_type: str | None = None,
 ) -> MedicalReport:
     """
     Runs truthful document extraction, chunking, and patient-isolated embedding storage.
@@ -63,6 +65,7 @@ def process_report_document(
     """
     now = utc_now()
     prev_status = report.processing_status
+    previous_ocr = (report.ocr_status, report.extraction_method, report.page_count)
 
     resolved_path = file_path
     if resolved_path is None and report.storage_url:
@@ -86,6 +89,9 @@ def process_report_document(
             .count()
         )
         if existing_count > 0:
+            if on_publish:
+                on_publish(report)
+                db.commit()
             return report
 
     report.processing_status = "PROCESSING"
@@ -116,6 +122,17 @@ def process_report_document(
         report.processing_error = "Stored document file could not be accessed on disk."
         status_target = "FAILED"
 
+    if reprocess and on_publish and prev_status == "PROCESSED" and (status_target != "PROCESSED" or not text.strip()):
+        report.ocr_status, report.extraction_method, report.page_count = previous_ocr
+        report.processing_status = prev_status
+        _revalidate_upload_access(db, actor_user, report.patient_id)
+        on_publish(report, failed=True)
+        db.commit()
+        db.refresh(report)
+        return report
+
+    if requested_report_type:
+        report.report_type = requested_report_type
     if reprocess or (report.content_hash and content_hash != report.content_hash and prev_status is not None):
         report.source_version = (report.source_version or 1) + 1
     same_source = bool(content_hash and report.content_hash == content_hash)
@@ -142,6 +159,8 @@ def process_report_document(
         report.medical_event_count = 0
         if require_upload_scope:
             _revalidate_upload_access(db, actor_user, report.patient_id)
+        if on_publish:
+            on_publish(report)
         db.commit()
         db.refresh(report)
         return report
@@ -242,6 +261,8 @@ def process_report_document(
     report.document_summary_status = "EXTRACTIVE" if candidates else "UNAVAILABLE"
     if require_upload_scope:
         _revalidate_upload_access(db, actor_user, report.patient_id)
+    if on_publish:
+        on_publish(report)
     db.commit()
     db.refresh(report)
     return report

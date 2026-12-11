@@ -1334,7 +1334,7 @@ export const householdApi = {
       `/patient/medical-reports/${reportId}/processing`
     ),
   retryReportProcessing: (reportId: number, reportType?: string) =>
-    api.post<ReportSummary & { extracted_text?: string }>(`/patient/medical-reports/${reportId}/retry-processing`, { report_type: reportType }),
+    api.post<ReportSummary & { extracted_text?: string }>(`/patient/medical-reports/${reportId}/retry-processing?background=true`, { report_type: reportType }),
   uploadReport: (patientId: number, form: FormData) => {
     form.set("patient_id", String(patientId));
     return api.postForm<ReportSummary>("/report/upload", form);
