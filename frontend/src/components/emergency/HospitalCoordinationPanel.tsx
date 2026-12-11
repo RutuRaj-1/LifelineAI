@@ -5,6 +5,7 @@ import {
   EmergencyHospitalDiscoveryResponse,
   EmergencyWorkspaceResponse,
   ReferralItem,
+  TravelEstimateResponse,
   emergencyOrchApi,
 } from "../../lib/api";
 import { timeAgo } from "../../lib/format";
@@ -28,15 +29,18 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
   const c = workspace.emergency_case;
   const ctx = workspace.patient_context;
   const scopes = new Set(ctx.granted_scopes || []);
-  const canShare = scopes.has("EMERGENCY_INFORMATION_SHARE") || scopes.size === 0;
-  const canTrigger = scopes.has("EMERGENCY_TRIGGER") || scopes.size === 0;
+  const canShare = scopes.has("EMERGENCY_INFORMATION_SHARE");
+  const canTrigger = scopes.has("EMERGENCY_TRIGGER");
 
   const [discovery, setDiscovery] = useState<EmergencyHospitalDiscoveryResponse | null>(null);
   const [cityFilter, setCityFilter] = useState("");
   const [capabilityFilter, setCapabilityFilter] = useState("");
   const [loadingHosp, setLoadingHosp] = useState(false);
+  const [travel, setTravel] = useState<TravelEstimateResponse | null>(null);
+  const [travelFailed, setTravelFailed] = useState(false);
 
   const [selectedHospitalIds, setSelectedHospitalIds] = useState<number[]>([]);
+  const [notifiedRequest, setNotifiedRequest] = useState<ReferralItem>();
   const [requestType, setRequestType] = useState("GENERAL_EMERGENCY");
   const [requestNotes, setRequestNotes] = useState("");
   const [shareOnSubmit, setShareOnSubmit] = useState(false);
@@ -79,8 +83,20 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
     loadDiscovery();
   }, [loadDiscovery, c.current_lat, c.current_lng]);
 
+  const selectedHospitalId = selectedHospitalIds[0];
+  useEffect(() => {
+    setTravel(null);
+    setTravelFailed(false);
+    if (selectedHospitalId == null || workspace.confirmed_receiving_hospital) return;
+    let active = true;
+    emergencyOrchApi.getTravelEstimate(c.id, selectedHospitalId)
+      .then((result) => { if (active) setTravel(result); })
+      .catch(() => { if (active) setTravelFailed(true); });
+    return () => { active = false; };
+  }, [c.id, c.current_lat, c.current_lng, selectedHospitalId, workspace.confirmed_receiving_hospital?.hospital_id]);
+
   function toggleHosp(hid: number) {
-    setSelectedHospitalIds((prev) => (prev.includes(hid) ? prev.filter((x) => x !== hid) : [...prev, hid]));
+    setSelectedHospitalIds([hid]);
   }
 
   async function handleGrantHospitalShare(hospitalId: number) {
@@ -137,7 +153,7 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
         setPreview({ key: previewKey, packets: result.previews });
         return;
       }
-      await emergencyOrchApi.sendPreArrivalRequests(c.id, {
+      const result = await emergencyOrchApi.sendPreArrivalRequests(c.id, {
         hospital_ids: selectedHospitalIds,
         requested_resource_type: requestType,
         is_general_intake: requestType === "GENERAL_EMERGENCY",
@@ -150,11 +166,11 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
           ? Object.fromEntries(reviewedPackets.map(({ packet, revision }) => [packet.recipient_hospital_id, revision]))
           : undefined,
       });
-      setSelectedHospitalIds([]);
+      setNotifiedRequest(result.requests[0]);
       setRequestNotes("");
-      setOkMsg("Pre-arrival reception request(s) sent to selected verified hospital(s). Awaiting hospital response.");
-      await loadDiscovery();
+      setOkMsg("Hospital notified. Waiting for acceptance. Follow emergency services guidance while travelling.");
       onRefresh();
+      void loadDiscovery();
     } catch (err) {
       setPreview(undefined);
       setError(err instanceof ApiError ? err.message : "Failed to send pre-arrival requests");
@@ -168,6 +184,7 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
     setError(null);
     try {
       await emergencyOrchApi.cancelPreArrivalRequest(c.id, reqId, "Cancelled from Patient Emergency Workspace");
+      setNotifiedRequest(undefined);
       setOkMsg("Pre-arrival request cancelled.");
       await loadDiscovery();
       onRefresh();
@@ -198,6 +215,11 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
   const activeGrants = (workspace.sharing_grants || []).filter((g) => g.grant_status === "ACTIVE");
   const requests = workspace.prearrival_requests || [];
   const acceptedExists = Boolean(c.hospital) || Boolean(workspace.confirmed_receiving_hospital) || requests.some((r) => r.status === "ACCEPTED");
+  useEffect(() => {
+    if (notifiedRequest && workspace.prearrival_requests?.some((request) => request.id === notifiedRequest.id)) {
+      setNotifiedRequest(undefined);
+    }
+  }, [notifiedRequest, workspace.prearrival_requests]);
 
   return (
     <div className="space-y-5">
@@ -209,8 +231,8 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
       )}
 
       {/* 1. Explicit Pre-Arrival Information Sharing Control */}
-      <div className="card p-5 space-y-3 text-xs">
-        <h2 className="font-display text-lg font-bold text-navy-900">Pre-Arrival Information Sharing Control</h2>
+      <details className="card p-4 space-y-3 text-xs">
+        <summary className="cursor-pointer font-semibold text-navy-900">Information sharing options</summary>
         <p className="text-navy-900/65">
           Only explicitly approved categories and selected records are visible to recipient hospitals. You may revoke sharing anytime.
         </p>
@@ -275,13 +297,13 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
             ))}
           </div>
         )}
-      </div>
+      </details>
 
       {/* 2. Nearby Verified Hospital Discovery + Pre-Arrival Request Dispatch */}
       <div className="card p-5 space-y-4 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="font-display text-lg font-bold text-navy-900">Verified Hospital Discovery & Pre-Arrival Request</h2>
+            <h2 className="font-display text-lg font-bold text-navy-900">Choose a hospital</h2>
             <p className="text-navy-900/60">{discovery?.disclaimer}</p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -308,6 +330,11 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
             {(discovery?.hospitals || []).map((h: DiscoveredHospitalItem) => {
               const checked = selectedHospitalIds.includes(h.hospital_id);
               const hasActiveGrant = activeGrants.some((g) => g.recipient_hospital_id === h.hospital_id);
+              const bedTypes = [
+                ["Emergency", ["ER_BED"]],
+                ["ICU", ["ICU_BED"]],
+                ["General", ["GENERAL_BED", "WARD_BED", "GENERAL_WARD_BED"]],
+              ] as const;
               return (
                 <div
                   key={h.hospital_id}
@@ -316,7 +343,8 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <label className="flex items-start gap-2 cursor-pointer">
                       <input
-                        type="checkbox"
+                        type="radio"
+                        name="receiving-hospital"
                         checked={checked}
                         disabled={acceptedExists || !canTrigger}
                         onChange={() => toggleHosp(h.hospital_id)}
@@ -342,6 +370,21 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
                     </div>
                   </div>
 
+                  <dl className="mt-2 grid gap-1 sm:grid-cols-3">
+                    {bedTypes.map(([label, types]) => {
+                      const resource = h.resource_summaries.find((row) => types.some((type) => type === row.resource_type));
+                      return (
+                        <div key={label}>
+                          <dt className="font-semibold">{label} beds</dt>
+                          <dd>{!resource ? "Not reported" : resource.operational_status !== "ACTIVE"
+                            ? "Unavailable"
+                            : resource.freshness_status === "FRESH"
+                              ? `${resource.usable_capacity} usable · Fresh`
+                              : `${resource.freshness_status.toLowerCase()} · verify with hospital`}</dd>
+                        </div>
+                      );
+                    })}
+                  </dl>
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-navy-900/70">
                     <div>
                       Capabilities:{" "}
@@ -371,7 +414,9 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
 
           {!acceptedExists && canTrigger && (discovery?.hospitals.length || 0) > 0 && (
             <div className="rounded-lg border border-navy-900/10 bg-slate-50 p-3 space-y-2.5">
-              <div className="grid gap-2 sm:grid-cols-2">
+              <details className="space-y-2">
+                <summary className="cursor-pointer font-medium">Optional arrival details</summary>
+                <div className="grid gap-2 sm:grid-cols-2">
                 <div>
                   <label className="font-semibold text-navy-900 block mb-1">Request Type</label>
                   <select className="input text-xs" value={requestType} onChange={(e) => setRequestType(e.target.value)}>
@@ -388,7 +433,8 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
                     onChange={(e) => setRequestNotes(e.target.value)}
                   />
                 </div>
-              </div>
+                </div>
+              </details>
               {canShare && (
                 <label className="flex items-center gap-2 font-medium text-navy-900/80">
                   <input type="checkbox" checked={shareOnSubmit} onChange={(e) => setShareOnSubmit(e.target.checked)} />
@@ -403,15 +449,35 @@ export default function HospitalCoordinationPanel({ workspace, onRefresh }: Prop
               ))}
               <button
                 type="submit"
-                disabled={busy || selectedHospitalIds.length === 0}
+                disabled={busy || selectedHospitalIds.length === 0 || notifiedRequest?.hospital_id === selectedHospitalId || requests.some((request) =>
+                  selectedHospitalIds.includes(request.hospital_id) && ["SENT", "REVIEWING", "CLARIFICATION_REQUIRED"].includes(request.status))}
                 className="btn-primary text-xs w-full py-2 font-bold"
               >
                 {busy
                   ? "Sending Pre-Arrival Requests…"
                   : canShare && shareOnSubmit && !reviewedPackets
                     ? "Preview information to share"
-                    : `Send Pre-Arrival Request to ${selectedHospitalIds.length} Selected Hospital(s)`}
+                    : "Notify Hospital & Start Journey"}
               </button>
+              {selectedHospitalId != null && (
+                <p aria-live="polite" className="text-navy-900/75">
+                  {travelFailed ? "Travel estimate unavailable."
+                    : !travel ? "Checking travel estimate…"
+                    : travel.distance_type === "ROUTE_DISTANCE"
+                      ? `Road route: ${travel.route_distance_km} km${travel.eta_minutes != null ? ` · about ${travel.eta_minutes} min` : ""}`
+                      : travel.available && travel.straight_line_km != null
+                        ? `${travel.straight_line_km} km straight-line · road ETA unavailable`
+                        : travel.notice}
+                </p>
+              )}
+              {discovery?.hospitals.filter((hospital) => selectedHospitalIds.includes(hospital.hospital_id)).map((hospital) =>
+                hospital.lat != null && hospital.lng != null && (
+                  <a key={hospital.hospital_id} className="inline-block font-semibold text-teal-800 underline"
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${hospital.lat},${hospital.lng}`)}`}
+                    target="_blank" rel="noopener noreferrer">
+                    Open directions to {hospital.hospital_name}
+                  </a>
+                ))}
             </div>
           )}
         </form>

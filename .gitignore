@@ -27,5 +27,10 @@ firebase-admin.json
 *-debug.log
 *.backup
 
+# Local synthetic demo data & private manifests
+local_demo_data/
+demo_dataset/
+*import_manifest*.json
+
 # OS
 .DS_Store

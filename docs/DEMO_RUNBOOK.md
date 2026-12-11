@@ -85,3 +85,10 @@ Integration runners require an empty, dedicated cloud test database and leave it
 
 Use a separately authorized cloud test project. Open a family member’s Health Vault, select Medical History and upload a synthetic report with dated entries across several pages. Check the medical extraction status, inspect each excerpt under Extracted Medical Information, and verify chronology under Timeline. Use Document Activity to inspect uploads. Submit the same file again to exercise the duplicate response. Reprocess the selected report to refresh derived evidence without creating another upload. Compare the AI Health Summary with the source-based timeline for that member.
 In the Health Vault, use **Reprocess document** to queue a selected report. The card displays queued, running and terminal states. A category correction takes effect after successful processing. An actual image-only PDF requires Tesseract, Poppler and the Python requirements.
+## Presentation path
+
+1. Open **Family Dashboard**, select the family member, and choose **SOS for [member name]**. The app opens that member's emergency workspace. Incident details are optional.
+2. Select one verified hospital. Check any reported emergency, ICU and general bed capacity, its freshness, and the travel source. Missing capacity appears as **Not reported**. If sharing protected medical information, review the consent-filtered packet before sending.
+3. Choose **Notify Hospital & Start Journey**. Open directions when coordinates are available. The workspace shows request submission, hospital acceptance, confirmed reservation, and patient arrival as distinct events. Call local emergency services directly when urgent assistance is needed.
+
+The read-only presentation check found no verified hospitals, resource inventory, or emergency cases in the live database. Use existing authorized records to demonstrate the Family Health Vault and Timeline. A live hospital-to-doctor walkthrough requires a verified participating hospital, current staffed capacity, authorized staff, and explicit authorization for a fictional case. Browser fixtures do not establish live referral or allocation behavior.

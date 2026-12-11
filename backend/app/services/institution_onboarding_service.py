@@ -584,6 +584,47 @@ def request_clarification(
     return app
 
 
+def _hospital_profile_fields(app: HospitalOnboardingApplication) -> dict:
+    return {
+        "name": app.public_name,
+        "legal_name": app.legal_name,
+        "registration_reference": app.registration_reference,
+        "address": app.address,
+        "city": app.city,
+        "state": app.state,
+        "postal_code": app.postal_code,
+        "phone": app.phone,
+        "emergency_phone": app.emergency_phone,
+        "contact_email": app.official_email,
+        "website": app.website,
+        "lat": app.lat,
+        "lng": app.lng,
+        "hospital_type": app.institution_type,
+    }
+
+
+def create_hospital_profile(db: Session, *, app_id: int, user: User) -> HospitalOnboardingApplication:
+    app = db.get(HospitalOnboardingApplication, app_id)
+    if not app:
+        raise HTTPException(404, "Onboarding application not found.")
+    if app.applicant_user_id != user.id:
+        raise HTTPException(403, "Only the application owner may create this hospital profile.")
+    if app.hospital_id:
+        return app
+    if app.application_status != "DRAFT":
+        raise HTTPException(409, "A hospital profile can be created from a draft application.")
+    now = utc_now()
+    hospital = Hospital(
+        **_hospital_profile_fields(app), status="DRAFT", operational_status="INACTIVE",
+        created_at=now, updated_at=now,
+    )
+    db.add(hospital)
+    app.hospital_id = hospital.id
+    app.updated_at = now
+    db.commit()
+    return app
+
+
 def approve_application(
     db: Session,
     *,
@@ -632,30 +673,20 @@ def approve_application(
     now = utc_now()
     prev = app.application_status
 
-    hosp = Hospital(
-        name=app.public_name,
-        legal_name=app.legal_name,
-        registration_reference=app.registration_reference,
-        address=app.address,
-        city=app.city,
-        state=app.state,
-        postal_code=app.postal_code,
-        phone=app.phone,
-        emergency_phone=app.emergency_phone,
-        contact_email=app.official_email,
-        website=app.website,
-        lat=app.lat,
-        lng=app.lng,
-        status="VERIFIED",
-        operational_status="ACTIVE",
-        hospital_type=app.institution_type,
-        verification_notes=notes or "Institutional onboarding approved.",
-        verified_by_user_id=admin_user.id,
-        verified_at=now,
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(hosp)
+    fields = {
+        **_hospital_profile_fields(app), "status": "VERIFIED", "operational_status": "ACTIVE",
+        "verification_notes": notes or "Institutional onboarding approved.",
+        "verified_by_user_id": admin_user.id, "verified_at": now, "updated_at": now,
+    }
+    if app.hospital_id:
+        hosp = db.get(Hospital, app.hospital_id)
+        if not hosp or hosp.status != "DRAFT":
+            raise HTTPException(409, "The linked hospital draft is unavailable.")
+        for field, value in fields.items():
+            setattr(hosp, field, value)
+    else:
+        hosp = Hospital(**fields, created_at=now)
+        db.add(hosp)
     db.flush()
 
     app.application_status = "APPROVED"

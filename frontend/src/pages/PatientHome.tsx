@@ -223,10 +223,15 @@ function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole
         </div>
       )}
       <EmergencyWorkspaceHeader workspace={workspace} userRole={userRole} onRefresh={loadWorkspace} />
-      <ReceivingTravelTimelinePanel workspace={workspace} />
       <div className="grid gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-7">
+          <HospitalCoordinationPanel key={workspace.emergency_case.id} workspace={workspace} onRefresh={loadWorkspace} />
+        </div>
         <div className="lg:col-span-5 space-y-5">
-          <IncidentReportingPanel workspace={workspace} onRefresh={loadWorkspace} />
+          <details className="card p-4">
+            <summary className="cursor-pointer font-semibold text-navy-900">Add an incident update</summary>
+            <IncidentReportingPanel workspace={workspace} onRefresh={loadWorkspace} />
+          </details>
           <div className="card p-4 space-y-2.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -259,10 +264,8 @@ function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole
           </div>
           <SummaryCard s={workspace.emergency_case.ai_summary} />
         </div>
-        <div className="lg:col-span-7">
-          <HospitalCoordinationPanel workspace={workspace} onRefresh={loadWorkspace} />
-        </div>
       </div>
+      <ReceivingTravelTimelinePanel workspace={workspace} />
 
       {/* End of Emergency: Owner / Caregiver Cancel or Delete Control */}
       {canCancelEmergency && (

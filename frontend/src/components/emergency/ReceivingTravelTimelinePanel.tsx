@@ -10,16 +10,20 @@ export default function ReceivingTravelTimelinePanel({ workspace }: Props) {
   const c = workspace.emergency_case;
   const confirmed = workspace.confirmed_receiving_hospital;
   const [travel, setTravel] = useState<TravelEstimateResponse | null>(null);
+  const [travelFailed, setTravelFailed] = useState(false);
 
   useEffect(() => {
+    setTravel(null);
+    setTravelFailed(false);
     if (!confirmed?.hospital_id) {
-      setTravel(null);
       return;
     }
+    let active = true;
     emergencyOrchApi
       .getTravelEstimate(c.id, confirmed.hospital_id)
-      .then(setTravel)
-      .catch(() => setTravel(null));
+      .then((result) => { if (active) setTravel(result); })
+      .catch(() => { if (active) setTravelFailed(true); });
+    return () => { active = false; };
   }, [c.id, confirmed?.hospital_id, c.current_lat, c.current_lng]);
 
   return (
@@ -31,8 +35,11 @@ export default function ReceivingTravelTimelinePanel({ workspace }: Props) {
           {confirmed ? (
             <div className="space-y-1.5">
               <span className="pill bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                ✓ Accepted & Reserved ({confirmed.reserved_resource_type || "Confirmed"})
+                {confirmed.accepted_referral_reference ? "Hospital accepted" : "Receiving hospital assigned"}
               </span>
+              {confirmed.reserved_resource_type && (
+                <p className="font-semibold text-emerald-800">Reservation confirmed · {confirmed.reserved_resource_type.replaceAll("_", " ")}</p>
+              )}
               <p className="text-base font-bold text-navy-900">{confirmed.name}</p>
               <p className="text-navy-900/75">{confirmed.address || confirmed.city || "Address on file"}</p>
               {(confirmed.emergency_phone || confirmed.phone) && (
@@ -62,7 +69,9 @@ export default function ReceivingTravelTimelinePanel({ workspace }: Props) {
         <div className="card p-5 space-y-2 text-xs">
           <h3 className="font-display text-base font-bold text-navy-900">Travel & Distance Status</h3>
           {!confirmed ? (
-            <p className="text-navy-900/60">Distance and route calculations activate once a hospital accepts or you select a hospital.</p>
+            <p className="text-navy-900/60">Select a hospital to check its route and travel estimate.</p>
+          ) : travelFailed ? (
+            <p className="text-amber-900">Travel estimate unavailable.</p>
           ) : !travel ? (
             <p className="text-navy-900/60">Checking travel calculation availability…</p>
           ) : !travel.available ? (

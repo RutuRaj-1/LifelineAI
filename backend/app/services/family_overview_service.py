@@ -166,7 +166,10 @@ def get_member_overview(db: Session, user: User, patient_id: int) -> dict:
         "granted_scopes": sorted(scopes),
         "can_manage_consent": access_service.can_manage_consent(db, user, patient_id),
         "counts": {
-            "reports": db.query(MedicalReport).filter(MedicalReport.patient_id == patient_id).count() if can_reports else None,
+            "reports": db.query(MedicalReport).filter(
+                MedicalReport.patient_id == patient_id,
+                MedicalReport.processing_status != "SUPERSEDED",
+            ).count() if can_reports else None,
             "clinical_facts": db.query(PatientClinicalFact).filter(PatientClinicalFact.patient_id == patient_id).count() if can_facts else None,
             "active_prescriptions": len(active_prescriptions) if can_rx else None,
             "active_reminder_schedules": db.query(MedicationReminderSchedule).filter(

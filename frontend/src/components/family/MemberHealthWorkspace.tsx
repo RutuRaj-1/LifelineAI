@@ -149,7 +149,7 @@ export default function MemberHealthWorkspace({
 
   // Selected member SOS panel
   const [showSosBox, setShowSosBox] = useState(false);
-  const [sosType, setSosType] = useState<EmergencyType>("stroke");
+  const [sosType, setSosType] = useState<EmergencyType>("other");
   const [sosSymptoms, setSosSymptoms] = useState("");
   const [sosLat, setSosLat] = useState("");
   const [sosLng, setSosLng] = useState("");
@@ -521,13 +521,11 @@ export default function MemberHealthWorkspace({
               </button>
             )}
             {scopes.has("EMERGENCY_TRIGGER") ? (
-              <button
-                type="button"
-                onClick={() => setShowSosBox((v) => !v)}
-                className="btn-danger text-xs font-bold"
-              >
-                🆘 {showSosBox ? "Close SOS" : `SOS for ${profile.full_name}`}
-              </button>
+              !overview?.active_emergency && (
+                <button type="button" onClick={handleTriggerSos} disabled={sosBusy} className="btn-danger text-xs font-bold">
+                  {sosBusy ? "Opening emergency workspace…" : `SOS for ${profile.full_name}`}
+                </button>
+              )
             ) : (
               <span className="pill bg-amber-50 text-amber-800 text-xs border border-amber-200">
                 SOS Disabled (No EMERGENCY_TRIGGER scope)
@@ -536,7 +534,15 @@ export default function MemberHealthWorkspace({
           </div>
         </div>
 
-        {/* SOS Confirmation Panel (never fires automatically on member switch!) */}
+        {scopes.has("EMERGENCY_TRIGGER") && !overview?.active_emergency && (
+          <p className="text-xs text-navy-900/75">
+            Call local emergency services immediately when urgent assistance is needed. LifeLine AI coordinates hospital communication.
+            {" "}<button type="button" className="font-semibold underline" onClick={() => setShowSosBox((value) => !value)}>
+              {showSosBox ? "Hide SOS details" : "Add optional SOS details"}
+            </button>
+          </p>
+        )}
+        {sosError && <Banner>{sosError}</Banner>}
         {showSosBox && scopes.has("EMERGENCY_TRIGGER") && (
           <div className="rounded-lg border border-coral-300 bg-coral-50/40 p-4 space-y-3">
             <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900">
@@ -546,7 +552,6 @@ export default function MemberHealthWorkspace({
             <p className="text-xs font-bold text-coral-900">
               Confirm Emergency Initiation for <span className="underline">{profile.full_name}</span>
             </p>
-            {sosError && <Banner>{sosError}</Banner>}
             <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
               {SOS_TYPES.map((t) => (
                 <button

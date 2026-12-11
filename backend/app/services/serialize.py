@@ -666,7 +666,7 @@ def application_dict(app: HospitalOnboardingApplication, detail: bool = False) -
         "clarification_request_notes": app.clarification_request_notes,
         "clarification_response": app.clarification_response_notes,
         "rejection_reason": app.rejection_reason,
-        "approved_hospital_id": app.hospital_id,
+        "approved_hospital_id": app.hospital_id if app.application_status == "APPROVED" else None,
         "hospital_id": app.hospital_id,
         "document_count": len(app.documents) if hasattr(app, "documents") and app.documents else 0,
         "created_at": app.created_at.isoformat() if app.created_at else None,

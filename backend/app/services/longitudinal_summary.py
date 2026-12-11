@@ -11,7 +11,11 @@ from . import access_service, document_intelligence
 
 
 def snapshot(db, patient_id, user_id):
-    reports = db.query(MedicalReport).filter(MedicalReport.patient_id == patient_id).all()
+    reports = (
+        db.query(MedicalReport)
+        .filter(MedicalReport.patient_id == patient_id, MedicalReport.processing_status != "SUPERSEDED")
+        .all()
+    )
     titles = {report.id: report.title for report in reports}
     events = sorted(
         document_intelligence.reconcile_events(document_intelligence.current_events(db, patient_id, reports)),
@@ -56,7 +60,7 @@ def snapshot(db, patient_id, user_id):
     patient = db.get(Patient, patient_id)
     allow_model = bool(patient and patient.consent_ai_summary)
     encoded = json.dumps([allow_model, evidence, extra], sort_keys=True, default=str).encode()
-    return hashlib.sha256(encoded).hexdigest(), [*evidence[:28], *extra][:40], allow_model
+    return hashlib.sha256(encoded).hexdigest(), [*extra[:12], *evidence[:24]][:28], allow_model
 
 
 def task_query(db, patient_id, user_id):

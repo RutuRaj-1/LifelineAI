@@ -192,7 +192,7 @@ class DbServices:
                         else:
                             ok = access_service.can_access_case(db, user, case)
                     else:
-                        ok = access_service.can_access_patient(db, user, patient_id, scope="MEDICAL_REPORT_READ")
+                        ok = access_service.has_patient_scope(db, user, patient_id, "MEDICAL_REPORT_READ")
                     if not ok:
                         raise PermissionError("Principal authorization revoked or denied for evidence retrieval.")
 
@@ -267,48 +267,54 @@ class DbServices:
             # B. Safety-critical allergies & structured facts
             facts = (
                 db.query(PatientClinicalFact)
-                .filter(PatientClinicalFact.patient_id == patient_id, PatientClinicalFact.clinical_status == "ACTIVE")
+                .filter(
+                    PatientClinicalFact.patient_id == patient_id,
+                    PatientClinicalFact.clinical_status.in_(["ACTIVE", "SUSPECTED", "REPORTED", "HISTORICAL", "RESOLVED"]),
+                )
                 .order_by(PatientClinicalFact.created_at.desc())
                 .all()
             )
             for f in facts:
                 ftype = (f.fact_type or "").upper()
+                fstatus = (f.clinical_status or "ACTIVE").upper()
                 vcat = _fact_verification_category(f)
                 ref_id = f"FACT-{f.id}"
                 safe_val = sanitize_untrusted_text(f.fact_value)
                 s_date = f.effective_from or (f.created_at.date().isoformat() if f.created_at else None)
-                if ftype == "ALLERGY" and _cat_permitted("ALLERGIES"):
+                if ftype == "ALLERGY" and fstatus in ("ACTIVE", "SUSPECTED", "REPORTED") and _cat_permitted("ALLERGIES"):
+                    status_tag = f"{vcat} / {fstatus}" if fstatus in ("SUSPECTED", "REPORTED") else vcat
                     source_refs[ref_id] = EvidenceSourceRef(
                         source_ref_id=ref_id,
                         patient_id=patient_id,
                         source_type="CLINICAL_FACT",
                         source_id=f.id,
-                        title=f"Recorded Allergy ({vcat})",
+                        title=f"Recorded Allergy ({status_tag})",
                         source_date=s_date,
                         source_version=1,
                         verification_category=vcat,
                         excerpt=safe_val,
                     )
                     allergies.append({
-                        "statement": f"{safe_val} (Status: {vcat})",
+                        "statement": f"{safe_val} (Status: {status_tag})",
                         "source_ref_id": ref_id,
                         "verification_category": vcat,
                         "source_date": s_date,
                     })
-                elif ftype in ("CONDITION", "SURGERY", "DEVICE", "RISK") and _cat_permitted("CONDITIONS"):
+                elif ftype in ("CONDITION", "SURGERY", "DEVICE", "RISK", "OTHER") and _cat_permitted("CONDITIONS"):
+                    hist_prefix = "[HISTORICAL / RESOLVED — NOT ACTIVE] " if fstatus in ("HISTORICAL", "RESOLVED") else ""
                     source_refs[ref_id] = EvidenceSourceRef(
                         source_ref_id=ref_id,
                         patient_id=patient_id,
                         source_type="CLINICAL_FACT",
                         source_id=f.id,
-                        title=f"Recorded {ftype.title()}",
+                        title=f"Recorded {ftype.title()} ({fstatus})",
                         source_date=s_date,
                         source_version=1,
                         verification_category=vcat,
-                        excerpt=safe_val,
+                        excerpt=f"{hist_prefix}{safe_val}",
                     )
                     conditions_and_surgeries.append({
-                        "statement": f"{ftype.title()}: {safe_val}",
+                        "statement": f"{hist_prefix}{ftype.title()}: {safe_val}",
                         "source_ref_id": ref_id,
                         "verification_category": vcat,
                         "source_date": s_date,
@@ -487,16 +493,21 @@ class DbServices:
 
                 rxs = (
                     db.query(PrescriptionRecord)
-                    .filter(PrescriptionRecord.patient_id == patient_id, PrescriptionRecord.status == "ACTIVE")
+                    .filter(
+                        PrescriptionRecord.patient_id == patient_id,
+                        PrescriptionRecord.status.in_(["ACTIVE", "STOPPED"]),
+                    )
                     .order_by(PrescriptionRecord.created_at.desc())
-                    .limit(15)
+                    .limit(20)
                     .all()
                 )
                 for rx in rxs:
                     ref_id = f"RX-{rx.id}"
                     dt = rx.prescription_date or (rx.created_at.date().isoformat() if rx.created_at else None)
                     vcat = "CLINICIAN_VERIFIED" if rx.verification_status == "CLINICIAN_VERIFIED" else "DOCUMENTED_RECORD"
-                    stmt = f"{sanitize_untrusted_text(rx.medication_name)} {rx.dosage or ''} — {rx.frequency or 'schedule not specified'} (documented {dt or 'date unknown'})".strip()
+                    is_stopped = rx.status != "ACTIVE"
+                    prefix = "[HISTORICAL / STOPPED — NOT ACTIVE] " if is_stopped else ""
+                    stmt = f"{prefix}{sanitize_untrusted_text(rx.medication_name)} {rx.dosage or ''} — {rx.frequency or 'schedule not specified'} (documented {dt or 'date unknown'})".strip()
                     source_refs[ref_id] = EvidenceSourceRef(
                         source_ref_id=ref_id,
                         patient_id=patient_id,
@@ -514,6 +525,7 @@ class DbServices:
                         "verification_category": vcat,
                         "source_date": dt,
                         "is_reconciled": False,
+                        "is_discontinued": is_stopped,
                     })
 
             # E. Uploaded Medical Reports + pre-indexed patient-isolated Chunks
@@ -522,7 +534,10 @@ class DbServices:
             failed_reports_count = 0
 
             if patient.consent_ai_summary or recipient_hospital_id is not None or requesting_user_id is not None:
-                rep_q = db.query(MedicalReport).filter(MedicalReport.patient_id == patient_id)
+                rep_q = db.query(MedicalReport).filter(
+                    MedicalReport.patient_id == patient_id,
+                    MedicalReport.processing_status != "SUPERSEDED",
+                )
                 if allowed_report_ids is not None:
                     if not allowed_report_ids:
                         rep_q = rep_q.filter(MedicalReport.id == -1)

@@ -80,6 +80,12 @@ def _extract_items(cat: str, chunk: dict) -> list[str]:
                 items += [p.strip() for p in re.split(r"[;,]", value) if p.strip()]
                 continue
         if re.search(cfg["cue"], line, re.I):
+            if cat == "allergies" and re.search(
+                r"\b(?:allergy status not|no (?:[\w-]+\s+){0,5}allerg\w*|no anaphylaxis|allerg\w* status not (?:documented|established))\b",
+                line,
+                re.I,
+            ):
+                continue
             items.append(value.strip() if labelled and len(value) > 3 else line[:160])
     return [i[:160] for i in items if i.lower() not in NEGATIVES]
 

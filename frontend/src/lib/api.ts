@@ -1686,6 +1686,7 @@ export interface HospitalOnboardingApplicationItem {
   clarification_response?: string | null;
   rejection_reason?: string | null;
   approved_hospital_id?: number | null;
+  hospital_id?: number | null;
   document_count: number;
   documents?: InstitutionalVerificationDocumentItem[];
   audit_events?: VerificationEventItem[];
@@ -1766,6 +1767,8 @@ export const onboardingApi = {
     api.postForm<InstitutionalVerificationDocumentItem>(`/institution-onboarding/applications/${id}/documents`, form),
   submitApplication: (id: number) =>
     api.post<HospitalOnboardingApplicationItem>(`/institution-onboarding/applications/${id}/submit`, {}),
+  createHospitalProfile: (id: number) =>
+    api.post<HospitalOnboardingApplicationItem>(`/institution-onboarding/applications/${id}/create-hospital`, {}),
   respondClarification: (id: number, clarification_response: string, application_notes?: string) =>
     api.post<HospitalOnboardingApplicationItem>(
       `/institution-onboarding/applications/${id}/clarification-response`,

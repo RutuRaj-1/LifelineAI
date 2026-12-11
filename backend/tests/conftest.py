@@ -27,6 +27,7 @@ if CLOUD:
 OFFLINE_TESTS = {
     "test_config",
     "test_document_task_publication",
+    "test_family_demo_importer",
     "test_live_configuration",
     "test_local_runtime_providers",
 }

@@ -28,6 +28,7 @@ import {
   PhysicalResourceUnitItem,
 } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import HospitalApplicantDashboard from "./HospitalApplicantDashboard";
 import { useEmergencyEvents } from "../lib/ws";
 import { TYPE_LABEL, priorityLabel, timeAgo } from "../lib/format";
 import StatusStepper from "../components/StatusStepper";
@@ -59,6 +60,11 @@ type TabKey =
   | "staff";
 
 export default function HospitalDashboard() {
+  const { me } = useAuth();
+  return me?.role === "applicant" ? <HospitalApplicantDashboard /> : <HospitalOperationsDashboard />;
+}
+
+function HospitalOperationsDashboard() {
   const { me } = useAuth();
   const perms = me?.institutional_permissions || [];
   const hasPerm = (p: string) => perms.includes(p);
@@ -1225,6 +1231,21 @@ export default function HospitalDashboard() {
                         <p className="text-navy-900/80">
                           Medications: {r.shared_packet.medications.active_prescriptions?.map((m: any) => m.medication_name).join(", ") || r.shared_packet.medications.patient_reported_summary || "None"}
                         </p>
+                      )}
+                      {r.shared_packet.conditions && (
+                        <p className="text-navy-900/80">
+                          Reported conditions: {r.shared_packet.conditions.patient_reported || r.shared_packet.conditions.structured_facts?.map((fact: { value: string }) => fact.value).join(", ") || "None recorded in this packet"}
+                        </p>
+                      )}
+                      {r.shared_packet.selected_reports?.length > 0 && (
+                        <details>
+                          <summary className="cursor-pointer font-semibold">Source reports ({r.shared_packet.selected_reports.length})</summary>
+                          <ul className="ml-4 list-disc">
+                            {r.shared_packet.selected_reports.map((report: { id: number; title: string; report_date?: string }) => (
+                              <li key={report.id}>{report.title} · Report #{report.id}{report.report_date ? ` · ${report.report_date}` : ""}</li>
+                            ))}
+                          </ul>
+                        </details>
                       )}
                     </div>
                   ) : p?.sharing_status === "NOT_SHARED_OR_REVOKED" ? (

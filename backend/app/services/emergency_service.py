@@ -882,6 +882,14 @@ def get_emergency_workspace(
         .all()
     )
     accepted_ref = next((r for r in referrals if r.status == "ACCEPTED"), None)
+    confirmed_reservation = (
+        db.query(ResourceReservation).filter(
+            ResourceReservation.referral_request_id == accepted_ref.id,
+            ResourceReservation.reservation_status == "CONFIRMED",
+        ).first()
+        if accepted_ref and accepted_ref.hospital_id == case.hospital_id else None
+    )
+    reserved_resource = db.get(HospitalResource, confirmed_reservation.hospital_resource_id) if confirmed_reservation else None
     enc = (
         db.query(PatientEncounter)
         .filter(PatientEncounter.emergency_case_id == case.id)
@@ -911,7 +919,7 @@ def get_emergency_workspace(
                 "lat": h.lat,
                 "lng": h.lng,
                 "accepted_referral_reference": accepted_ref.request_reference if accepted_ref else None,
-                "reserved_resource_type": accepted_ref.requested_resource_type if accepted_ref else None,
+                "reserved_resource_type": reserved_resource.resource_type if reserved_resource and reserved_resource.hospital_id == h.id else None,
                 "assigned_doctor_name": doc.user.full_name if doc and doc.user else None,
                 "encounter_status": enc.encounter_status if enc else None,
                 "ward_bed_label": bed_label,
@@ -921,8 +929,9 @@ def get_emergency_workspace(
         {"key": "SOS_CREATED", "label": "SOS Initiated", "done": True},
         {"key": "LOCATION_ADDED", "label": "Location Shared", "done": case.current_lat is not None and case.current_lng is not None},
         {"key": "PREARRIVAL_SENT", "label": "Pre-Arrival Sent", "done": any(r.status != "CANCELLED" for r in referrals)},
-        {"key": "HOSPITAL_ACCEPTED", "label": "Hospital Accepted", "done": case.hospital_id is not None},
-        {"key": "ARRIVED", "label": "Patient Arrived / Registered", "done": case.status in ("ARRIVED", "PATIENT_ARRIVED", "HANDOVER_COMPLETED", "COMPLETED", "CLOSED") or (enc is not None and enc.encounter_status in ("REGISTERED", "IN_CARE", "DISCHARGED"))},
+        {"key": "HOSPITAL_ACCEPTED", "label": "Hospital Accepted", "done": bool(accepted_ref and accepted_ref.hospital_id == case.hospital_id)},
+        {"key": "RESERVATION_CONFIRMED", "label": "Reservation Confirmed", "done": bool(confirmed_hospital and confirmed_hospital["reserved_resource_type"])},
+        {"key": "ARRIVED", "label": "Patient Arrived / Registered", "done": bool(case.arrived_at or (enc is not None and enc.encounter_status in ("REGISTERED", "IN_CARE", "DISCHARGED")))},
         {"key": "DOCTOR_ASSIGNED", "label": "Treating Doctor Assigned", "done": case.doctor_id is not None},
     ]
 

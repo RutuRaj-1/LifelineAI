@@ -44,12 +44,15 @@ PATTERNS = [
     ("ALLERGIES", r"allerg\w*|reaction"),
     ("ADMISSIONS_DISCHARGES", r"hospitali[sz]\w*|admit\w*|admission|discharg\w*"),
     ("INJURIES_PROCEDURES", r"fractur\w*|injur\w*|surgery|procedure"),
-    ("INVESTIGATIONS", r"platelet\w*|laboratory|specimen|investigation|imaging"),
-    ("MEDICATIONS", r"medication\w*|prescri\w*"),
-    ("FOLLOW_UP", r"follow[- ]up"),
-    ("CARE_OBSERVATIONS", r"mobilit\w*|home[- ]care|assistance|care needs"),
-    ("CONDITIONS", r"documented|historical|diagnos\w*|symptom\w*|infection|illness|resolved|osteoporosis|irritation"),
+    ("INVESTIGATIONS", r"platelet\w*|laboratory|specimen|investigation|imaging|dxa|radiograph\w*|cbc"),
+    ("MEDICATIONS", r"medication\w*|prescri\w*|vitamin|emollient|macrogol|paracetamol|diclofenac|amoxicillin"),
+    ("FOLLOW_UP", r"follow[- ]up|(?:recovery|profile|rehabilitation|home-care|mobility|functional|skin) review|health assessment"),
+    ("CARE_OBSERVATIONS", r"mobilit\w*|home[- ]care|assistance|care needs|bedbound|reposition\w*|transfers"),
+    ("CONDITIONS", r"documented|historical|diagnos\w*|symptom\w*|infection|illness|resolved|osteoporosis|irritation|constipation|pain|febrile|gastroenteritis|respiratory|thrombocytopenia|redness"),
 ]
+STANDALONE_ISO_DATE = re.compile(r"^(?:19|20)\d{2}-\d{2}-\d{2}$")
+TABLE_START_MARKERS = ("clinical timeline extract", "fictional source content")
+TABLE_STOP_MARKERS = ("documented context and current-status interpretation", "source and limitations", "synthetic demo record")
 DATED_LINE = re.compile(
     rf"^(?:[-•]\s*)?(?P<date>(?:(?:around|circa|approximately) )?{DATE_PATTERN})"
     r"(?:\s*[:–—|]\s*|\s+-\s+|\s+)(?P<content>.+)$", re.I,
@@ -130,11 +133,94 @@ def supplement_narrative(pages, candidates, report_date, settings):
     return added, validated_calls
 
 
+def _extract_table_rows(pages: list[tuple[int | None, str]]) -> list[tuple[int | None, str, str]]:
+    """Reconstructs multi-line table rows that begin with a standalone ISO date inside clinical tables."""
+    rows: list[tuple[int | None, str, str]] = []
+    for page, text in pages:
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        in_table = False
+        cur_date: str | None = None
+        cur_lines: list[str] = []
+
+        def _flush():
+            if cur_date and cur_lines:
+                rows.append((page, cur_date, "\n".join(cur_lines)))
+
+        for line in lines:
+            low = line.casefold()
+            if any(marker in low for marker in TABLE_START_MARKERS):
+                in_table = True
+                continue
+            if any(low.startswith(marker) for marker in TABLE_STOP_MARKERS):
+                _flush()
+                cur_date, cur_lines = None, []
+                in_table = False
+                continue
+            if not in_table:
+                continue
+            if low in {"event date", "record / observation", "fictional source content"}:
+                continue
+            if STANDALONE_ISO_DATE.fullmatch(line):
+                _flush()
+                cur_date = line
+                cur_lines = []
+            elif cur_date:
+                cur_lines.append(line)
+        _flush()
+    return rows
+
+
 def extract_candidates(
     pages: list[tuple[int | None, str]], report_date: str | None,
 ) -> tuple[list[dict], str]:
     candidates = []
     seen = set()
+
+    def _add_candidate(page: int | None, date_text: str, content: str, excerpt: str, method: str, *, table_row: bool = False) -> bool:
+        label, separator, value = content.partition(":")
+        category = CLINICAL_FIELDS.get(label.strip().lower()) if separator and value.strip() else None
+        if not category:
+            category = next(
+                (name for name, pattern in PATTERNS if re.search(rf"\b(?:{pattern})\b", content, re.I)), None
+            )
+        if not category:
+            return False
+        when = normalize_clinical_date(date_text, report_date)
+        identity = (category, " ".join(content.casefold().split()), when.start, when.end, when.original if not when.start else "")
+        if identity in seen:
+            return False
+        if len(candidates) == MAX_EVENTS:
+            return True
+        seen.add(identity)
+        if table_row:
+            table_patterns = [
+                ("SUSPECTED", r"\b(?:suspect\w*|possible|potential|uncertain)\b"),
+                ("RESOLVED", r"\b(?:resolved|recovered)\b"),
+                ("HISTORICAL", r"\b(?:historical|prior|previous|history of)\b"),
+                ("NEGATED", r"^(?:no (?:current|active|ongoing|known|documented)|denies|negative for)\b"),
+            ]
+            status = next((name for name, pat in table_patterns if re.search(pat, content, re.I)), "DOCUMENTED")
+        else:
+            status = next(
+                (name for name, pattern in STATUS_PATTERNS if re.search(pattern, content, re.I)),
+                "DOCUMENTED",
+            )
+        candidates.append({
+            "event_type": category,
+            "title": content[:200],
+            "source_excerpt": excerpt[:600],
+            "source_page": page,
+            "event_start_date": when.start,
+            "event_end_date": when.end,
+            "date_precision": when.precision,
+            "original_date_text": when.original,
+            "approximate_date": when.approximate,
+            "clinical_status": status,
+            "extraction_method": method,
+            "review_status": "UNREVIEWED",
+        })
+        return False
+
     for page, text in pages:
         for line in text.splitlines():
             excerpt = line.strip()
@@ -145,38 +231,21 @@ def extract_candidates(
             match = DATED_LINE.fullmatch(excerpt)
             content = match["content"] if match else excerpt
             label, separator, value = content.partition(":")
-            category = CLINICAL_FIELDS.get(label.strip().lower()) if separator and value.strip() else None
-            if not category and match:
-                category = next(
-                    (name for name, pattern in PATTERNS if re.search(rf"\b(?:{pattern})\b", content, re.I)), None
-                )
-            if not category:
+            if not (separator and value.strip() and CLINICAL_FIELDS.get(label.strip().lower())) and not match:
                 continue
-            when = normalize_clinical_date(match["date"] if match else "", report_date)
-            identity = (category, " ".join(content.casefold().split()), when.start, when.end, when.original if not when.start else "")
-            if identity in seen:
-                continue
-            if len(candidates) == MAX_EVENTS:
+            full = _add_candidate(page, match["date"] if match else "", content, excerpt, "RULE_BASED")
+            if full:
                 return candidates, "PARTIAL"
-            seen.add(identity)
-            status = next(
-                (name for name, pattern in STATUS_PATTERNS if re.search(pattern, content, re.I)),
-                "DOCUMENTED",
-            )
-            candidates.append({
-                "event_type": category,
-                "title": content[:200],
-                "source_excerpt": excerpt,
-                "source_page": page,
-                "event_start_date": when.start,
-                "event_end_date": when.end,
-                "date_precision": when.precision,
-                "original_date_text": when.original,
-                "approximate_date": when.approximate,
-                "clinical_status": status,
-                "extraction_method": "RULE_BASED",
-                "review_status": "UNREVIEWED",
-            })
+
+    for page, date_text, block_text in _extract_table_rows(pages):
+        if detect_prompt_injection(block_text):
+            continue
+        compact = " ".join(block_text.splitlines())
+        excerpt = f"{date_text}\n{block_text}"
+        full = _add_candidate(page, date_text, compact, excerpt, "RULE_BASED", table_row=True)
+        if full:
+            return candidates, "PARTIAL"
+
     return candidates, "EXTRACTED" if candidates else "NO_SUPPORTED_EVENTS"
 
 

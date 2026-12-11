@@ -172,6 +172,22 @@ export default function HospitalOnboarding({ mode = "apply" }: { mode?: "apply" 
     }
   }
 
+  const [creatingHospital, setCreatingHospital] = useState(false);
+
+  async function handleCreateHospital(appId: number) {
+    setCreatingHospital(true);
+    setError(null);
+    try {
+      const updated = await onboardingApi.createHospitalProfile(appId);
+      setNotice(`Hospital profile created for ${updated.institution_name}.`);
+      await loadApplications();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Hospital profile creation failed");
+    } finally {
+      setCreatingHospital(false);
+    }
+  }
+
   async function handleSubmitApplication(appId: number) {
     setError(null);
     try {
@@ -432,19 +448,30 @@ export default function HospitalOnboarding({ mode = "apply" }: { mode?: "apply" 
               <div className="card p-5 space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="font-semibold text-sm text-navy-900">
-                    Evidence & Actions — {selectedApp.application_reference}
+                    Hospital Profile — {selectedApp.application_reference}
                   </h3>
-                  {["DRAFT", "CLARIFICATION_REQUIRED", "REJECTED"].includes(selectedApp.status) && (
+                  {selectedApp.status === "DRAFT" && !selectedApp.hospital_id && (
                     <button
                       type="button"
-                      onClick={() => handleSubmitApplication(selectedApp.id)}
+                      onClick={() => handleCreateHospital(selectedApp.id)}
+                      disabled={creatingHospital}
                       className="btn-primary text-xs"
                     >
-                      Submit for Verification →
+                      {creatingHospital ? "Creating hospital…" : "Create Hospital"}
                     </button>
                   )}
                 </div>
+                {selectedApp.hospital_id && selectedApp.status !== "APPROVED" && (
+                  <p className="text-xs text-teal-900">Hospital profile created. Emergency referrals require institutional verification.</p>
+                )}
 
+                <details className="space-y-3">
+                  <summary className="cursor-pointer text-xs font-semibold">Institutional verification</summary>
+                  {["DRAFT", "CLARIFICATION_REQUIRED", "REJECTED"].includes(selectedApp.status) && (
+                    <button type="button" onClick={() => handleSubmitApplication(selectedApp.id)} className="btn-secondary text-xs">
+                      Submit for Verification
+                    </button>
+                  )}
                 {(selectedApp.documents || []).length > 0 ? (
                   <ul className="space-y-1.5 text-xs">
                     {(selectedApp.documents || []).map((d) => (
@@ -494,6 +521,7 @@ export default function HospitalOnboarding({ mode = "apply" }: { mode?: "apply" 
                     </button>
                   </form>
                 )}
+                </details>
 
                 {selectedApp.status === "CLARIFICATION_REQUIRED" && (
                   <form onSubmit={(e) => handleRespondClarification(e, selectedApp.id)} className="space-y-2 border-t border-navy-900/10 pt-3">

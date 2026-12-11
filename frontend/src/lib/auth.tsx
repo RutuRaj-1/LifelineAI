@@ -93,6 +93,6 @@ export const ROLE_HOME: Record<Role, string> = {
   doctor: "/doctor",
   hospital: "/hospital",
   family: "/family",
-  applicant: "/hospital/apply",
+  applicant: "/hospital",
   admin: "/admin",
 };

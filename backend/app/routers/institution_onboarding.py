@@ -133,6 +133,14 @@ def download_verification_document(
     )
 
 
+@router.post("/applications/{application_id}/create-hospital")
+def create_hospital_profile(
+    application_id: int, user: User = Depends(current_user), db: Session = Depends(get_db),
+):
+    app = institution_onboarding_service.create_hospital_profile(db, app_id=application_id, user=user)
+    return application_dict(app, detail=True)
+
+
 @router.post("/applications/{application_id}/submit")
 def submit_application(
     application_id: int,

@@ -43,10 +43,6 @@ export default function Login() {
   }
 
   function routeAuthenticatedUser(role: keyof typeof ROLE_HOME) {
-    if (portal === "hospital" && role === "applicant") {
-      nav("/hospital/apply");
-      return;
-    }
     nav(ROLE_HOME[role]);
   }
 

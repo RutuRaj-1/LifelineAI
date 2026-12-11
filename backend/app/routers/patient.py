@@ -95,7 +95,7 @@ def get_health_vault(
 
     reports = (
         db.query(MedicalReport)
-        .filter(MedicalReport.patient_id == p.id)
+        .filter(MedicalReport.patient_id == p.id, MedicalReport.processing_status != "SUPERSEDED")
         .order_by(MedicalReport.report_date.desc(), MedicalReport.uploaded_at.desc())
         .all()
         if can_reports
@@ -957,7 +957,7 @@ def list_my_reports(
     p = _resolve_target_patient(db, user, patient_id, "MEDICAL_REPORT_READ")
     reports = (
         db.query(MedicalReport)
-        .filter(MedicalReport.patient_id == p.id)
+        .filter(MedicalReport.patient_id == p.id, MedicalReport.processing_status != "SUPERSEDED")
         .order_by(MedicalReport.report_date.desc(), MedicalReport.uploaded_at.desc())
         .all()
     )
