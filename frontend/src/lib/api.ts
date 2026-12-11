@@ -2792,6 +2792,9 @@ export interface StructuredSummaryContent {
     eval_count?: number | null;
     retrieved_report_count?: number;
     retrieved_source_count?: number;
+    prompt_source_count?: number;
+    accepted_generated_statements?: number;
+    rejected_generated_statements?: number;
     review_status?: string;
   } | null;
   disclaimer: string;

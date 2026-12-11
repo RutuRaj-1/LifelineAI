@@ -83,3 +83,58 @@ def test_longitudinal_model_can_only_select_authorized_evidence(monkeypatch, ans
     result = longitudinal.summarize_profile(agent, evidence, allow_model=True)
     assert result["generation_mode"] == mode
     assert result["highlights"] == [evidence[item_id - 1] for item_id in ids]
+
+
+def test_hospital_generation_rejects_rewritten_negation_and_unseen_evidence(monkeypatch):
+    from ai import summarizer
+    from ai.schemas import EvidenceSourceRef
+
+    record = "No current fever was reported."
+    long_record = "Historical note. " * 30
+    sources = {
+        "FACT-1": EvidenceSourceRef(source_ref_id="FACT-1", source_type="CLINICAL_FACT", source_id=1,
+                                   patient_id=8, title="Observation", excerpt=record, source_date="2025-02-01"),
+        "FACT-2": EvidenceSourceRef(source_ref_id="FACT-2", source_type="CLINICAL_FACT", source_id=2,
+                                   patient_id=8, title="Long entry", excerpt=long_record),
+    }
+
+    def generate(**kwargs):
+        assert record in kwargs["human"]
+        assert long_record not in kwargs["human"]
+        return {
+            "longitudinal_history": [
+                {"statement": record, "source_ref_ids": ["FACT-1"]},
+                {"statement": "Current fever was reported.", "source_ref_ids": ["FACT-1"]},
+                {"statement": "Historical note.", "source_ref_ids": ["FACT-2"]},
+                {"statement": record, "source_ref_ids": ["FACT-1", "OTHER-PATIENT"]},
+            ],
+            "patient_profile_overview": "Unsupported overview",
+        }
+
+    monkeypatch.setattr(summarizer, "ollama_chat_json", generate)
+    result, _, metadata = summarizer._llm_structured_context(
+        patient_id=8, incident_context={}, authorized_sources=sources, chunks=[], api_key="",
+        model="", provider="ollama", summary_mode="HOSPITAL_DETAILED_CASE_SUMMARY",
+    )
+    assert [item.statement for item in result["longitudinal_history"]] == [record]
+    assert result["longitudinal_history"][0].source_date == "2025-02-01"
+    assert metadata["accepted_generated_statements"] == 1
+    assert metadata["rejected_generated_statements"] == 3
+
+
+def test_cross_patient_source_is_rejected_before_prompt_or_index(monkeypatch):
+    from ai import summarizer
+    from ai.schemas import EvidenceSourceRef
+
+    source = EvidenceSourceRef(
+        source_ref_id="FACT-9", source_type="CLINICAL_FACT", source_id=9,
+        patient_id=2, title="Different patient", excerpt="Fictional source",
+    )
+    def unexpected(**kwargs):
+        pytest.fail("A cross-patient source must not reach Ollama")
+    monkeypatch.setattr(summarizer, "ollama_chat_json", unexpected)
+    with pytest.raises(ValueError, match="Cross-patient source blocked"):
+        summarizer.synthesize_structured_context(
+            patient_id=1, incident_context={}, evidence_bundle={"source_refs": {"FACT-9": source}},
+            rag=None, provider="ollama",
+        )

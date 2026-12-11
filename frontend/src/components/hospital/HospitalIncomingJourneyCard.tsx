@@ -921,6 +921,9 @@ export function HospitalMedicalBriefModal({
                 <div><strong>Generated At:</strong> {packet.current_draft?.created_at ? new Date(packet.current_draft.created_at).toLocaleString() : "—"}</div>
                 <div><strong>Retrieved Reports:</strong> {meta?.retrieved_report_count ?? "—"}</div>
                 <div><strong>Retrieved Sources:</strong> {meta?.retrieved_source_count ?? (sc?.section_f_evidence_references || []).length}</div>
+                {meta?.prompt_source_count != null && <div><strong>Sources Sent to Model:</strong> {meta.prompt_source_count}</div>}
+                {meta?.accepted_generated_statements != null && <div><strong>Accepted Model Excerpts:</strong> {meta.accepted_generated_statements}</div>}
+                {meta?.rejected_generated_statements != null && <div><strong>Rejected Model Statements:</strong> {meta.rejected_generated_statements}</div>}
                 <div><strong>Validation Status:</strong> {packet.current_draft?.validation_status || "—"}</div>
                 <div><strong>Latency:</strong> {meta?.latency_ms != null ? `${meta.latency_ms} ms` : "—"}</div>
                 <div><strong>Review Status:</strong> {meta?.review_status || "REQUIRES_CLINICIAN_REVIEW"}</div>
