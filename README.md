@@ -129,7 +129,7 @@ Family members and bystanders receive live transit updates, hospital destination
 |---|---|---|
 | **Frontend** | React 18, TypeScript, Tailwind CSS, Vite | Responsive, accessible SPA with Lucide icons and role-based routing |
 | **Backend API** | FastAPI (Python 3.14 / 3.11+), Starlette | High-performance asynchronous REST endpoints with OpenAPI documentation |
-| **Database** | Firebase Cloud Firestore | Sole authoritative operational database; emulator/live modes; atomic transaction & uniqueness guards |
+| **Database** | Firebase Cloud Firestore | Sole authoritative operational database; authenticated cloud service; atomic transaction & uniqueness guards |
 | **Transaction & Integrity Layer** | Firestore Transactions + Savepoints | Atomic pre-write read validation, `uniqueness_guards`, nested savepoints, and rollback undo journal |
 | **Authentication** | JWT (HS256 256-bit), Passlib (Bcrypt) | Role-Based Access Control (`patient`, `doctor`, `hospital`, `family`, `admin`) |
 | **Realtime & Cloud** | Native WebSockets & **Firebase / Cloud Firestore** | Dual-channel real-time sync for edge telemetry, hospital availability, and live status streaming |
@@ -139,13 +139,13 @@ Family members and bystanders receive live transit updates, hospital destination
 
 ### Native Firestore + Ollama runtime
 
-The local development default is the Firestore emulator plus Ollama with deterministic fallback:
+Local development uses Cloud Firestore and Ollama with a deterministic AI fallback.
 
 ```powershell
 DATABASE_PROVIDER=firestore
-FIREBASE_MODE=emulator
-FIREBASE_PROJECT_ID=demo-lifeline-ai
-FIRESTORE_EMULATOR_HOST=127.0.0.1:8081
+FIREBASE_MODE=live
+FIREBASE_PROJECT_ID=lifeline-ai-cdabc
+FIREBASE_CREDENTIALS_PATH=<protected-service-account-path>
 LLM_PROVIDER=ollama
 OLLAMA_BASE_URL=http://127.0.0.1:11434
 OLLAMA_MODEL=gemma3:1b
@@ -194,14 +194,11 @@ source .venv/bin/activate       # On Windows: .venv\Scripts\activate
 # Install backend dependencies
 pip install -r backend/requirements.txt
 
-# Start the Firestore Emulator (in terminal 1)
-firebase emulators:start --only firestore --project demo-lifeline-ai
-
 # Configure environment variables
 cp .env.example .env
 
 # Launch FastAPI backend server
-uvicorn backend.app.main:app --reload --port 8000
+uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 *Backend API will be live at `http://localhost:8000`. Interactive Swagger documentation available at `http://localhost:8000/docs`.*
 
@@ -245,7 +242,7 @@ pytest backend/tests -v
 ```
 
 ```
-Complete Firestore Emulator regression, staged-transaction, concurrency, Firestore rules & Ollama RAG/LLM suites (`test_migrations.py` skipped as retired SQL/Alembic suite) + Playwright Chromium E2E acceptance across Admin Console, Family, Patient Emergency, Hospital, and Doctor dashboards with Episode 1 & 2 and backend restart persistence (0 page errors, 0 5xx)
+Offline tests run by default. Cloud integration tests require explicit opt-in and an empty dedicated test project. See docs/FIREBASE_SETUP.md for details.
 ```
 
 - **Frontend Compilation:** `npx tsc --noEmit --noUnusedLocals --noUnusedParameters` & `npm run build` pass with **0 errors** (68 modules).
@@ -272,7 +269,7 @@ LifeLineAI/
 ├── .env.example                     # Environment template with native runtime variables
 ├── PROJECT.md                       # Comprehensive platform architecture & phase documentation
 ├── README.md                        # Master project documentation & event submission
-├── firebase.json                    # Firebase emulator/firestore/storage/hosting manifest
+├── firebase.json                    # Firebase Firestore, Storage and Hosting manifest
 ├── firestore.rules                  # Deny-by-default Firestore security rules
 ├── firestore.indexes.json           # Composite query indexes
 ├── backend/

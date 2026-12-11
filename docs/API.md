@@ -192,3 +192,6 @@ CREATED ─▶ [INTAKE_IN_PROGRESS / COORDINATION_ACTIVE] ─▶ REFERRAL_IN_PRO
 - `GET /api/patient/document-health-summary?patient_id=…` returns a bounded extractive evidence view and recent authorized sharing-grant metadata when the caller has both emergency status and sharing scopes.
 - `POST /api/patient/document-events/{event_id}/review?patient_id=…` requires report read and clinical fact management. It records transcription confirmation, a title correction, rejection or a conflict flag.
 - `POST /api/patient/medical-reports/{report_id}/retry-processing` accepts an optional `report_type` for an explicit category correction during reprocessing.
+## Runtime health
+
+`GET /api/health` returns the result of a bounded authenticated Firestore read, the configured project, database mode, local Ollama availability, embedding provider, storage readiness and background worker status. WebSocket connectivity is displayed separately.

@@ -1,6 +1,6 @@
 """Reproducible Browser E2E Acceptance Runner (Playwright Chromium, Native Firestore).
 
-Runs against the native Firestore Emulator and live servers (uvicorn backend + Vite
+Runs against the native Firestore Live and live servers (uvicorn backend + Vite
 production preview), exercising all four dashboards + Admin Console + backend
 restart persistence across desktop (1440px), tablet (768px), and mobile (375px)
 viewports with zero page errors and zero 5xx responses.
@@ -111,34 +111,23 @@ def main() -> int:
 
     env = os.environ.copy()
     env.pop("DATABASE_URL", None)
-    emulator_host = env.get("FIRESTORE_EMULATOR_HOST", "127.0.0.1:8081")
-    project_id = env.get("LIFELINE_E2E_PROJECT", f"test-lifeline-browser-{uuid.uuid4().hex[:8]}")
-    if not re.fullmatch(r"(?:127\.0\.0\.1|localhost):\d{1,5}", emulator_host) or not re.fullmatch(r"test-[a-z0-9-]+", project_id):
-        raise RuntimeError("Browser acceptance requires a local Firestore emulator and a test project")
-    env["FIREBASE_MODE"] = "emulator"
-    env["FIRESTORE_EMULATOR_HOST"] = emulator_host
-    env["GOOGLE_CLOUD_PROJECT"] = project_id
-    env["FIREBASE_PROJECT_ID"] = project_id
+    from cloud_test_config import isolated_cloud_environment
+    env.update(isolated_cloud_environment())
+    project_id = env["FIREBASE_PROJECT_ID"]
     env["LIFELINE_PROXY_PORT"] = str(api_port)
-    env["FIREBASE_CREDENTIALS_PATH"] = ""
-    env["GOOGLE_APPLICATION_CREDENTIALS"] = ""
     env["UPLOAD_DIR"] = str(up_dir)
-    env["STORAGE_BACKEND"] = "local"
     env["JWT_SECRET"] = "lifeline-e2e-acceptance-secret-min-32-chars-abc123"
-    env["APP_ENV"] = "development"
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONPATH"] = f"{ROOT}{os.pathsep}{ROOT / 'backend'}"
 
-    # Clean Firestore Emulator workspace before clean-start E2E lifecycle
-    clear_req = urllib.request.Request(
-        f"http://{emulator_host}/emulator/v1/projects/{project_id}/databases/(default)/documents",
-        method="DELETE",
-    )
-    try:
-        with urllib.request.urlopen(clear_req, timeout=5.0):
-            pass
-    except Exception as exc:  # noqa: BLE001
-        raise RuntimeError(f"Firestore Emulator not reachable at {emulator_host}: {exc}") from exc
+    # Refuse any existing dataset. There is no database reset in this runner.
+    subprocess.run([
+        sys.executable, "-c",
+        "from backend.app.infrastructure.firebase.client import get_firestore_client; "
+        "import os, sys; db, _, project = get_firestore_client(); "
+        "sys.exit(int(project != os.environ['LIFELINE_CLOUD_TEST_PROJECT'] "
+        "or project == 'lifeline-ai-cdabc' or next(iter(db.collections()), None) is not None))",
+    ], cwd=str(ROOT), env=env, check=True)
 
     uid = uuid.uuid4().hex[:6]
     admin_email = f"e2e_admin_{uid}@platform.gov"
@@ -201,7 +190,7 @@ def main() -> int:
         _wait_http(ui_base, timeout=35.0)
         health_data = _api_call(api_base, "GET", "/api/health")
         assert health_data.get("database") == "connected"
-        assert health_data.get("firebase_mode") == "emulator"
+        assert health_data.get("firebase_mode") == "live"
 
         # Authenticate admin via API to seed verified institution, staff, doctor, family, and case cleanly
         t_adm = _api_call(api_base, "POST", "/api/auth/login", {"email": admin_email, "password": admin_pw})["access_token"]
@@ -389,7 +378,7 @@ def main() -> int:
             _login_ui(page, ui_base, admin_email, admin_pw, "/admin")
             responsive_checks.append(_check_viewport(page, "/admin", 1440, 900))
             assert page.locator("text=Hospital").count() >= 1
-            assert page.locator("text=Firestore Emulator").count() >= 1
+            assert page.locator("text=Firestore Live").count() >= 1
             browser_steps.append("admin_console_and_runtime_badge_verified")
             ctx1.close()
 

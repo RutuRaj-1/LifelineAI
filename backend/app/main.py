@@ -36,18 +36,22 @@ settings = get_settings()
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(application: FastAPI):
     import asyncio
 
     from .services import reminder_service
     from .services.runner import bind_loop, health_task_recovery_loop, recover_interrupted_tasks, unbind_loop
+    from .infrastructure.firebase.client import get_firebase_app
 
+    if settings.app_env != "test":
+        get_firebase_app()
     bind_loop(asyncio.get_running_loop())
     workers = []
-    if settings.app_env != "test":
+    if settings.app_env != "test" and settings.background_workers_enabled:
         recover_interrupted_tasks(spawn_pending=True)
         workers.append(asyncio.create_task(reminder_service.reminder_worker_loop(interval_seconds=30)))
         workers.append(asyncio.create_task(health_task_recovery_loop()))
+    application.state.background_workers = workers
     try:
         yield
     finally:
@@ -120,6 +124,9 @@ def health():
         "firebase_mode": cur.firebase_mode,
         "firebase_project_id": cur.firebase_project_id,
         "storage": "ready" if storage_ok else "unavailable",
+        "background_workers": "running" if any(
+            not task.done() for task in getattr(app.state, "background_workers", [])
+        ) else "stopped",
         "capabilities": {
             "ai_provider": (
                 "ollama"

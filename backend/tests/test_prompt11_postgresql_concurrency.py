@@ -1,4 +1,4 @@
-"""Legacy PostgreSQL concurrency test replaced by Firestore emulator transaction tests."""
+"""Legacy PostgreSQL concurrency coverage moved to Cloud Firestore transaction tests."""
 import pytest
 
 pytestmark = pytest.mark.skip(

@@ -1,64 +1,13 @@
 # LifeLine AI — Reproducible Manual Demonstration & Operator Runbook
 
 > **Core Principle:** *Move Information Before the Patient, Not After.*  
-> **Operational Database:** Google Cloud Firestore (Emulator `127.0.0.1:8081` for isolated local demo; Live Firebase `lifeline-ai-cdabc` when authorized). Zero SQLite, PostgreSQL, SQLAlchemy, Alembic, or Docker required.
+> **Operational Database:** Google Cloud Firestore. Zero SQLite, PostgreSQL, SQLAlchemy, Alembic, or Docker required.
 
 ---
 
-## 1. Startup Commands & Environment Selection
+## 1. Startup
 
-### Option A — Local Demonstration Mode (Firestore Emulator + Ollama + Nomic)
-
-1. Verify local Ollama models are installed:
-   ```powershell
-   ollama list
-   # Confirm both gemma3:1b and nomic-embed-text:latest are present
-   ```
-2. Ensure `.env` specifies isolated emulator mode:
-   ```dotenv
-   APP_ENV=development
-   DATABASE_PROVIDER=firestore
-   FIREBASE_MODE=emulator
-   FIREBASE_PROJECT_ID=demo-lifeline-ai
-   FIRESTORE_EMULATOR_HOST=127.0.0.1:8081
-   FIREBASE_CREDENTIALS_PATH=
-   LLM_PROVIDER=ollama
-   OLLAMA_BASE_URL=http://127.0.0.1:11434
-   OLLAMA_MODEL=gemma3:1b
-   EMBEDDING_PROVIDER=ollama
-   OLLAMA_EMBEDDING_MODEL=nomic-embed-text:latest
-   ```
-3. Start the **Firestore Emulator** with optional persistent export/import directory (`Terminal 1`):
-   ```powershell
-   firebase emulators:start --only firestore --project demo-lifeline-ai --import=./demo_firestore_data --export-on-exit=./demo_firestore_data
-   ```
-   *(Omit `--import` on the very first clean start; add it afterwards to persist demonstration records across restarts.)*
-4. Start the **FastAPI Backend (`--workers 1`)** (`Terminal 2`):
-   ```powershell
-   uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --workers 1
-   ```
-   > **Single-Worker Note:** Real-time WebSocket connections (`events.py`) and the 30-second medication reminder ticker (`reminder_service.py`) run in process memory; always run `--workers 1` in single-node mode.
-5. Start the **Vite Frontend** (`Terminal 3`):
-   ```powershell
-   cd frontend
-   npm run dev
-   ```
-6. Verify `http://127.0.0.1:8000/api/health` returns `"database": "connected"`, `"firebase_mode": "emulator"`, `"ai_provider": "ollama"`, `"embedding_provider": "ollama"`.
-
-### Option B — Live Firebase Mode (`lifeline-ai-cdabc`)
-
-> **Guardrail:** Live mode strictly refuses any active `FIRESTORE_EMULATOR_HOST`. Never run automated tests or destructive cleanup against `lifeline-ai-cdabc`.
-
-```dotenv
-DATABASE_PROVIDER=firestore
-FIREBASE_MODE=live
-FIREBASE_PROJECT_ID=lifeline-ai-cdabc
-FIREBASE_CREDENTIALS_PATH=C:\secure\lifeline-admin.json
-# Ensure FIRESTORE_EMULATOR_HOST is unset/empty
-```
-Start backend & frontend directly (no emulator required).
-
----
+Follow [Firebase setup](FIREBASE_SETUP.md) for Cloud Firestore credentials and native startup. Read-only walkthroughs can use the existing records. The following write-oriented walkthrough is intended for a separately authorized empty cloud test project.
 
 ## 2. Clean-Start Bootstrap & Institutional Onboarding (Steps 1–11)
 
@@ -128,15 +77,10 @@ Start backend & frontend directly (no emulator required).
 
 ---
 
-## 6. Safe Demonstration Reset (Step 30)
+## 6. Demonstration data retention
 
-To reset the **local Firestore Emulator + private uploads** cleanly after a demonstration (NEVER run against `lifeline-ai-cdabc`):
-```powershell
-# Stop backend, frontend, and Firestore emulator, then remove local emulator export & uploads:
-Remove-Item -Recurse -Force ./demo_firestore_data -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force ./backend/uploads/* -ErrorAction SilentlyContinue
-```
-Restart Firestore Emulator, provision admin via CLI, and re-run cleanly.
+Integration runners require an empty, dedicated cloud test database and leave its records available for inspection. There is no database reset command.
+
 ## Document intelligence walkthrough
 
-Use an isolated emulator project. Open a family member’s Health Vault, select Medical History and upload a synthetic report with dated entries across several pages. Check the medical extraction status, inspect each excerpt under Extracted Medical Information, and verify chronology under Timeline. Use Document Activity to inspect uploads. Submit the same file again to exercise the duplicate response. Reprocess the selected report to refresh derived evidence without creating another upload. Compare the AI Health Summary with the source-based timeline for that member.
+Use a separately authorized cloud test project. Open a family member’s Health Vault, select Medical History and upload a synthetic report with dated entries across several pages. Check the medical extraction status, inspect each excerpt under Extracted Medical Information, and verify chronology under Timeline. Use Document Activity to inspect uploads. Submit the same file again to exercise the duplicate response. Reprocess the selected report to refresh derived evidence without creating another upload. Compare the AI Health Summary with the source-based timeline for that member.

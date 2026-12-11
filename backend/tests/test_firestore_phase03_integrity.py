@@ -64,41 +64,21 @@ def _auth(token: str) -> dict[str, str]:
 # ==============================================================================
 
 
-def test_environment_separation_rejects_mixed_emulator_and_live_settings():
+def test_live_configuration_rejects_endpoint_overrides():
+    assert Settings(firebase_project_id="lifeline-ai-cdabc").firebase_mode == "live"
     with pytest.raises(ValueError, match="FIRESTORE_EMULATOR_HOST"):
-        Settings(
-            app_env="development",
-            database_provider="firestore",
-            firebase_mode="live",
-            firebase_project_id="lifeline-ai-cdabc",
-            firestore_emulator_host="127.0.0.1:8081",
-        )
-
-    with pytest.raises(ValueError, match="lifeline-ai-cdabc"):
-        Settings(
-            app_env="test",
-            database_provider="firestore",
-            firebase_mode="emulator",
-            firebase_project_id="lifeline-ai-cdabc",
-            firestore_emulator_host="127.0.0.1:8081",
-        )
-
-    with pytest.raises(ValueError, match="credentials"):
-        Settings(
-            app_env="test",
-            database_provider="firestore",
-            firebase_mode="emulator",
-            firebase_project_id="demo-lifeline-ai",
-            firestore_emulator_host="127.0.0.1:8081",
-            firebase_credentials_path="firebase-admin.json",
-        )
+        Settings(firebase_project_id="lifeline-ai-cdabc", firestore_emulator_host="localhost:1234")
+    with pytest.raises(ValueError, match="FIREBASE_MODE must be live"):
+        Settings(firebase_mode="emulator")
+    with pytest.raises(ValueError, match="Unexpected Firebase project"):
+        Settings(app_env="development", firebase_project_id="unexpected-project")
 
 
 def test_firestore_security_rules_deny_direct_client_access():
     """Verify Firestore Rules block unauthenticated / direct client reads & writes (403)."""
-    emu = os.environ.get("FIRESTORE_EMULATOR_HOST", "127.0.0.1:8081")
-    proj = os.environ.get("FIREBASE_PROJECT_ID", "demo-lifeline-ai")
-    base = f"http://{emu}/v1/projects/{proj}/databases/(default)/documents"
+    proj = os.environ["LIFELINE_CLOUD_TEST_PROJECT"]
+    assert proj.startswith("lifeline-test-") and proj != "lifeline-ai-cdabc"
+    base = f"https://firestore.googleapis.com/v1/projects/{proj}/databases/(default)/documents"
 
     # Non-owner REST read MUST be denied by firestore.rules
     req_get = urllib.request.Request(f"{base}/users", method="GET")

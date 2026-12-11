@@ -75,20 +75,10 @@ def local_path(ref: str) -> Path | None:
 
 
 def _firebase_bucket():
-    import firebase_admin
-    from firebase_admin import credentials, storage
+    from firebase_admin import storage
+    from ..infrastructure.firebase.client import get_firebase_app
 
-    s = get_settings()
-    if not firebase_admin._apps:
-        options = {"storageBucket": s.firebase_storage_bucket}
-        if s.firebase_project_id:
-            options["projectId"] = s.firebase_project_id
-        if s.firebase_credentials_path and Path(s.firebase_credentials_path).exists():
-            cred = credentials.Certificate(s.firebase_credentials_path)
-            firebase_admin.initialize_app(cred, options)
-        else:
-            firebase_admin.initialize_app(options=options)
-    return storage.bucket()
+    return storage.bucket(name=get_settings().firebase_storage_bucket, app=get_firebase_app())
 
 
 def firebase_signed_url(ref: str) -> str:

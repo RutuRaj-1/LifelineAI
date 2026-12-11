@@ -819,10 +819,7 @@ class FirestoreSession:
             # Indexed lookup on primary uniqueness column in Firestore.
             anchor_field = fields[0]
             anchor_val = values[0]
-            try:
-                candidates = self.client.collection(collection).where(filter=FieldFilter(anchor_field, "==", anchor_val)).stream()
-            except Exception:
-                candidates = self.client.collection(collection).stream()
+            candidates = self.client.collection(collection).where(filter=FieldFilter(anchor_field, "==", anchor_val)).stream()
             for existing in candidates:
                 key = f"{collection}/{existing.id}"
                 if str(existing.id) == str(obj_id) or key in self._deleted or key in batch_staged:
@@ -1209,10 +1206,7 @@ class FirestoreSession:
                 pushed += 1
                 if pushed >= 3:
                     break
-        try:
-            snapshots = query_ref.stream()
-        except Exception:
-            snapshots = self.client.collection(collection).stream()
+        snapshots = query_ref.stream()
         by_key: dict[str, FirestoreModel] = {}
         for snapshot in snapshots:
             key = f"{collection}/{snapshot.id}"

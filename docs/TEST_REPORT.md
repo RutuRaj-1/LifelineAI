@@ -1,5 +1,7 @@
 # LifeLine AI — Firestore Migration Phase 03 Verification Report
 
+The first sections contain historical verification. See the live-only migration section for current results.
+
 ## 1. Automated & Browser Verification Summary
 
 | Suite / Check | Command Executed | Observed Result | Scope & Conditions |
@@ -45,3 +47,10 @@ Python compilation, strict TypeScript checks and the production bundle passed. A
 The final Chromium run used the Firestore Emulator and deterministic providers. It passed the family document upload, duplicate HTTP 409 response, source-text inspection, selected-document reprocessing and classification correction, timeline filtering, member summary, emergency lifecycle and backend restart persistence checks. Playwright reported zero page exceptions, zero HTTP 5xx responses and zero horizontal overflow across the tested viewports.
 
 The complete backend rerun reported 153 passes and one Firestore Emulator RPC timeout in the upload/OCR regression during the existing patient scope lookup. The timed-out test passed on a fresh isolated emulator. The two ingestion regressions from the prior full run passed on the corrected code.
+## Live-only Cloud Firestore migration
+
+- Authenticated reads against `lifeline-ai-cdabc/(default)` passed before and after changing the client. Counts matched for users, households, patients, medical reports and document chunks at 4, 1, 4, 6 and 121. The authenticated post-change query also found four household account memberships. No medical contents or record identifiers were printed.
+- Cloud administration APIs reported zero deployed composite indexes and 12 local index definitions. The active Firestore rules matched the local rules after ignoring whitespace and comments. A direct unauthenticated patient collection read returned HTTP 403. Rules and indexes were neither deployed nor modified.
+- The offline pytest run reported 22 passes and 137 cloud integration skips. The mock checks covered six-agent readiness and propagation of a filtered query failure without an unrestricted retry. Test guards rejected access to the operational project. The full transaction, workflow and scanned-document suites need a separately authorized empty test project.
+- Chromium rendered the landing page and verified authenticated Firestore connectivity through the deployed-style frontend proxy with background workers stopped. The full role-based browser walkthrough and cloud write concurrency were not executed.
+- Configured local Ollama JSON inference passed with `gemma3:1b`. The Nomic call returned a 768-dimensional vector. These runtime checks did not create medical records or run the longitudinal generation workflow against live data.

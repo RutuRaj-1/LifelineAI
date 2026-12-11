@@ -34,7 +34,7 @@ flowchart TB
     end
 
     subgraph Store["Persistence & Storage (Native Firestore Only)"]
-        DB[("Cloud Firestore\nEmulator 127.0.0.1:8081 / Live lifeline-ai-cdabc\nStaged Commit + uniquness_guards")]
+        DB[("Cloud Firestore\nLive lifeline-ai-cdabc\nStaged Commit + uniqueness_guards")]
         FILES["Private Local Upload Dir / Firebase Storage\n(Magic-Byte + Path Traversal Guarded)"]
         CACHE["Redis / In-Process Dict Fallback"]
     end
@@ -66,3 +66,6 @@ The existing upload route validates file content, checks patient-scoped SHA-256 
 Structured extraction walks the pages and recognizes dated lines and labeled clinical fields. It preserves partial dates and ranges, uses an explicit report date for relative dates, and leaves ambiguous numeric dates unresolved. A source excerpt and page remain available for each candidate, with a chunk ID when the complete excerpt matches a stored chunk. Candidates carry no clinical verification. The profile view reads current source-linked evidence and does not perform model inference. The emergency evidence loader can use a bounded set of historical candidates from reports already permitted by its recipient scope.
 
 Processing is synchronous on the current upload and reprocess routes. Durable processing recovery, model-assisted document extraction, broader summary synthesis and versioned sharing packets remain future work.
+## Live database boundary
+
+The backend initializes one named Firebase Admin app with a service account bound to the configured project and reuses its authenticated client for the default Cloud Firestore database. Filtered reads and uniqueness checks propagate query failures instead of retrying as unscoped collection reads. The compatibility layer still applies some ordering, pagination and predicates in process. Deployment of repository index definitions requires separate authorization.

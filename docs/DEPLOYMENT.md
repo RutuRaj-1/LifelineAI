@@ -8,14 +8,13 @@
 
 Copy `.env.example` to `.env` and configure per environment:
 
-| Variable | Local Emulator Default | Live Cloud Requirement |
+| Variable | Suggested local value | Cloud requirement |
 |---|---|---|
 | `APP_ENV` | `development` | Set to `production` |
 | `JWT_SECRET` | Dev test string | **Mandatory >= 32 random chars**; startup blocks `.env.example` / placeholder secrets in `production` |
 | `DATABASE_PROVIDER` | `firestore` | `firestore` (sole operational database) |
-| `FIREBASE_MODE` | `emulator` | `live` (`FIRESTORE_EMULATOR_HOST` must be unset/empty) |
-| `FIREBASE_PROJECT_ID` | `demo-lifeline-ai` | `lifeline-ai-cdabc` |
-| `FIRESTORE_EMULATOR_HOST` | `127.0.0.1:8081` | **Unset / empty** when `FIREBASE_MODE=live` |
+| `FIREBASE_MODE` | `live` | `live` |
+| `FIREBASE_PROJECT_ID` | `lifeline-ai-cdabc` | `lifeline-ai-cdabc` |
 | `FIREBASE_CREDENTIALS_PATH` | unset | Path to protected service account JSON outside repository (or `GOOGLE_APPLICATION_CREDENTIALS`) |
 | `LLM_PROVIDER` | `ollama` | `ollama`, `openai`, or `deterministic` |
 | `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Local loopback only |
@@ -36,9 +35,6 @@ Copy `.env.example` to `.env` and configure per environment:
 ```powershell
 # 1. Install backend dependencies
 pip install -r backend/requirements.txt
-
-# 2a. Local Demo / Dev Emulator
-firebase emulators:start --only firestore --project demo-lifeline-ai --import=./demo_firestore_data --export-on-exit=./demo_firestore_data
 
 # 2b. Or deploy rules & composite indexes when authorized for Live Firebase
 # firebase deploy --only firestore:rules,firestore:indexes --project lifeline-ai-cdabc
@@ -77,8 +73,8 @@ Both `/health` and `/api/health` execute live Firestore connectivity checks and 
   "status": "ok",
   "database": "connected",
   "database_provider": "firestore",
-  "firebase_mode": "emulator",
-  "firebase_project_id": "demo-lifeline-ai",
+  "firebase_mode": "live",
+  "firebase_project_id": "lifeline-ai-cdabc",
   "storage": "ready",
   "capabilities": {
     "ai_provider": "ollama",
@@ -97,7 +93,7 @@ Both `/health` and `/api/health` execute live Firestore connectivity checks and 
 
 ## 5. Backup & Recovery Exercise
 
-- **Local Demonstration Mode:** Start the emulator with `--import=./demo_firestore_data --export-on-exit=./demo_firestore_data`, and archive `./backend/uploads` alongside the export folder so `local://` attachment references remain synchronized.
+- **Private document backups:** Preserve protected local uploads together with their Firestore metadata references.
 - **Live Cloud Firestore (`lifeline-ai-cdabc`):** Pair managed Cloud Firestore exports (`gcloud firestore export`) with backups of `UPLOAD_DIR` / Firebase Storage bucket (`lifeline-ai-cdabc.firebasestorage.app`).
 
 ---

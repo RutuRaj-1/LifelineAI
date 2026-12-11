@@ -24,7 +24,7 @@
   - `npm audit --omit=dev`: **2 advisories** (`0 critical`, `1 high`, `1 moderate`) inside `react-router` / `react-router-dom`.
   - **Runtime Reachability & Rationale:** Server-side SSR Hydration advisory in `react-router` is not reachable (client-only Vite SPA without SSR); dev-only `esbuild` advisory applies only to local Vite dev server (`vite@8` and `react-router-dom@7` are breaking major upgrades intentionally deferred to keep tested behavior intact).
 - **Python Vulnerability Scanner (`pip-audit`):** Not installed in local Windows environment (`NOT_EXECUTED`). Core dependency constraints pinned cleanly in `backend/requirements.txt` (zero SQLAlchemy/Alembic dependencies).
-- **Firestore Security Rules Verification:** [firestore.rules](file:///c:/Users/bhome/OneDrive/Desktop/VIT/EDI/EDI%205_Conference/LifeLineAI/firestore.rules) (`allow read, write: if false`) verified live against the Firestore Emulator REST API (`HTTP 401/403` denying unauthenticated/direct client reads & writes in `test_firestore_security_rules_deny_direct_client_access`); [storage.rules](file:///c:/Users/bhome/OneDrive/Desktop/VIT/EDI/EDI%205_Conference/LifeLineAI/storage.rules) reviewed locally; remote rule deployment requires explicit owner execution of `firebase deploy --only firestore:rules,firestore:indexes --project lifeline-ai-cdabc`.
+- Firestore rules deny direct client reads and writes. Firebase Admin SDK bypasses these rules, so FastAPI authorization remains mandatory. Remote rule or index changes require explicit authorization.
 
 ---
 

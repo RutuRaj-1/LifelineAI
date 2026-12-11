@@ -759,14 +759,19 @@ def test_task_cancellation_and_isolated_llm_mock_vs_offline_fallback(client, p9_
 
 
 def test_six_agent_safety_contracts_and_read_only_guards():
+    from unittest.mock import AsyncMock
+
     with pytest.raises(RuntimeError):
         asyncio.run(HospitalAgent().route({}, None))
     with pytest.raises(RuntimeError):
         asyncio.run(HospitalAgent().reserve({}, None))
 
-    runner = build_pipeline(DbServices(), get_rag())
+    services = DbServices()
+    services.load_hospital_readiness = AsyncMock(return_value=None)
+    runner = build_pipeline(services, get_rag())
     out = asyncio.run(runner.run({"case_id": 1, "hospital_id": 999999, "workflow_path": "PATH_C_HOSPITAL_DISCOVERY"}))
     assert "HospitalAgent" in {s["agent"] for s in out["agent_trace"]}
+    services.load_hospital_readiness.assert_awaited_once_with(999999, case_id=1)
     assert callable(NotificationAgent.run)
     assert callable(EmergencyAgent.run)
     assert callable(SummaryAgent.run)

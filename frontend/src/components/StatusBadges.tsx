@@ -150,7 +150,7 @@ export function ConnectionStatusBadge() {
 }
 
 interface HealthRuntimeSnapshot {
-  firebase_mode?: string;
+  database?: string;
   capabilities?: {
     ai_provider?: string;
     embedding_provider?: string;
@@ -168,14 +168,14 @@ export function RuntimeModeBadge() {
       .then((data) => {
         if (active && data) setInfo(data);
       })
-      .catch(() => {});
+      .catch(() => { if (active) setInfo({ database: "unreachable" }); });
     return () => {
       active = false;
     };
   }, []);
 
   if (!info) return null;
-  const dbLabel = info.firebase_mode === "live" ? "Firestore Live" : "Firestore Emulator";
+  const dbLabel = info.database === "connected" ? "Firestore Live" : "Firestore unavailable";
   const ol = info.capabilities?.ollama;
   const aiLabel =
     info.capabilities?.ai_provider === "ollama"

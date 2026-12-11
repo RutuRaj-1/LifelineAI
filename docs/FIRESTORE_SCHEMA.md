@@ -24,3 +24,6 @@ The Firestore implementation preserves integer API identifiers (`system_counters
 - `medical_reports` carries `upload_hash`, the source version, medical extraction status, count and extractive highlights for analyzed reports. The existing Firestore transaction guard reserves the upload hash within the patient.
 - `medical_timeline_events` stores individual candidate events with patient and report IDs, document version, current flag, source excerpt, page, optional chunk ID, event type, partial date strings, original date text, and status fields.
 - `medical_timeline_reviews` stores the actor, decision, original event, source version, and correction history. Reviews are separate from clinician-verified clinical facts.
+## Cloud deployment status
+
+The live-only cutover used the existing `lifeline-ai-cdabc/(default)` database without transforming documents. The deployed rules match the repository's deny-by-default rules. At verification, none of the 12 repository composite indexes was deployed to the default database.

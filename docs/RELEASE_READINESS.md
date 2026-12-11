@@ -1,5 +1,7 @@
 # LifeLine AI — Release Readiness Assessment (Firestore Phase 03)
 
+This report describes historical Phase 03 verification before the live-only migration. For current results see [Test Report](TEST_REPORT.md).
+
 ## Release Determination
 
 **Overall Determination:** **FIRESTORE PROTOTYPE ACCEPTED — DEMONSTRATION READY WITH DOCUMENTED SINGLE-NODE LIMITATIONS**  

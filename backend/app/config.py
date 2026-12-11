@@ -10,6 +10,11 @@ ROOT = Path(__file__).resolve().parents[2]
 logger = logging.getLogger(__name__)
 
 DEFAULT_DEV_JWT_SECRET = "lifeline-insecure-dev-secret-key-min-32-chars-long-abc123"
+OPERATIONAL_FIREBASE_PROJECT = "lifeline-ai-cdabc"
+FIREBASE_ROUTING_OVERRIDES = (
+    "FIRESTORE_EMULATOR_HOST", "FIREBASE_AUTH_EMULATOR_HOST", "FIREBASE_STORAGE_EMULATOR_HOST",
+    "STORAGE_EMULATOR_HOST", "DATASTORE_EMULATOR_HOST",
+)
 
 
 class Settings(BaseSettings):
@@ -17,11 +22,16 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     database_provider: str = "firestore"
-    firebase_mode: str = "emulator"
-    firebase_project_id: str = "demo-lifeline-ai"
+    firebase_mode: str = "live"
+    firebase_project_id: str = OPERATIONAL_FIREBASE_PROJECT
     firebase_auth_project_id: str = "lifeline-ai-cdabc"
     firestore_emulator_host: str = ""
+    firebase_auth_emulator_host: str = ""
+    firebase_storage_emulator_host: str = ""
+    storage_emulator_host: str = ""
+    datastore_emulator_host: str = ""
     firebase_credentials_path: str = ""
+    background_workers_enabled: bool = True
     redis_url: str = ""
     jwt_secret: str = DEFAULT_DEV_JWT_SECRET
     jwt_algorithm: str = "HS256"
@@ -57,32 +67,18 @@ class Settings(BaseSettings):
     def validate_jwt_and_security(self) -> "Settings":
         if self.database_provider != "firestore":
             raise ValueError("DATABASE_PROVIDER must be firestore")
-        mode = self.firebase_mode.lower()
-        if mode not in {"emulator", "live"}:
-            raise ValueError("FIREBASE_MODE must be emulator or live")
-        if mode == "live":
-            active_emu = (self.firestore_emulator_host or "").strip() or os.environ.get("FIRESTORE_EMULATOR_HOST", "").strip()
-            if active_emu:
-                raise ValueError(
-                    "FIRESTORE_EMULATOR_HOST must not be set or active when FIREBASE_MODE=live. "
-                    "Refusing silent emulator fallback."
-                )
-            if not self.firebase_project_id or self.firebase_project_id.startswith(("demo-", "test-")):
-                raise ValueError("FIREBASE_MODE=live requires an explicit non-demo FIREBASE_PROJECT_ID")
-        if mode == "emulator":
-            if not (self.firestore_emulator_host or "").strip():
-                self.firestore_emulator_host = "127.0.0.1:8081"
-            host = self.firestore_emulator_host.strip()
-            if not (host.startswith("127.0.0.1:") or host.startswith("localhost:")):
-                raise ValueError("FIRESTORE_EMULATOR_HOST must target localhost/127.0.0.1 in emulator mode")
-            if self.firebase_project_id.strip().lower() == "lifeline-ai-cdabc":
-                raise ValueError(
-                    "Emulator mode must not target live project 'lifeline-ai-cdabc'; use 'demo-lifeline-ai' or another non-live project ID"
-                )
-            if self.app_env.strip().lower() == "test" and (
-                (self.firebase_credentials_path or "").strip() or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
-            ):
-                raise ValueError("Test emulator mode rejects live service account credentials")
+        if self.firebase_mode != "live":
+            raise ValueError("FIREBASE_MODE must be live")
+        for variable in FIREBASE_ROUTING_OVERRIDES:
+            if os.environ.get(variable, "").strip() or getattr(self, variable.lower()).strip():
+                raise ValueError(f"Remove {variable} before using Cloud Firestore")
+        if self.firebase_project_id != OPERATIONAL_FIREBASE_PROJECT and not (
+            self.app_env == "test"
+            and os.environ.get("LIFELINE_CLOUD_TESTS") == "1"
+            and os.environ.get("LIFELINE_CLOUD_TEST_PROJECT") == self.firebase_project_id
+            and self.firebase_project_id.startswith("lifeline-test-")
+        ):
+            raise ValueError("Unexpected Firebase project for this runtime")
         provider = self.llm_provider.strip().lower()
         if provider not in {"ollama", "openai", "deterministic"}:
             raise ValueError("LLM_PROVIDER must be one of: ollama, openai, deterministic")

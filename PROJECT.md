@@ -3,7 +3,7 @@
 > **Core Principle:** *Move Information Before the Patient, Not After.*  
 > **System Category:** Agentic AI-Powered Emergency Healthcare Readiness, Referral Coordination & Clinical Continuity Platform  
 > **Repository:** `https://github.com/RutuRaj-1/LifelineAI.git` (`main` branch, Zero-Docker native runtime)  
-> **API Version:** `0.6.0` | **Status:** Firestore Migration Phase 03 Complete — Native staged-until-`commit()` Firestore transactions (`tx_version` optimistic locking + distributed `uniqueness_guards`), strict emulator vs. live Firebase (`lifeline-ai-cdabc`) isolation, deny-by-default Firestore rules verification, local Ollama (`gemma3:1b` + 768-d `nomic-embed-text:latest` FAISS retrieval), complete backend suite + Playwright Chromium E2E acceptance verified.
+> **API Version:** `0.6.0` | **Status:** Firestore Migration Phase 03 Complete — Native staged-until-`commit()` Firestore transactions (`tx_version` optimistic locking + distributed `uniqueness_guards`), authenticated Cloud Firestore (`lifeline-ai-cdabc`), deny-by-default Firestore rules verification, local Ollama (`gemma3:1b` + 768-d `nomic-embed-text:latest` FAISS retrieval), complete backend suite + Playwright Chromium E2E acceptance verified.
 
 ---
 
@@ -41,7 +41,7 @@ LifeLineAI/
 ├── .github/workflows/ci.yml            # GitHub Actions CI (Python pytest + Node tsc/vite build)
 ├── PROJECT.md                          # Master Architecture & Workflow Specification (this document)
 ├── README.md                           # Project showcase, quick-start guide, and dashboard screenshots
-├── firebase.json                       # Firebase project manifest (Firestore Emulator 127.0.0.1:8081, Storage, Hosting)
+├── firebase.json                       # Firebase project manifest (Firestore, Storage, Hosting)
 ├── firestore.rules                     # Deny-by-default Firestore security rules (FastAPI JWT + Admin SDK authority)
 ├── firestore.indexes.json              # Composite indexes (incident_reports, referral_requests, notifications, reminders)
 ├── storage.rules                       # Firebase Cloud Storage rules (MIME allowlist & 15 MB size limit)
