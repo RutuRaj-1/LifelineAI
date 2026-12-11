@@ -32,6 +32,8 @@ from ..schemas import (
     EmergencyStatusUpdateIn,
     HandoverAcknowledgeIn,
     HandoverAcknowledgementOut,
+    JourneyActionIn,
+    JourneyStartIn,
     LocationIn,
     PreArrivalCancelIn,
     PreArrivalRequestCreateIn,
@@ -196,7 +198,9 @@ def update_location(
     accuracy = getattr(body, "location_accuracy_meters", None)
     subj = getattr(body, "subject_type", "PATIENT")
     note = getattr(body, "location_note", None)
-    c = emergency_service.update_emergency_location(
+    client_ts_ms = getattr(body, "client_timestamp_ms", None)
+    journey_id = getattr(body, "journey_id", None)
+    c, meta = emergency_service.update_journey_location(
         db,
         case_id,
         user,
@@ -206,13 +210,20 @@ def update_location(
         accuracy_meters=accuracy,
         subject_type=subj,
         location_note=note,
+        client_timestamp_ms=client_ts_ms,
+        journey_id=journey_id,
     )
     return {
         "ok": True,
+        "accepted": meta.get("accepted", True),
+        "throttled": meta.get("throttled", False),
+        "reason": meta.get("reason"),
+        "approaching_triggered": meta.get("approaching_triggered", False),
         "lat": c.current_lat,
         "lng": c.current_lng,
         "source": c.location_source,
         "accuracy_meters": c.location_accuracy_meters,
+        "journey": meta.get("journey"),
     }
 
 
@@ -866,3 +877,89 @@ def clarify_prearrival_request(
         answer=body.answer,
     )
     return referral_request_dict(updated, role=user.role, detail=False)
+
+
+# ==============================================================================
+# 7. Active Emergency Journey Lifecycle, Live Tracking & Switching (Phase 02)
+# ==============================================================================
+
+@router.get("/{case_id}/journey")
+def get_journey_status(
+    case_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    case = db.get(EmergencyCase, case_id)
+    if not case:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found")
+    if user.role != "admin" and not can_access_case(db, user, case, patient_scope="EMERGENCY_STATUS_READ"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed to inspect journey for this emergency")
+    return {
+        "emergency_case_id": case.id,
+        "journey": emergency_service.compute_journey_snapshot(case),
+    }
+
+
+@router.post("/{case_id}/journey/start", status_code=status.HTTP_201_CREATED)
+def start_or_switch_journey(
+    case_id: int,
+    body: JourneyStartIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Notify selected hospital (with explicit optional hospital switch) and start emergency journey."""
+    return emergency_service.start_or_switch_emergency_journey(
+        db,
+        case_id=case_id,
+        acting_user=user,
+        hospital_id=body.hospital_id,
+        requested_resource_type=body.requested_resource_type,
+        is_general_intake=body.is_general_intake,
+        notes=body.notes,
+        response_timeout_minutes=body.response_timeout_minutes,
+        share_with_requested_hospital=body.share_with_requested_hospital,
+        share_journey_location=body.share_journey_location,
+        approved_categories=body.approved_categories,
+        approved_report_ids=body.approved_report_ids,
+        sharing_expires_in_minutes=body.sharing_expires_in_minutes,
+        idempotency_key=body.idempotency_key,
+        preview_revision=body.preview_revision,
+        switch_hospital=body.switch_hospital,
+        switch_reason=body.switch_reason,
+    )
+
+
+@router.post("/{case_id}/journey/pause")
+def pause_journey_tracking(
+    case_id: int,
+    body: JourneyActionIn | None = None,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    return emergency_service.pause_or_resume_journey(
+        db, case_id, user, action="PAUSE", reason=body.reason if body else None
+    )
+
+
+@router.post("/{case_id}/journey/resume")
+def resume_journey_tracking(
+    case_id: int,
+    body: JourneyActionIn | None = None,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    return emergency_service.pause_or_resume_journey(
+        db, case_id, user, action="RESUME", reason=body.reason if body else None
+    )
+
+
+@router.post("/{case_id}/journey/report-arrival")
+def report_journey_arrival(
+    case_id: int,
+    body: JourneyActionIn | None = None,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    return emergency_service.pause_or_resume_journey(
+        db, case_id, user, action="REPORT_ARRIVAL", reason=body.reason if body else None
+    )

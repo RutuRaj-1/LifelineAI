@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     ollama_embedding_model: str = "nomic-embed-text:latest"
 
     geoapify_api_key: str = ""
+    osrm_base_url: str = ""
     google_maps_api_key: str = ""
     storage_backend: str = "local"  # local | firebase
     upload_dir: str = str(ROOT / "backend" / "uploads")

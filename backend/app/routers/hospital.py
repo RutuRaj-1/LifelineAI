@@ -774,6 +774,16 @@ def request_referral_clarification(
     return referral_request_dict(clarified, role="hospital", detail=True)
 
 
+@router.get("/cases/{case_id}/journey")
+def get_hospital_case_journey(
+    case_id: int,
+    user: User = Depends(require_hospital_permission("REFERRAL_REVIEW")),
+    db: Session = Depends(get_db),
+):
+    """Hospital-scoped incoming journey status, route distance, and authorized live location."""
+    return emergency_service.get_hospital_incoming_journey(db, case_id, user)
+
+
 @router.post("/cases/{case_id}/arrival")
 def record_case_arrival(
     case_id: int,

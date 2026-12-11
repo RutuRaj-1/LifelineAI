@@ -339,12 +339,16 @@ def build_hospital_shared_packet(
             .limit(10)
             .all()
         )
+        share_loc_ok = (
+            getattr(case, "journey_location_sharing_authorized", None) is not False
+            and (getattr(case, "journey_hospital_id", None) in (None, hospital_id) or case.hospital_id == hospital_id)
+        )
         packet["emergency_incident"] = {
             "emergency_type": case.emergency_type,
             "symptoms": case.symptoms,
-            "current_lat": case.current_lat,
-            "current_lng": case.current_lng,
-            "location_source": case.location_source,
+            "current_lat": case.current_lat if share_loc_ok else None,
+            "current_lng": case.current_lng if share_loc_ok else None,
+            "location_source": case.location_source if share_loc_ok else "UNAVAILABLE_OR_NOT_SHARED",
             "incident_reports": [
                 {
                     "id": r.id,
@@ -366,7 +370,7 @@ def build_hospital_shared_packet(
             .filter(
                 PatientClinicalFact.patient_id == patient.id,
                 PatientClinicalFact.fact_type == "ALLERGY",
-                PatientClinicalFact.clinical_status == "ACTIVE",
+                PatientClinicalFact.clinical_status.in_(["ACTIVE", "SUSPECTED", "REPORTED"]),
             )
             .all()
         )
@@ -376,6 +380,7 @@ def build_hospital_shared_packet(
                 {
                     "id": f.id,
                     "value": f.fact_value,
+                    "clinical_status": f.clinical_status,
                     "provenance": [p.source_type for p in (f.provenance_records or [])],
                 }
                 for f in allergy_facts
@@ -388,7 +393,7 @@ def build_hospital_shared_packet(
             .filter(
                 PatientClinicalFact.patient_id == patient.id,
                 PatientClinicalFact.fact_type == "CONDITION",
-                PatientClinicalFact.clinical_status == "ACTIVE",
+                PatientClinicalFact.clinical_status.in_(["ACTIVE", "HISTORICAL", "RESOLVED"]),
             )
             .all()
         )
@@ -398,6 +403,8 @@ def build_hospital_shared_packet(
                 {
                     "id": f.id,
                     "value": f.fact_value,
+                    "clinical_status": f.clinical_status,
+                    "effective_from": getattr(f, "effective_from", None),
                     "provenance": [p.source_type for p in (f.provenance_records or [])],
                 }
                 for f in cond_facts
@@ -405,14 +412,16 @@ def build_hospital_shared_packet(
         }
 
     if "MEDICATIONS" in cats:
-        active_rxs = (
+        all_rxs = (
             db.query(PrescriptionRecord)
             .filter(
                 PrescriptionRecord.patient_id == patient.id,
-                PrescriptionRecord.status == "ACTIVE",
+                PrescriptionRecord.status.in_(["ACTIVE", "STOPPED"]),
             )
             .all()
         )
+        active_rxs = [rx for rx in all_rxs if rx.status == "ACTIVE"]
+        stopped_rxs = [rx for rx in all_rxs if rx.status == "STOPPED"]
         packet["medications"] = {
             "patient_reported_summary": patient.current_medications,
             "active_prescriptions": [
@@ -421,10 +430,22 @@ def build_hospital_shared_packet(
                     "medication_name": rx.medication_name,
                     "dosage": rx.dosage,
                     "frequency": rx.frequency,
+                    "status": "ACTIVE",
                     "provenance_source": getattr(rx, "source_type", "PATIENT_REPORTED"),
                     "verification_status": rx.verification_status,
                 }
                 for rx in active_rxs
+            ],
+            "stopped_or_historical_prescriptions": [
+                {
+                    "id": rx.id,
+                    "medication_name": rx.medication_name,
+                    "dosage": rx.dosage,
+                    "frequency": rx.frequency,
+                    "status": "STOPPED",
+                    "provenance_source": getattr(rx, "source_type", "PATIENT_REPORTED"),
+                }
+                for rx in stopped_rxs
             ],
         }
 

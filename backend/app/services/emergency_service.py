@@ -7,6 +7,8 @@ Core Principle: "Move Information Before the Patient, Not After."
 """
 from datetime import datetime, timezone
 import logging
+import math
+import uuid
 from ..sqlalchemy_compat import func
 from ..sqlalchemy_compat import IntegrityError
 from ..db import FirestoreSession as Session
@@ -27,12 +29,14 @@ from ..models import (
     HospitalCapability,
     HospitalDepartment,
     HospitalResource,
+    HospitalStaffMembership,
     HouseholdAccountMembership,
     HouseholdMember,
     MedicalReport,
     Patient,
     PatientClinicalFact,
     PatientEncounter,
+    PhysicalResourceUnit,
     PrescriptionRecord,
     ReferralRequest,
     ResourceReservation,
@@ -70,13 +74,70 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def broadcast_emergency_event(event_type: str, case: EmergencyCase, extra: dict | None = None) -> None:
-    """Broadcast scoped emergency lifecycle events across the WebSocket event hub."""
+JOURNEY_STALE_SECONDS = 30.0
+APPROACHING_THRESHOLD_METERS = 250.0
+APPROACHING_MAX_ACCURACY_METERS = 150.0
+MIN_TRACKING_MOVE_METERS = 20.0
+MIN_TRACKING_INTERVAL_SECONDS = 5.0
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def compute_journey_snapshot(case: EmergencyCase, now: datetime | None = None) -> dict:
+    """Computes bounded, privacy-preserving journey status cleanly separated from referral acceptance."""
+    cur_now = now or utc_now()
+    raw_state = getattr(case, "journey_state", None) or "NOT_STARTED"
+    if case.status == "CANCELLED":
+        raw_state = "CANCELLED"
+    elif case.status in ("COMPLETED", "CLOSED") and raw_state not in ("CANCELLED", "ENDED", "ARRIVAL_CONFIRMED"):
+        raw_state = "ENDED"
+
+    last_loc_at = _as_utc(getattr(case, "journey_last_location_at", None))
+    is_stale = False
+    derived_state = raw_state
+    if raw_state in ("TRAVELLING", "APPROACHING"):
+        if last_loc_at is None or (cur_now - last_loc_at).total_seconds() > JOURNEY_STALE_SECONDS:
+            is_stale = True
+            if raw_state == "TRAVELLING":
+                derived_state = "LOCATION_STALE"
+
+    return {
+        "journey_id": getattr(case, "journey_id", None),
+        "journey_state": derived_state,
+        "raw_journey_state": raw_state,
+        "target_hospital_id": case.hospital_id or getattr(case, "journey_hospital_id", None),
+        "location_sharing_authorized": bool(getattr(case, "journey_location_sharing_authorized", False)),
+        "journey_started_at": (_as_utc(getattr(case, "journey_started_at", None)).isoformat() if getattr(case, "journey_started_at", None) else None),
+        "journey_ended_at": (_as_utc(getattr(case, "journey_ended_at", None)).isoformat() if getattr(case, "journey_ended_at", None) else None),
+        "journey_tracking_paused_at": (_as_utc(getattr(case, "journey_tracking_paused_at", None)).isoformat() if getattr(case, "journey_tracking_paused_at", None) else None),
+        "last_location_at": last_loc_at.isoformat() if last_loc_at else None,
+        "accuracy_meters": getattr(case, "journey_last_accuracy_meters", getattr(case, "location_accuracy_meters", None)),
+        "location_source": getattr(case, "journey_last_location_source", getattr(case, "location_source", None)),
+        "subject_type": getattr(case, "journey_last_subject_type", None),
+        "remaining_distance_km": getattr(case, "journey_remaining_distance_km", None),
+        "is_stale": is_stale,
+        "is_approaching": bool(raw_state == "APPROACHING" or getattr(case, "journey_approaching_notified_at", None) is not None),
+        "approaching_notified_at": (_as_utc(getattr(case, "journey_approaching_notified_at", None)).isoformat() if getattr(case, "journey_approaching_notified_at", None) else None),
+        "stale_threshold_seconds": int(JOURNEY_STALE_SECONDS),
+        "approaching_threshold_meters": int(APPROACHING_THRESHOLD_METERS),
+    }
+
+
+_UNSET = object()
+
+
+def broadcast_emergency_event(event_type: str, case: EmergencyCase, extra: dict | None = None, *, hospital_id_override: int | None | object = _UNSET) -> None:
+    """Broadcast scoped emergency lifecycle events across the WebSocket event hub without raw coordinates."""
     try:
+        resolved_hid = case.hospital_id if hospital_id_override is _UNSET else hospital_id_override
         info = {
             "case_id": case.id,
             "patient_id": case.patient_id,
-            "hospital_id": case.hospital_id,
+            "hospital_id": resolved_hid,
             "doctor_id": case.doctor_id,
             "status": case.status,
             "eta_minutes": case.eta_minutes,
@@ -439,7 +500,7 @@ def submit_incident_report(
 # 3. Location & Status Updates
 # ==============================================================================
 
-def update_emergency_location(
+def update_journey_location(
     db: Session,
     case_id: int,
     user: User,
@@ -449,8 +510,15 @@ def update_emergency_location(
     accuracy_meters: float | None = None,
     subject_type: str = "PATIENT",
     location_note: str | None = None,
-) -> EmergencyCase:
-    """Updates live emergency location coordinates with case-level authorization and append-only audit."""
+    client_timestamp_ms: int | None = None,
+    journey_id: str | None = None,
+) -> tuple[EmergencyCase, dict]:
+    """Updates bounded emergency location with strict authorization, monotonic timestamping, throttling, and approaching proximity detection."""
+    if not (math.isfinite(lat) and -90.0 <= lat <= 90.0 and math.isfinite(lng) and -180.0 <= lng <= 180.0):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Coordinates out of valid geographic range.")
+    if accuracy_meters is not None and (not math.isfinite(accuracy_meters) or accuracy_meters <= 0.0):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Reported location accuracy must be greater than zero.")
+
     case = db.get(EmergencyCase, case_id)
     if not case:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
@@ -465,20 +533,98 @@ def update_emergency_location(
     elif user.role != "admin" and not can_access_case(db, user, case):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to update location for this emergency case.")
 
-    if case.status in TERMINAL_CASE_STATUSES:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Cannot update location in terminal status: {case.status}.")
+    j_state = getattr(case, "journey_state", "NOT_STARTED")
+    if case.status in TERMINAL_CASE_STATUSES or j_state in ("CANCELLED", "ENDED", "ARRIVAL_CONFIRMED"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Cannot update location in terminal or arrived state ({case.status}/{j_state}).")
+
+    active_journey_id = getattr(case, "journey_id", None)
+    if journey_id and active_journey_id and journey_id != active_journey_id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Superseded journey identifier cannot publish location updates.")
 
     now = utc_now()
+    last_client_ts = getattr(case, "journey_last_client_ts_ms", None)
+    if client_timestamp_ms is not None and last_client_ts is not None and client_timestamp_ms < last_client_ts:
+        return case, {"accepted": False, "throttled": False, "reason": "OUT_OF_ORDER_STALE_TIMESTAMP"}
+
     clean_source = (location_source or ("CAREGIVER_DEVICE" if user.role == "family" else "PATIENT_DEVICE")).strip().upper()
+    if clean_source not in ("PATIENT_DEVICE", "CAREGIVER_DEVICE", "MANUAL_PIN", "SIMULATED_DEMO"):
+        clean_source = "CAREGIVER_DEVICE" if user.role == "family" else "PATIENT_DEVICE"
     clean_subject = (subject_type or "PATIENT").strip().upper()
     if clean_subject not in ("PATIENT", "INCIDENT", "CAREGIVER_DEVICE"):
         clean_subject = "PATIENT"
+
+    # Throttle high-frequency live tracking pings unless movement >= 20m or >= 5s elapsed
+    last_loc_at = _as_utc(getattr(case, "journey_last_location_at", None))
+    if clean_source in ("PATIENT_DEVICE", "CAREGIVER_DEVICE") and case.current_lat is not None and case.current_lng is not None and last_loc_at is not None:
+        elapsed_s = (now - last_loc_at).total_seconds()
+        moved_m = maps.haversine_km(case.current_lat, case.current_lng, lat, lng) * 1000.0
+        if elapsed_s < MIN_TRACKING_INTERVAL_SECONDS and moved_m < MIN_TRACKING_MOVE_METERS:
+            return case, {"accepted": False, "throttled": True, "reason": "THROTTLED_BELOW_THRESHOLD"}
 
     case.current_lat = lat
     case.current_lng = lng
     case.location_source = clean_source
     case.location_accuracy_meters = accuracy_meters
+    case.journey_last_lat = lat
+    case.journey_last_lng = lng
+    case.journey_last_accuracy_meters = accuracy_meters
+    case.journey_last_location_source = clean_source
+    case.journey_last_subject_type = clean_subject
+    case.journey_last_location_at = now
+    if client_timestamp_ms is not None:
+        case.journey_last_client_ts_ms = client_timestamp_ms
     case.updated_at = now
+
+    target_hid = case.hospital_id or getattr(case, "journey_hospital_id", None)
+    loc_shared = bool(getattr(case, "journey_location_sharing_authorized", False))
+    emit_approaching = False
+
+    if target_hid:
+        target_hosp = db.get(Hospital, target_hid)
+        if target_hosp and target_hosp.lat is not None and target_hosp.lng is not None:
+            dist_km = round(maps.haversine_km(lat, lng, target_hosp.lat, target_hosp.lng), 2)
+            case.journey_remaining_distance_km = dist_km
+            dist_m = dist_km * 1000.0
+            acc_ok = accuracy_meters is None or accuracy_meters <= APPROACHING_MAX_ACCURACY_METERS
+            if j_state in ("TRAVELLING", "APPROACHING", "LOCATION_STALE") and dist_m <= APPROACHING_THRESHOLD_METERS and acc_ok:
+                case.journey_state = "APPROACHING"
+                if getattr(case, "journey_approaching_notified_at", None) is None:
+                    case.journey_approaching_notified_at = now
+                    emit_approaching = True
+                    db.add(
+                        ActivityLog(
+                            case_id=case.id,
+                            event="PATIENT_APPROACHING",
+                            detail=f"Device within {round(dist_m)} m of {target_hosp.name} (±{round(accuracy_meters or 0)} m). Reception confirmation still required.",
+                            actor=user.full_name or user.email,
+                            created_at=now,
+                        )
+                    )
+                    if loc_shared:
+                        from ..models import Notification
+
+                        staff_rows = (
+                            db.query(HospitalStaffMembership)
+                            .filter(
+                                HospitalStaffMembership.hospital_id == target_hosp.id,
+                                HospitalStaffMembership.membership_status == "ACTIVE",
+                            )
+                            .all()
+                        )
+                        for st in staff_rows:
+                            if st.staff_role in ("HOSPITAL_ADMIN", "EMERGENCY_COORDINATOR", "RECEPTIONIST"):
+                                db.add(
+                                    Notification(
+                                        user_id=st.user_id,
+                                        case_id=case.id,
+                                        entity_type="emergency_journey",
+                                        entity_id=case.id,
+                                        dedupe_key=f"approaching-{case.id}-h{target_hosp.id}-u{st.user_id}",
+                                        title=f"Patient Approaching Destination (Case #{case.id})",
+                                        message=f"Authorized incoming emergency Case #{case.id} is within {round(dist_m)} m of {target_hosp.name}.",
+                                        channel="dashboard",
+                                    )
+                                )
 
     loc_update = EmergencyLocationUpdate(
         emergency_case_id=case.id,
@@ -493,20 +639,398 @@ def update_emergency_location(
         created_at=now,
     )
     db.add(loc_update)
-
-    log = ActivityLog(
-        case_id=case.id,
-        event="INCIDENT_LOCATION_UPDATED",
-        detail=f"Location updated to ({lat:.5f}, {lng:.5f}) via {clean_source} ({clean_subject}).",
-        actor=user.full_name or user.email,
-        created_at=now,
-    )
-    db.add(log)
+    if clean_source in ("MANUAL_PIN", "SIMULATED_DEMO"):
+        db.add(
+            ActivityLog(
+                case_id=case.id,
+                event="INCIDENT_LOCATION_UPDATED",
+                detail=f"Location updated via {clean_source} ({clean_subject}).",
+                actor=user.full_name or user.email,
+                created_at=now,
+            )
+        )
     db.commit()
     db.refresh(case)
 
-    broadcast_emergency_event("INCIDENT_LOCATION_UPDATED", case)
+    ws_hosp_id = target_hid if loc_shared else None
+    broadcast_emergency_event(
+        "INCIDENT_LOCATION_UPDATED",
+        case,
+        extra={"location_source": clean_source, "journey_state": getattr(case, "journey_state", "NOT_STARTED")},
+        hospital_id_override=ws_hosp_id,
+    )
+    if emit_approaching:
+        broadcast_emergency_event(
+            "PATIENT_APPROACHING",
+            case,
+            extra={"remaining_distance_km": getattr(case, "journey_remaining_distance_km", None)},
+            hospital_id_override=ws_hosp_id,
+        )
+    return case, {"accepted": True, "throttled": False, "approaching_triggered": emit_approaching, "journey": compute_journey_snapshot(case, now)}
+
+
+def update_emergency_location(
+    db: Session,
+    case_id: int,
+    user: User,
+    lat: float,
+    lng: float,
+    location_source: str = "PATIENT_DEVICE",
+    accuracy_meters: float | None = None,
+    subject_type: str = "PATIENT",
+    location_note: str | None = None,
+) -> EmergencyCase:
+    """Backward-compatible wrapper returning updated EmergencyCase."""
+    case, _ = update_journey_location(
+        db,
+        case_id,
+        user,
+        lat,
+        lng,
+        location_source=location_source,
+        accuracy_meters=accuracy_meters,
+        subject_type=subject_type,
+        location_note=location_note,
+    )
     return case
+
+
+def start_or_switch_emergency_journey(
+    db: Session,
+    case_id: int,
+    acting_user: User,
+    *,
+    hospital_id: int,
+    requested_resource_type: str | None = "GENERAL_EMERGENCY",
+    is_general_intake: bool = True,
+    notes: str | None = None,
+    response_timeout_minutes: int = 20,
+    share_with_requested_hospital: bool = False,
+    share_journey_location: bool = False,
+    approved_categories: list[str] | None = None,
+    approved_report_ids: list[int] | None = None,
+    sharing_expires_in_minutes: int | None = 360,
+    idempotency_key: str | None = None,
+    preview_revision: str | None = None,
+    switch_hospital: bool = False,
+    switch_reason: str | None = None,
+) -> dict:
+    """Authoritative 'Notify Hospital & Start Journey' / destination switch transaction."""
+    from . import referral_service, emergency_sharing_service
+
+    case = db.get(EmergencyCase, case_id)
+    if not case:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
+
+    if acting_user.role in ("patient", "family"):
+        if not can_access_case(db, acting_user, case, patient_scope="EMERGENCY_TRIGGER"):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied: EMERGENCY_TRIGGER permission required.")
+    elif acting_user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only patient, authorized caregiver, or admin may start emergency journeys.")
+
+    if case.status in TERMINAL_CASE_STATUSES or case.status in ("ARRIVED", "PATIENT_ARRIVED", "HANDOVER_COMPLETED"):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Cannot start or switch pre-arrival journey in case status '{case.status}'.")
+
+    enc = (
+        db.query(PatientEncounter)
+        .filter(
+            PatientEncounter.emergency_case_id == case.id,
+            PatientEncounter.encounter_status != "CANCELLED",
+        )
+        .first()
+    )
+    if enc is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Hospital encounter already exists; use the clinical transfer workflow.")
+
+    target_hosp = db.get(Hospital, hospital_id)
+    if not target_hosp or target_hosp.status != "VERIFIED" or getattr(target_hosp, "operational_status", "ACTIVE") != "ACTIVE":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Hospital #{hospital_id} is not verified and operationally active.")
+
+    now = utc_now()
+    active_refs = (
+        db.query(ReferralRequest)
+        .filter(
+            ReferralRequest.emergency_case_id == case.id,
+            ReferralRequest.status.in_(["SENT", "REVIEWING", "CLARIFICATION_REQUIRED", "ACCEPTED"]),
+        )
+        .all()
+    )
+    same_hosp_refs = [r for r in active_refs if r.hospital_id == hospital_id]
+    other_hosp_refs = [r for r in active_refs if r.hospital_id != hospital_id]
+
+    if other_hosp_refs and not switch_hospital:
+        other_hid = other_hosp_refs[0].hospital_id
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Active pre-arrival request already targets Hospital #{other_hid}. Confirm hospital switch to cancel the previous request first.",
+        )
+
+    cancelled_refs: list[ReferralRequest] = []
+    released_resources: list[HospitalResource] = []
+    if other_hosp_refs and switch_hospital:
+        other_ids = [r.id for r in other_hosp_refs]
+        other_hosp_ids = {r.hospital_id for r in other_hosp_refs}
+        for rf in other_hosp_refs:
+            rf.status = "CANCELLED"
+            rf.is_active_acceptance = False
+            rf.updated_at = now
+            cancelled_refs.append(rf)
+        unconsumed = (
+            db.query(ResourceReservation)
+            .filter(
+                ResourceReservation.referral_request_id.in_(other_ids),
+                ResourceReservation.reservation_status.in_(["HELD", "CONFIRMED"]),
+            )
+            .all()
+        )
+        for resv in unconsumed:
+            resource_service.release_reservation(db, resv.id, reason=switch_reason or f"Patient switched destination to Hospital #{hospital_id}", commit=False)
+            if resv.hospital_resource:
+                released_resources.append(resv.hospital_resource)
+        grants_to_revoke = (
+            db.query(EmergencyInformationSharingGrant)
+            .filter(
+                EmergencyInformationSharingGrant.emergency_case_id == case.id,
+                EmergencyInformationSharingGrant.grant_status == "ACTIVE",
+            )
+            .all()
+        )
+        for sg in grants_to_revoke:
+            if sg.recipient_hospital_id in other_hosp_ids:
+                sg.grant_status = "REVOKED"
+                sg.revoked_at = now
+                sg.revocation_reason = switch_reason or f"Patient switched destination to Hospital #{hospital_id}"
+        if case.hospital_id in other_hosp_ids:
+            case.hospital_id = None
+            case.doctor_id = None
+            case.status = "COORDINATION_ACTIVE"
+        db.add(
+            ActivityLog(
+                case_id=case.id,
+                event="DESTINATION_HOSPITAL_SWITCHED",
+                detail=f"Switched destination from Hospital(s) {sorted(other_hosp_ids)} to {target_hosp.name}. {switch_reason or ''}".strip(),
+                actor=acting_user.full_name or acting_user.email,
+                created_at=now,
+            )
+        )
+
+    created_refs: list[ReferralRequest] = []
+    if not same_hosp_refs:
+        created_refs = referral_service.create_prearrival_requests(
+            db,
+            case_id=case.id,
+            acting_user=acting_user,
+            hospital_ids=[hospital_id],
+            requested_resource_type=requested_resource_type,
+            is_general_intake=is_general_intake,
+            notes=notes,
+            response_timeout_minutes=response_timeout_minutes,
+            share_with_requested_hospitals=share_with_requested_hospital,
+            approved_categories=approved_categories,
+            approved_report_ids=approved_report_ids,
+            sharing_expires_in_minutes=sharing_expires_in_minutes,
+            idempotency_key=idempotency_key,
+            preview_revisions={hospital_id: preview_revision} if preview_revision else None,
+            commit=False,
+        )
+    elif share_with_requested_hospital:
+        emergency_sharing_service.create_or_update_sharing_grant(
+            db,
+            case=case,
+            hospital_id=hospital_id,
+            acting_user=acting_user,
+            approved_categories=approved_categories or ["PATIENT_IDENTITY_CONTACT", "EMERGENCY_INCIDENT", "ALLERGIES", "CONDITIONS", "MEDICATIONS"],
+            approved_report_ids=approved_report_ids or [],
+            purpose="Authorized pre-arrival emergency reception request",
+            expires_in_minutes=sharing_expires_in_minutes,
+            commit=False,
+        )
+
+    case.journey_id = str(uuid.uuid4())
+    case.journey_hospital_id = hospital_id
+    case.journey_location_sharing_authorized = bool(share_journey_location)
+    case.journey_state = "TRAVELLING"
+    case.journey_started_at = getattr(case, "journey_started_at", None) or now
+    case.journey_tracking_paused_at = None
+    case.journey_approaching_notified_at = None
+    origin_lat = case.current_lat if case.current_lat is not None else case.lat
+    origin_lng = case.current_lng if case.current_lng is not None else case.lng
+    if origin_lat is not None and origin_lng is not None and target_hosp.lat is not None and target_hosp.lng is not None:
+        case.journey_remaining_distance_km = round(maps.haversine_km(origin_lat, origin_lng, target_hosp.lat, target_hosp.lng), 2)
+    else:
+        case.journey_remaining_distance_km = None
+    case.updated_at = now
+
+    db.add(
+        ActivityLog(
+            case_id=case.id,
+            event="JOURNEY_STARTED",
+            detail=f"Emergency journey started toward {target_hosp.name} (location_sharing={'ON' if share_journey_location else 'OFF'}).",
+            actor=acting_user.full_name or acting_user.email,
+            created_at=now,
+        )
+    )
+    db.commit()
+    db.refresh(case)
+
+    for cr in cancelled_refs:
+        db.refresh(cr)
+        referral_service.broadcast_referral_event("REFERRAL_CANCELLED", cr)
+    if released_resources:
+        for cr in cancelled_refs:
+            referral_service.broadcast_referral_event("RESERVATION_RELEASED", cr)
+        for hr in released_resources:
+            db.refresh(hr)
+            resource_service.broadcast_resource_update(hr, hr.available, resource_service.calculate_freshness(hr))
+
+    for req in created_refs:
+        db.refresh(req)
+        referral_service.broadcast_referral_event("REFERRAL_DISPATCHED", req)
+
+    broadcast_emergency_event(
+        "JOURNEY_STARTED",
+        case,
+        extra={"journey_id": case.journey_id, "journey_state": case.journey_state},
+        hospital_id_override=hospital_id if share_journey_location else None,
+    )
+
+    from .serialize import referral_request_dict
+
+    return {
+        "emergency_case_id": case.id,
+        "journey": compute_journey_snapshot(case, now),
+        "requests": [referral_request_dict(r, role=acting_user.role, detail=False) for r in (created_refs or same_hosp_refs)],
+    }
+
+
+def pause_or_resume_journey(
+    db: Session,
+    case_id: int,
+    acting_user: User,
+    *,
+    action: str,
+    reason: str | None = None,
+) -> dict:
+    """Supports TRACKING_PAUSED, RESUME (TRAVELLING), and ARRIVAL_REPORTED cleanly."""
+    case = db.get(EmergencyCase, case_id)
+    if not case:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
+    if acting_user.role in ("patient", "family"):
+        if not can_access_case(db, acting_user, case, patient_scope="EMERGENCY_TRIGGER"):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "EMERGENCY_TRIGGER authorization required.")
+    elif acting_user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not authorized to manage this emergency journey.")
+
+    if case.status in TERMINAL_CASE_STATUSES or getattr(case, "journey_state", "NOT_STARTED") in ("CANCELLED", "ENDED", "ARRIVAL_CONFIRMED"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Journey is already ended or arrival confirmed.")
+
+    now = utc_now()
+    act = action.upper()
+    target_hid = case.hospital_id or getattr(case, "journey_hospital_id", None)
+    was_shared = bool(getattr(case, "journey_location_sharing_authorized", False))
+
+    if act == "PAUSE":
+        case.journey_state = "TRACKING_PAUSED"
+        case.journey_location_sharing_authorized = False
+        case.journey_tracking_paused_at = now
+        ev_name = "JOURNEY_TRACKING_PAUSED"
+        detail = f"Live location tracking paused. {reason or ''}".strip()
+    elif act == "RESUME":
+        case.journey_state = "TRAVELLING"
+        case.journey_location_sharing_authorized = True
+        case.journey_tracking_paused_at = None
+        ev_name = "JOURNEY_STARTED"
+        detail = "Live location tracking resumed."
+    elif act == "REPORT_ARRIVAL":
+        case.journey_state = "ARRIVAL_REPORTED"
+        ev_name = "PATIENT_ARRIVAL_REPORTED"
+        detail = f"Patient/caregiver reported arrival outside hospital reception (awaiting staff confirmation). {reason or ''}".strip()
+    else:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unsupported journey action: {act}")
+
+    case.updated_at = now
+    db.add(
+        ActivityLog(
+            case_id=case.id,
+            event=ev_name,
+            detail=detail,
+            actor=acting_user.full_name or acting_user.email,
+            created_at=now,
+        )
+    )
+    db.commit()
+    db.refresh(case)
+    broadcast_emergency_event(
+        ev_name,
+        case,
+        extra={"journey_state": case.journey_state},
+        hospital_id_override=target_hid if (was_shared or case.journey_location_sharing_authorized or act == "REPORT_ARRIVAL") else None,
+    )
+    return {"emergency_case_id": case.id, "journey": compute_journey_snapshot(case, now)}
+
+
+def get_hospital_incoming_journey(db: Session, case_id: int, hospital_user: User) -> dict:
+    """Hospital-scoped journey and bounded location telemetry for an active referral or accepted case."""
+    from . import institution_access_service
+
+    _, hosp = institution_access_service.require_hospital_permission(db, hospital_user, "REFERRAL_REVIEW")
+    case = db.get(EmergencyCase, case_id)
+    if not case:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Emergency case not found.")
+
+    active_ref = (
+        db.query(ReferralRequest)
+        .filter(
+            ReferralRequest.emergency_case_id == case.id,
+            ReferralRequest.hospital_id == hosp.id,
+            ReferralRequest.status.in_(["SENT", "REVIEWING", "CLARIFICATION_REQUIRED", "ACCEPTED"]),
+        )
+        .first()
+    )
+    if case.hospital_id != hosp.id and not active_ref:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Access denied: Only hospitals with an active incoming referral or accepted case may view this journey.",
+        )
+
+    now = utc_now()
+    snap = compute_journey_snapshot(case, now)
+    loc_allowed = (
+        snap["location_sharing_authorized"]
+        and (getattr(case, "journey_hospital_id", None) == hosp.id or case.hospital_id == hosp.id)
+        and snap["journey_state"] not in ("TRACKING_PAUSED", "CANCELLED", "ENDED")
+    )
+    resv = None
+    if active_ref:
+        resv = (
+            db.query(ResourceReservation)
+            .filter(
+                ResourceReservation.referral_request_id == active_ref.id,
+                ResourceReservation.reservation_status.in_(["HELD", "CONFIRMED", "CONSUMED"]),
+            )
+            .first()
+        )
+
+    return {
+        "emergency_case_id": case.id,
+        "hospital_id": hosp.id,
+        "hospital_name": hosp.name,
+        "hospital_lat": hosp.lat,
+        "hospital_lng": hosp.lng,
+        "request_status": active_ref.status if active_ref else None,
+        "reservation_status": resv.reservation_status if resv else None,
+        "journey_state": snap["journey_state"],
+        "is_stale": snap["is_stale"],
+        "is_approaching": snap["is_approaching"],
+        "location_sharing_status": "ACTIVE" if loc_allowed else "STOPPED_OR_REVOKED",
+        "latest_lat": getattr(case, "journey_last_lat", case.current_lat) if loc_allowed else None,
+        "latest_lng": getattr(case, "journey_last_lng", case.current_lng) if loc_allowed else None,
+        "accuracy_meters": snap["accuracy_meters"] if loc_allowed else None,
+        "location_source": snap["location_source"] if loc_allowed else None,
+        "last_location_at": snap["last_location_at"] if loc_allowed else None,
+        "remaining_distance_km": snap["remaining_distance_km"] if loc_allowed else None,
+        "eta_minutes": case.eta_minutes if loc_allowed else None,
+    }
 
 
 ALLOWED_AUDIO_MIME_TYPES = {
@@ -687,17 +1211,53 @@ def discover_hospitals_for_emergency(
         res_summaries = []
         fresh_ready = 0
         stale_count = 0
+        er_usable = 0
+        has_er_res = False
+        latest_verified_dt = None
+        phys_units = (
+            db.query(PhysicalResourceUnit)
+            .filter(PhysicalResourceUnit.hospital_id == h.id, PhysicalResourceUnit.archived_at.is_(None))
+            .all()
+        )
+        cleaning_by_res: dict[int, int] = {}
+        maint_unit_by_res: dict[int, int] = {}
+        oxygen_units_usable = 0
+        for pu in phys_units:
+            st_pu = getattr(pu, "operational_status", "AVAILABLE")
+            if st_pu in ("CLEANING", "TURNAROUND"):
+                cleaning_by_res[pu.hospital_resource_id] = cleaning_by_res.get(pu.hospital_resource_id, 0) + 1
+            elif st_pu == "MAINTENANCE":
+                maint_unit_by_res[pu.hospital_resource_id] = maint_unit_by_res.get(pu.hospital_resource_id, 0) + 1
+            if "OXYGEN" in (getattr(pu, "resource_type", "") or "").upper() or "OXYGEN" in (getattr(pu, "unit_name", "") or "").upper():
+                if st_pu == "AVAILABLE":
+                    oxygen_units_usable += 1
+
         for r in resources:
             holds = resource_service.get_active_reserved_holds(db, r.id)
             usable = resource_service.calculate_usable_capacity(r, holds)
             freshness = resource_service.calculate_freshness(r)
             is_fresh = freshness == "FRESH"
-            if is_fresh and usable > 0 and r.operational_status == "ACTIVE":
+            op_ok = r.operational_status in ("FUNCTIONAL", "ACTIVE", "LIMITED")
+            if r.last_verified_at:
+                lv = r.last_verified_at
+                if latest_verified_dt is None or lv > latest_verified_dt:
+                    latest_verified_dt = lv
+            if r.resource_type == "ER_BED":
+                has_er_res = True
+                if op_ok:
+                    er_usable += usable
+            if is_fresh and usable > 0 and op_ok:
                 fresh_ready += 1
             elif freshness == "STALE":
                 stale_count += 1
             res_summaries.append({
                 "resource_type": r.resource_type,
+                "total": r.total,
+                "staffed_capacity": r.staffed_capacity,
+                "occupied_count": r.occupied_count or 0,
+                "maintenance_count": max(r.maintenance_count or 0, maint_unit_by_res.get(r.id, 0)),
+                "cleaning_count": cleaning_by_res.get(r.id, 0),
+                "active_holds": holds,
                 "usable_capacity": usable,
                 "operational_status": r.operational_status,
                 "freshness_status": freshness,
@@ -713,6 +1273,21 @@ def discover_hospitals_for_emergency(
         else:
             readiness_status = "LIMITED_OR_UNAVAILABLE"
 
+        docs_hosp = db.query(Doctor).filter(Doctor.hospital_id == h.id).all()
+        verified_docs = [d for d in docs_hosp if getattr(d, "credential_status", None) == "VERIFIED"]
+        avail_docs = [d for d in verified_docs if getattr(d, "is_available", False)]
+        active_staff = (
+            db.query(HospitalStaffMembership)
+            .filter(HospitalStaffMembership.hospital_id == h.id, HospitalStaffMembership.membership_status == "ACTIVE")
+            .count()
+        )
+        staffing_readiness = {
+            "available_doctors": len(avail_docs),
+            "verified_doctors": len(verified_docs),
+            "active_staff_count": active_staff,
+            "status": "AVAILABLE" if avail_docs else ("ON_CALL" if verified_docs else "UNKNOWN"),
+        }
+
         has_hosp_coords = h.lat is not None and h.lng is not None
         if has_patient_coords and has_hosp_coords:
             dist_km = round(maps.haversine_km(origin_lat, origin_lng, h.lat, h.lng), 2)
@@ -725,11 +1300,21 @@ def discover_hospitals_for_emergency(
             if dist_km is None or dist_km > radius_km:
                 continue
 
+        ranking_labels: list[str] = ["Nearby participating hospital" if (dist_km is not None and dist_km <= 6.0) else "Verified participating hospital"]
+        if er_usable > 0 and readiness_status == "FRESH":
+            ranking_labels.append("Emergency capacity reported")
+        elif has_er_res and er_usable == 0:
+            ranking_labels.append("No usable emergency beds reported")
+        if readiness_status in ("STALE", "UNKNOWN"):
+            ranking_labels.append("Resource status requires confirmation")
+
         latest_ref = latest_ref_by_hosp.get(h.id)
         items.append({
             "hospital_id": h.id,
             "hospital_name": h.name,
             "hospital_type": getattr(h, "hospital_type", "GENERAL"),
+            "verification_status": h.status,
+            "operational_status": getattr(h, "operational_status", "ACTIVE"),
             "city": h.city,
             "address": h.address,
             "phone": h.phone,
@@ -739,6 +1324,10 @@ def discover_hospitals_for_emergency(
             "distance_km": dist_km,
             "distance_type": dist_type,
             "readiness_status": readiness_status,
+            "last_verified_at": latest_verified_dt.isoformat() if latest_verified_dt else None,
+            "oxygen_units_usable": oxygen_units_usable,
+            "staffing_readiness": staffing_readiness,
+            "ranking_labels": ranking_labels,
             "active_departments": [d.department_name for d in depts],
             "verified_capabilities": [{"code": c.capability_code, "name": c.capability_name, "category": c.capability_category} for c in caps],
             "resource_summaries": res_summaries,
@@ -746,7 +1335,12 @@ def discover_hospitals_for_emergency(
             "latest_request_status": latest_ref.status if latest_ref else None,
         })
 
-    items.sort(key=lambda x: (x["distance_km"] is None, x["distance_km"] if x["distance_km"] is not None else 999999.0, x["hospital_name"]))
+    items.sort(key=lambda x: (
+        x["distance_km"] is None,
+        x["distance_km"] if x["distance_km"] is not None else 999999.0,
+        x["readiness_status"] != "FRESH",
+        x["hospital_name"],
+    ))
 
     return {
         "emergency_case_id": case.id,
@@ -815,31 +1409,45 @@ def get_emergency_workspace(
     if patient and "CLINICAL_FACT_READ" in scopes:
         facts = (
             db.query(PatientClinicalFact)
-            .filter(PatientClinicalFact.patient_id == patient.id, PatientClinicalFact.clinical_status == "ACTIVE")
+            .filter(
+                PatientClinicalFact.patient_id == patient.id,
+                PatientClinicalFact.clinical_status.in_(["ACTIVE", "SUSPECTED", "REPORTED", "HISTORICAL", "RESOLVED"]),
+            )
             .all()
         )
         patient_context["allergies"] = [
-            {"id": f.id, "value": f.fact_value, "source": f.provenance_records[0].source_type if f.provenance_records else "PATIENT_REPORTED"}
-            for f in facts if f.fact_type == "ALLERGY"
+            {
+                "id": f.id,
+                "value": f.fact_value,
+                "clinical_status": f.clinical_status,
+                "source": f.provenance_records[0].source_type if f.provenance_records else "PATIENT_REPORTED",
+            }
+            for f in facts if f.fact_type == "ALLERGY" and f.clinical_status in ("ACTIVE", "SUSPECTED", "REPORTED")
         ]
         patient_context["conditions"] = [
-            {"id": f.id, "value": f.fact_value, "source": f.provenance_records[0].source_type if f.provenance_records else "PATIENT_REPORTED"}
-            for f in facts if f.fact_type == "CONDITION"
+            {
+                "id": f.id,
+                "value": f.fact_value,
+                "clinical_status": f.clinical_status,
+                "effective_from": f.effective_from,
+                "source": f.provenance_records[0].source_type if f.provenance_records else "PATIENT_REPORTED",
+            }
+            for f in facts if f.fact_type in ("CONDITION", "SURGERY", "RISK", "OTHER")
         ]
     if patient and "PRESCRIPTION_READ" in scopes:
         rxs = (
             db.query(PrescriptionRecord)
-            .filter(PrescriptionRecord.patient_id == patient.id, PrescriptionRecord.status == "ACTIVE")
+            .filter(PrescriptionRecord.patient_id == patient.id, PrescriptionRecord.status.in_(["ACTIVE", "STOPPED"]))
             .all()
         )
         patient_context["medications"] = [
-            {"id": rx.id, "medication_name": rx.medication_name, "dosage": rx.dosage, "frequency": rx.frequency}
+            {"id": rx.id, "medication_name": rx.medication_name, "dosage": rx.dosage, "frequency": rx.frequency, "status": rx.status}
             for rx in rxs
         ]
     if patient and "MEDICAL_REPORT_READ" in scopes:
         reps = (
             db.query(MedicalReport)
-            .filter(MedicalReport.patient_id == patient.id)
+            .filter(MedicalReport.patient_id == patient.id, MedicalReport.processing_status != "SUPERSEDED")
             .order_by(MedicalReport.uploaded_at.desc())
             .limit(20)
             .all()
@@ -925,18 +1533,41 @@ def get_emergency_workspace(
                 "ward_bed_label": bed_label,
             }
 
+    has_loc = case.current_lat is not None and case.current_lng is not None
+    journey_snap = compute_journey_snapshot(case)
+    loc_shared = bool(
+        has_loc
+        and (
+            journey_snap["location_sharing_authorized"]
+            or any(g.grant_status == "ACTIVE" for g in sharing_grants)
+            or (accepted_ref and accepted_ref.hospital_id == case.hospital_id)
+        )
+    )
+    has_active_ref = any(r.status != "CANCELLED" for r in referrals)
+    has_accepted = bool(accepted_ref and accepted_ref.hospital_id == case.hospital_id)
+    arrived = bool(case.arrived_at or (enc is not None and enc.encounter_status in ("REGISTERED", "IN_CARE", "DISCHARGED")))
+    approaching_or_later = bool(
+        journey_snap["is_approaching"]
+        or journey_snap["journey_state"] in ("APPROACHING", "ARRIVAL_REPORTED", "ARRIVAL_CONFIRMED")
+        or case.status in ("IN_TRANSIT", "ARRIVED", "PATIENT_ARRIVED", "HANDOVER_COMPLETED", "COMPLETED")
+        or arrived
+    )
     milestones = [
         {"key": "SOS_CREATED", "label": "SOS Initiated", "done": True},
-        {"key": "LOCATION_ADDED", "label": "Location Shared", "done": case.current_lat is not None and case.current_lng is not None},
-        {"key": "PREARRIVAL_SENT", "label": "Pre-Arrival Sent", "done": any(r.status != "CANCELLED" for r in referrals)},
-        {"key": "HOSPITAL_ACCEPTED", "label": "Hospital Accepted", "done": bool(accepted_ref and accepted_ref.hospital_id == case.hospital_id)},
+        {"key": "LOCATION_AVAILABLE", "label": "Location Available", "done": has_loc},
+        {"key": "LOCATION_SHARED", "label": "Location Shared", "done": loc_shared},
+        {"key": "HOSPITAL_SELECTED", "label": "Hospital Selected", "done": has_active_ref or case.hospital_id is not None or journey_snap["target_hospital_id"] is not None},
+        {"key": "PREARRIVAL_SENT", "label": "Request Sent", "done": has_active_ref},
+        {"key": "HOSPITAL_ACCEPTED", "label": "Hospital Accepted", "done": has_accepted},
         {"key": "RESERVATION_CONFIRMED", "label": "Reservation Confirmed", "done": bool(confirmed_hospital and confirmed_hospital["reserved_resource_type"])},
-        {"key": "ARRIVED", "label": "Patient Arrived / Registered", "done": bool(case.arrived_at or (enc is not None and enc.encounter_status in ("REGISTERED", "IN_CARE", "DISCHARGED")))},
+        {"key": "PATIENT_APPROACHING", "label": "Patient Approaching", "done": approaching_or_later},
+        {"key": "ARRIVED", "label": "Physical Arrival Confirmed", "done": arrived},
         {"key": "DOCTOR_ASSIGNED", "label": "Treating Doctor Assigned", "done": case.doctor_id is not None},
     ]
 
     return {
         "emergency_case": case_dict(case, role=user.role, detail=True),
+        "journey": journey_snap,
         "can_cancel_emergency": (
             can_cancel_emergency_case(db, user, case)
             and case.status not in TERMINAL_CASE_STATUSES
@@ -1227,6 +1858,10 @@ def cancel_emergency_case(
     case.status = "CANCELLED"
     case.hospital_id = None
     case.doctor_id = None
+    case.journey_state = "CANCELLED"
+    case.journey_location_sharing_authorized = False
+    case.journey_hospital_id = None
+    case.journey_ended_at = now
     case.completed_at = now
     case.case_closed_at = now
     case.updated_at = now
@@ -1325,6 +1960,9 @@ def complete_case(db: Session, case_id: int, user: User) -> EmergencyCase:
 
     now = utc_now()
     case.status = "COMPLETED"
+    case.journey_state = "ENDED"
+    case.journey_location_sharing_authorized = False
+    case.journey_ended_at = now
     case.completed_at = now
     case.case_closed_at = now
     case.updated_at = now
@@ -1452,6 +2090,9 @@ def record_patient_arrival(
     case.eta_minutes = 0
     case.arrived_at = now
     case.handover_status = "ARRIVED"
+    case.journey_state = "ARRIVAL_CONFIRMED"
+    case.journey_location_sharing_authorized = False
+    case.journey_ended_at = now
     case.updated_at = now
 
     from . import encounter_service

@@ -10,6 +10,7 @@ import {
   HospitalAiReadinessResponse,
   HospitalCapability,
   HospitalDepartment,
+  HospitalIncomingJourneyResponse,
   HospitalPrearrivalPacketResponse,
   HospitalProfile,
   OperationalResource,
@@ -31,6 +32,11 @@ import { useAuth } from "../lib/auth";
 import HospitalApplicantDashboard from "./HospitalApplicantDashboard";
 import { useEmergencyEvents } from "../lib/ws";
 import { TYPE_LABEL, priorityLabel, timeAgo } from "../lib/format";
+import {
+  HospitalIncomingBanner,
+  HospitalIncomingJourneyMapModal,
+  HospitalMedicalBriefModal,
+} from "../components/hospital/HospitalIncomingJourneyCard";
 import StatusStepper from "../components/StatusStepper";
 import PhysicalBedBoardPanel from "../components/hospital/PhysicalBedBoardPanel";
 import EncounterRegistryPanel from "../components/hospital/EncounterRegistryPanel";
@@ -125,7 +131,12 @@ function HospitalOperationsDashboard() {
   const [viewHandoverCaseId, setViewHandoverCaseId] = useState<number | null>(null);
   const [hospReadiness, setHospReadiness] = useState<HospitalAiReadinessResponse | null>(null);
   const [aiPrearrivalPacket, setAiPrearrivalPacket] = useState<HospitalPrearrivalPacketResponse | null>(null);
+  const [aiPrearrivalSharedPacket, setAiPrearrivalSharedPacket] = useState<Record<string, any> | null>(null);
   const [aiPrearrivalError, setAiPrearrivalError] = useState<string | null>(null);
+  const [incomingJourneyMap, setIncomingJourneyMap] = useState<HospitalIncomingJourneyResponse | null>(null);
+  const [loadingJourneyMap, setLoadingJourneyMap] = useState(false);
+  const [journeyMapError, setJourneyMapError] = useState<string | null>(null);
+  const [journeyMapOpenCaseId, setJourneyMapOpenCaseId] = useState<number | null>(null);
   const [handoverDetail, setHandoverDetail] = useState<ClinicalHandoverItem | null>(null);
   const [handoverAckRemarks, setHandoverAckRemarks] = useState<string>("");
   const [acknowledging, setAcknowledging] = useState<boolean>(false);
@@ -175,6 +186,9 @@ function HospitalOperationsDashboard() {
     contact_email: "",
     hospital_type: "GENERAL",
     address: "",
+    city: "",
+    lat: "",
+    lng: "",
   });
 
   const refreshQueue = useCallback(() => {
@@ -217,6 +231,9 @@ function HospitalOperationsDashboard() {
           contact_email: prof.contact_email || "",
           hospital_type: prof.hospital_type || "GENERAL",
           address: prof.address || "",
+          city: prof.city || "",
+          lat: prof.lat != null ? String(prof.lat) : "",
+          lng: prof.lng != null ? String(prof.lng) : "",
         });
       })
       .catch((err) => {
@@ -348,10 +365,41 @@ function HospitalOperationsDashboard() {
     }
   }, [activeTab, perms, loadRegistry, loadOperationalResources, loadIncomingReferrals]);
 
-  useEmergencyEvents(() => {
+  const refreshIncomingJourneyMap = useCallback(async (caseId: number) => {
+    setLoadingJourneyMap(true);
+    setJourneyMapError(null);
+    try {
+      const res = await referralApi.getIncomingJourney(caseId);
+      setIncomingJourneyMap(res);
+    } catch (err) {
+      setJourneyMapError(err instanceof ApiError ? err.message : "Could not load incoming journey map");
+    } finally {
+      setLoadingJourneyMap(false);
+    }
+  }, []);
+
+  const openMedicalBriefForReferral = useCallback(async (r: ReferralItem) => {
+    setAiPrearrivalError(null);
+    setAiPrearrivalSharedPacket(r.shared_packet || null);
+    try {
+      const pkt = await aiIntelApi.getHospitalPrearrivalPacket(r.emergency_case_id);
+      setAiPrearrivalPacket(pkt);
+    } catch (err) {
+      setAiPrearrivalPacket(null);
+      setAiPrearrivalError(
+        err instanceof ApiError ? err.message : "Pre-arrival AI packet unavailable without active grant"
+      );
+    }
+  }, []);
+
+  useEmergencyEvents((msg) => {
     if (perms.includes("ENCOUNTER_OPERATIONAL_READ")) refreshQueue();
     if (perms.includes("RESOURCE_READ")) loadOperationalResources();
     if (perms.includes("REFERRAL_REVIEW")) loadIncomingReferrals();
+    const cid = msg?.case_id ?? msg?.data?.emergency_case_id;
+    if (journeyMapOpenCaseId != null && (!cid || Number(cid) === journeyMapOpenCaseId)) {
+      void refreshIncomingJourneyMap(journeyMapOpenCaseId);
+    }
   });
 
   useEffect(() => {
@@ -372,7 +420,17 @@ function HospitalOperationsDashboard() {
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     try {
-      const updated = await api.patch<HospitalProfile>("/hospital/profile", profileForm);
+      const payload: Record<string, unknown> = {
+        name: profileForm.name,
+        phone: profileForm.phone || undefined,
+        contact_email: profileForm.contact_email || undefined,
+        hospital_type: profileForm.hospital_type,
+        address: profileForm.address || undefined,
+        city: profileForm.city || undefined,
+      };
+      if (profileForm.lat.trim() !== "") payload.lat = Number(profileForm.lat);
+      if (profileForm.lng.trim() !== "") payload.lng = Number(profileForm.lng);
+      const updated = await api.patch<HospitalProfile>("/hospital/profile", payload);
       setProfile(updated);
       setEditingProfile(false);
       setRegistryMessage("Hospital profile successfully updated.");
@@ -656,6 +714,17 @@ function HospitalOperationsDashboard() {
         <div className="mb-4 rounded-lg border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900">
           ⚠️ Institution operational privileges are currently <strong>SUSPENDED</strong> by Platform Administration.
         </div>
+      )}
+      {hasPerm("REFERRAL_REVIEW") && (
+        <HospitalIncomingBanner
+          referrals={incomingReferrals}
+          onInspectJourneyMap={(r) => {
+            setJourneyMapOpenCaseId(r.emergency_case_id);
+            void refreshIncomingJourneyMap(r.emergency_case_id);
+          }}
+          onInspectBrief={(r) => void openMedicalBriefForReferral(r)}
+          onOpenInbox={() => setActiveTab("referrals")}
+        />
       )}
       {/* Top Banner / Navigation */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-navy-900/10 pb-4">
@@ -1278,20 +1347,20 @@ function HospitalOperationsDashboard() {
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          setAiPrearrivalError(null);
-                          try {
-                            const pkt = await aiIntelApi.getHospitalPrearrivalPacket(r.emergency_case_id);
-                            setAiPrearrivalPacket(pkt);
-                          } catch (err) {
-                            setAiPrearrivalError(
-                              err instanceof ApiError ? err.message : "Pre-arrival AI packet unavailable without active grant"
-                            );
-                          }
-                        }}
+                        onClick={() => void openMedicalBriefForReferral(r)}
                         className="rounded border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-900 hover:bg-indigo-100"
                       >
-                        🤖 AI Pre-Arrival Packet
+                        🤖 Medical Brief (A–H)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setJourneyMapOpenCaseId(r.emergency_case_id);
+                          void refreshIncomingJourneyMap(r.emergency_case_id);
+                        }}
+                        className="rounded border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100"
+                      >
+                        📍 Incoming Journey Map
                       </button>
                     </div>
 
@@ -1848,6 +1917,39 @@ function HospitalOperationsDashboard() {
                   onChange={(e) => setProfileForm({ ...profileForm, address: e.target.value })}
                   className="mt-1 w-full rounded border border-navy-900/20 p-2 text-sm"
                 />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="text-xs font-semibold text-navy-900">City</label>
+                  <input
+                    type="text"
+                    value={profileForm.city}
+                    onChange={(e) => setProfileForm({ ...profileForm, city: e.target.value })}
+                    className="mt-1 w-full rounded border border-navy-900/20 p-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-navy-900">Latitude</label>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder="e.g. 18.4575"
+                    value={profileForm.lat}
+                    onChange={(e) => setProfileForm({ ...profileForm, lat: e.target.value })}
+                    className="mt-1 w-full rounded border border-navy-900/20 p-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-navy-900">Longitude</label>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder="e.g. 73.8508"
+                    value={profileForm.lng}
+                    onChange={(e) => setProfileForm({ ...profileForm, lng: e.target.value })}
+                    className="mt-1 w-full rounded border border-navy-900/20 p-2 text-sm"
+                  />
+                </div>
               </div>
               <div className="flex gap-2">
                 <button type="submit" className="btn-primary text-xs">Save Changes</button>
@@ -2968,74 +3070,32 @@ function HospitalOperationsDashboard() {
         </div>
       )}
 
-      {/* Scoped AI Pre-Arrival Packet Modal (Hospital Dashboard) */}
+      {/* Scoped AI Pre-Arrival Medical Brief (A-H) & Incoming Journey Map Modals */}
       {(aiPrearrivalPacket || aiPrearrivalError) && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/60 p-4">
-          <div className="card max-h-[85vh] w-full max-w-2xl overflow-y-auto p-5 space-y-3 text-xs">
-            <div className="flex items-start justify-between border-b border-navy-900/10 pb-2">
-              <div>
-                <h3 className="font-display text-base font-bold text-navy-900">
-                  {aiPrearrivalPacket
-                    ? `Scoped Pre-Arrival AI Packet — Case #${aiPrearrivalPacket.emergency_case_id}`
-                    : "Pre-Arrival AI Packet Notice"}
-                </h3>
-                {aiPrearrivalPacket && (
-                  <p className="text-[11px] text-navy-900/60">
-                    {aiPrearrivalPacket.recipient_hospital_name} ·{" "}
-                    {aiPrearrivalPacket.is_accepting_hospital ? "Accepting Hospital" : "Candidate Hospital (Grant-Scoped)"}
-                  </p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setAiPrearrivalPacket(null);
-                  setAiPrearrivalError(null);
-                }}
-                className="btn-secondary text-xs"
-              >
-                ✕ Close
-              </button>
-            </div>
-            {aiPrearrivalError ? (
-              <div className="rounded border border-rose-200 bg-rose-50 p-3 text-rose-900">{aiPrearrivalError}</div>
-            ) : aiPrearrivalPacket ? (
-              <div className="space-y-3">
-                <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950">
-                  {aiPrearrivalPacket.current_draft?.structured_content?.disclaimer ||
-                    "Information-only pre-arrival synthesis scoped by explicit patient/representative grant; operational capacity and acceptance decisions remain with hospital staff."}
-                </div>
-                {aiPrearrivalPacket.current_draft?.structured_content?.section_a_current_emergency && (
-                  <div className="rounded border border-navy-900/10 p-2.5">
-                    <span className="text-[10px] font-bold uppercase text-teal-800">CURRENT INCIDENT</span>
-                    <p className="mt-0.5 text-navy-900">
-                      {aiPrearrivalPacket.current_draft.structured_content.section_a_current_emergency.emergency_type || "Emergency"}:{" "}
-                      {aiPrearrivalPacket.current_draft.structured_content.section_a_current_emergency.initial_symptoms || "No symptoms listed"}
-                    </p>
-                  </div>
-                )}
-                {(aiPrearrivalPacket.current_draft?.structured_content?.section_d_medications_and_allergies?.allergies || []).map((st, idx) => (
-                  <div key={`a-${idx}`} className="rounded border border-coral-200 bg-coral-50/40 p-2.5">
-                    <span className="text-[10px] font-bold uppercase text-coral-800">{st.evidence_category}</span>
-                    <p className="mt-0.5 text-navy-900">{st.statement}</p>
-                  </div>
-                ))}
-                {(aiPrearrivalPacket.current_draft?.structured_content?.section_d_medications_and_allergies?.medications || []).map((st, idx) => (
-                  <div key={`m-${idx}`} className="rounded border border-navy-900/10 p-2.5">
-                    <span className="text-[10px] font-bold uppercase text-coral-800">{st.evidence_category}</span>
-                    <p className="mt-0.5 text-navy-900">{st.statement}</p>
-                  </div>
-                ))}
-                {(aiPrearrivalPacket.current_draft?.structured_content?.section_c_longitudinal_history || []).map((st, idx) => (
-                  <div key={`h-${idx}`} className="rounded border border-navy-900/10 p-2.5">
-                    <span className="text-[10px] font-bold uppercase text-indigo-800">{st.evidence_category}</span>
-                    <p className="mt-0.5 text-navy-900">{st.statement}</p>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        </div>
+        <HospitalMedicalBriefModal
+          packet={aiPrearrivalPacket}
+          sharedPacket={aiPrearrivalSharedPacket}
+          error={aiPrearrivalError}
+          onClose={() => {
+            setAiPrearrivalPacket(null);
+            setAiPrearrivalSharedPacket(null);
+            setAiPrearrivalError(null);
+          }}
+        />
+      )}
+
+      {journeyMapOpenCaseId != null && (
+        <HospitalIncomingJourneyMapModal
+          journey={incomingJourneyMap}
+          loading={loadingJourneyMap}
+          error={journeyMapError}
+          onRefresh={() => void refreshIncomingJourneyMap(journeyMapOpenCaseId)}
+          onClose={() => {
+            setJourneyMapOpenCaseId(null);
+            setIncomingJourneyMap(null);
+            setJourneyMapError(null);
+          }}
+        />
       )}
     </div>
   );

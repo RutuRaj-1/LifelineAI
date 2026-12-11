@@ -86,14 +86,20 @@ export default function ReceivingTravelTimelinePanel({ workspace }: Props) {
                     {travel.route_distance_km} km{" "}
                     {travel.eta_minutes != null && <span className="text-base font-normal text-teal-700">(~{travel.eta_minutes} min)</span>}
                   </p>
-                  <p className="text-emerald-800 font-semibold">Source: Road Routing API ({travel.eta_source})</p>
+                  <p className="text-emerald-800 font-semibold">
+                    Provider: {travel.routing_provider || travel.eta_source}
+                    {travel.calculated_at ? ` · Calculated ${timeAgo(travel.calculated_at)}` : ""}
+                  </p>
                 </>
               ) : (
                 <>
                   <p className="text-2xl font-bold text-navy-900">
                     {travel.straight_line_km} km <span className="text-sm font-semibold text-navy-900/60">(Straight-line)</span>
                   </p>
-                  <p className="text-amber-900">{travel.notice}</p>
+                  <p className="text-amber-900">
+                    {travel.notice}
+                    {travel.route_error ? ` (${travel.route_error})` : ""}
+                  </p>
                 </>
               )}
             </div>
@@ -101,10 +107,10 @@ export default function ReceivingTravelTimelinePanel({ workspace }: Props) {
         </div>
       </div>
 
-      {/* 2. Emergency Milestones & Family Monitoring Timeline */}
+      {/* Section G & H: Emergency Progress & Milestones + Expandable Technical Audit Activity */}
       <div className="card p-5 space-y-4 text-xs">
-        <h3 className="font-display text-base font-bold text-navy-900">Emergency Progress & Milestones</h3>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+        <h3 className="font-display text-base font-bold text-navy-900">G. Emergency Progress &amp; Milestones</h3>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
           {workspace.milestones.map((m) => (
             <div
               key={m.key}
@@ -118,9 +124,11 @@ export default function ReceivingTravelTimelinePanel({ workspace }: Props) {
           ))}
         </div>
 
-        <div className="border-t border-navy-900/10 pt-3">
-          <h4 className="font-bold text-navy-900 mb-2">Live Emergency Audit Feed</h4>
-          <div className="space-y-1.5 max-h-52 overflow-y-auto">
+        <details className="border-t border-navy-900/10 pt-3">
+          <summary className="cursor-pointer font-bold text-navy-900">
+            H. Emergency Activity ({workspace.activity_timeline.length})
+          </summary>
+          <div className="mt-3 space-y-1.5 max-h-56 overflow-y-auto">
             {workspace.activity_timeline.map((ev) => (
               <div key={ev.id} className="flex justify-between gap-3 border-b border-navy-900/5 pb-1">
                 <span>
@@ -131,7 +139,7 @@ export default function ReceivingTravelTimelinePanel({ workspace }: Props) {
             ))}
             {!workspace.activity_timeline.length && <p className="text-navy-900/50 italic">No activity logged yet.</p>}
           </div>
-        </div>
+        </details>
       </div>
     </div>
   );

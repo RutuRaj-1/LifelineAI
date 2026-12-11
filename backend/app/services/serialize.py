@@ -486,15 +486,38 @@ def referral_request_dict(r: ReferralRequest, role: str = "hospital", detail: bo
         elif sess is not None:
             shared_packet = emergency_sharing_service.build_hospital_shared_packet(sess, case, r.hospital_id)
         out["shared_packet"] = shared_packet
+        cats_shared = set(shared_packet.get("approved_categories") or []) if shared_packet else set()
+        id_shared = "PATIENT_IDENTITY_CONTACT" in cats_shared
         out["patient_summary"] = {
             "emergency_type": case.emergency_type,
             "priority": case.priority,
             "symptoms": case.symptoms,
             "sharing_status": "ACTIVE_GRANT" if shared_packet else "NOT_SHARED_OR_REVOKED",
-            "age": age_of(patient.dob) if shared_packet and "PATIENT_IDENTITY_CONTACT" in (shared_packet.get("approved_categories") or []) else None,
-            "gender": patient.gender if shared_packet and "PATIENT_IDENTITY_CONTACT" in (shared_packet.get("approved_categories") or []) else None,
-            "blood_group": patient.blood_group if shared_packet and "PATIENT_IDENTITY_CONTACT" in (shared_packet.get("approved_categories") or []) else None,
+            "full_name": patient.display_name if id_shared else None,
+            "age": age_of(patient.dob) if id_shared else None,
+            "gender": patient.gender if id_shared else None,
+            "blood_group": patient.blood_group if id_shared else None,
             "shared_categories": shared_packet.get("approved_categories", []) if shared_packet else [],
+        }
+        from . import emergency_service
+
+        j_snap = emergency_service.compute_journey_snapshot(case)
+        is_target = j_snap["target_hospital_id"] == r.hospital_id or case.hospital_id == r.hospital_id
+        loc_active = bool(
+            is_target
+            and j_snap["location_sharing_authorized"]
+            and j_snap["journey_state"] not in ("TRACKING_PAUSED", "CANCELLED", "ENDED")
+            and r.status in ("SENT", "REVIEWING", "CLARIFICATION_REQUIRED", "ACCEPTED")
+        )
+        out["journey_summary"] = {
+            "journey_state": j_snap["journey_state"] if is_target else "NOT_TARGETED",
+            "location_sharing_status": "ACTIVE" if loc_active else "STOPPED_OR_NOT_SHARED",
+            "is_approaching": bool(is_target and j_snap["is_approaching"] and loc_active),
+            "is_stale": bool(is_target and j_snap["is_stale"]),
+            "last_location_at": j_snap["last_location_at"] if loc_active else None,
+            "accuracy_meters": j_snap["accuracy_meters"] if loc_active else None,
+            "remaining_distance_km": j_snap["remaining_distance_km"] if loc_active else None,
+            "eta_minutes": case.eta_minutes if loc_active else None,
         }
     elif patient:
         patient_summary = {

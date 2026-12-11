@@ -92,3 +92,11 @@ In the Health Vault, use **Reprocess document** to queue a selected report. The 
 3. Choose **Notify Hospital & Start Journey**. Open directions when coordinates are available. The workspace shows request submission, hospital acceptance, confirmed reservation, and patient arrival as distinct events. Call local emergency services directly when urgent assistance is needed.
 
 The read-only presentation check found no verified hospitals, resource inventory, or emergency cases in the live database. Use existing authorized records to demonstrate the Family Health Vault and Timeline. A live hospital-to-doctor walkthrough requires a verified participating hospital, current staffed capacity, authorized staff, and explicit authorization for a fictional case. Browser fixtures do not establish live referral or allocation behavior.
+
+### Hospital Coordinate Configuration Prerequisite (Phase 01 Map Discovery)
+To make a verified hospital appear on the Patient Emergency Map (`/patient/emergency/:caseId`) and compute road routing (`Geoapify Routing` / `OSRM`), a Hospital Administrator must set valid `city`, `lat`, and `lng` values under `/hospital` -> **Edit Profile Information**, ensure institutional onboarding verification is `VERIFIED` (`ACTIVE`) via `/admin`, and attest current resource capacity under `/hospital` -> **Resources**.
+
+### Live Demonstration Flow (Phase 02)
+1. Configure a Bharati Vidyapeeth-themed demo hospital and one secondary demo hospital via `/hospital/apply`, approve both via `/admin`, add `city`/`lat`/`lng` under `/hospital` -> **Profile**, and attest `ER_BED` / `ICU_BED` capacity.
+2. On `/patient/emergency/:caseId`, select the desired hospital -> enable live location sharing -> click **Notify Hospital & Start Journey** (single-click idempotent submission).
+3. Monitor active tracking (`watchPosition` or the clearly labeled `Academic Testing: Simulated Geolocation Step` helper), test **Pause Tracking** / **Switch Destination**, inspect the hospital's **`INCOMING EMERGENCY ALERTS`** banner, **Incoming Journey Map**, and **Medical Brief (`A`–`H`)**, then complete **Accept & Reserve Bed** -> **Confirm Arrival** -> existing **Doctor Dashboard** clinical assignment and consultation workflow.

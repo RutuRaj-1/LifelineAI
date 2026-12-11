@@ -551,6 +551,7 @@ def accept_referral(
     db.refresh(resource)
 
     broadcast_referral_event("REFERRAL_ACCEPTED", referral)
+    broadcast_referral_event("RESERVATION_CONFIRMED", referral)
     resource_service.broadcast_resource_update(resource, resource.available, freshness)
     return referral
 
@@ -734,12 +735,18 @@ def cancel_referral(
     referral.is_active_acceptance = False
     referral.updated_at = now
 
-    if was_accepted and referral.emergency_case and referral.emergency_case.hospital_id == referral.hospital_id:
-        referral.emergency_case.hospital_id = None
-        referral.emergency_case.doctor_id = None
-        if referral.emergency_case.status not in ("COMPLETED", "CLOSED", "CANCELLED"):
-            referral.emergency_case.status = "COORDINATION_ACTIVE"
-        referral.emergency_case.updated_at = now
+    if referral.emergency_case:
+        c_obj = referral.emergency_case
+        if was_accepted and c_obj.hospital_id == referral.hospital_id:
+            c_obj.hospital_id = None
+            c_obj.doctor_id = None
+            if c_obj.status not in ("COMPLETED", "CLOSED", "CANCELLED"):
+                c_obj.status = "COORDINATION_ACTIVE"
+        if getattr(c_obj, "journey_hospital_id", None) == referral.hospital_id:
+            c_obj.journey_location_sharing_authorized = False
+            if getattr(c_obj, "journey_state", "NOT_STARTED") in ("TRAVELLING", "APPROACHING", "LOCATION_STALE", "TRACKING_PAUSED"):
+                c_obj.journey_state = "CANCELLED" if c_obj.status == "CANCELLED" else "NOT_STARTED"
+        c_obj.updated_at = now
 
     resp_event = ReferralResponse(
         referral_request_id=referral.id,
@@ -754,6 +761,8 @@ def cancel_referral(
     db.refresh(referral)
 
     broadcast_referral_event("REFERRAL_CANCELLED", referral)
+    if released_resources:
+        broadcast_referral_event("RESERVATION_RELEASED", referral)
     for hosp_res in released_resources:
         db.refresh(hosp_res)
         resource_service.broadcast_resource_update(
@@ -841,6 +850,7 @@ def create_prearrival_requests(
     sharing_expires_in_minutes: int | None = 360,
     idempotency_key: str | None = None,
     preview_revisions: dict[int, str] | None = None,
+    commit: bool = True,
 ) -> list[ReferralRequest]:
     """
     Allows an authorized patient or caregiver (with EMERGENCY_TRIGGER) to send explicit
@@ -886,6 +896,19 @@ def create_prearrival_requests(
             unique_hosp_ids.append(hid)
     if not unique_hosp_ids:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "At least one verified hospital ID is required.")
+
+    if idempotency_key:
+        expected_keys = [f"{idempotency_key}-{hid}" for hid in unique_hosp_ids]
+        existing_idem = (
+            db.query(ReferralRequest)
+            .filter(
+                ReferralRequest.emergency_case_id == case.id,
+                ReferralRequest.idempotency_key.in_(expected_keys),
+            )
+            .all()
+        )
+        if existing_idem:
+            return existing_idem
 
     hospitals = db.query(Hospital).filter(Hospital.id.in_(unique_hosp_ids)).all()
     hosp_map = {h.id: h for h in hospitals}
@@ -1006,10 +1029,40 @@ def create_prearrival_requests(
             created_at=now,
         )
     )
-    db.commit()
+    from ..models import HospitalStaffMembership, Notification
+
+    staff_rows = (
+        db.query(HospitalStaffMembership)
+        .filter(
+            HospitalStaffMembership.hospital_id.in_(unique_hosp_ids),
+            HospitalStaffMembership.membership_status == "ACTIVE",
+        )
+        .all()
+    )
     for req in created:
-        db.refresh(req)
-        broadcast_referral_event("REFERRAL_DISPATCHED", req)
+        for st in staff_rows:
+            if st.hospital_id != req.hospital_id:
+                continue
+            if st.staff_role not in ("HOSPITAL_ADMIN", "EMERGENCY_COORDINATOR", "RECEPTIONIST"):
+                continue
+            db.add(
+                Notification(
+                    user_id=st.user_id,
+                    case_id=case.id,
+                    entity_type="referral_request",
+                    entity_id=req.id,
+                    dedupe_key=f"prearrival-{req.id}-u{st.user_id}",
+                    title=f"Incoming Emergency Pre-Arrival Request ({req.request_reference})",
+                    message=f"Case #{case.id} ({case.emergency_type}) pre-arrival request awaiting hospital review.",
+                    channel="dashboard",
+                )
+            )
+
+    if commit:
+        db.commit()
+        for req in created:
+            db.refresh(req)
+            broadcast_referral_event("REFERRAL_DISPATCHED", req)
     return created
 
 

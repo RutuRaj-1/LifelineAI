@@ -718,9 +718,32 @@ class EmergencyLocationUpdateIn(BaseModel):
     lat: float = Field(..., ge=-90.0, le=90.0)
     lng: float = Field(..., ge=-180.0, le=180.0)
     location_source: str = "PATIENT_DEVICE"
-    location_accuracy_meters: float | None = None
+    location_accuracy_meters: float | None = Field(default=None, gt=0.0, le=50000.0)
     subject_type: str = "PATIENT"
     location_note: str | None = Field(default=None, max_length=300)
+    client_timestamp_ms: int | None = None
+    journey_id: str | None = Field(default=None, max_length=64)
+
+
+class JourneyStartIn(BaseModel):
+    hospital_id: int
+    requested_resource_type: str | None = Field(default="GENERAL_EMERGENCY", max_length=40)
+    is_general_intake: bool = True
+    notes: str | None = Field(default=None, max_length=2000)
+    response_timeout_minutes: int = Field(default=20, ge=5, le=1440)
+    share_with_requested_hospital: bool = False
+    share_journey_location: bool = False
+    approved_categories: list[str] = Field(default_factory=list)
+    approved_report_ids: list[int] = Field(default_factory=list)
+    sharing_expires_in_minutes: int | None = Field(default=360, ge=5, le=10080)
+    idempotency_key: str | None = Field(default=None, max_length=100)
+    preview_revision: str | None = None
+    switch_hospital: bool = False
+    switch_reason: str | None = Field(default=None, max_length=300)
+
+
+class JourneyActionIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=300)
 
 
 class EmergencySharingGrantCreateIn(BaseModel):

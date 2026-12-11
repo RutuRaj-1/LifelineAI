@@ -429,6 +429,7 @@ export interface ReferralResponseItem {
 }
 
 export interface ReferralPatientSummary {
+  full_name?: string | null;
   age?: number | null;
   gender?: string | null;
   blood_group?: string | null;
@@ -443,6 +444,38 @@ export interface ReferralPatientSummary {
     fact_value: string;
     provenance_sources: string[];
   }>;
+}
+
+export interface ReferralJourneySummary {
+  journey_state: string;
+  location_sharing_status: string;
+  is_approaching: boolean;
+  is_stale: boolean;
+  last_location_at?: string | null;
+  accuracy_meters?: number | null;
+  remaining_distance_km?: number | null;
+  eta_minutes?: number | null;
+}
+
+export interface HospitalIncomingJourneyResponse {
+  emergency_case_id: number;
+  hospital_id: number;
+  hospital_name?: string | null;
+  hospital_lat?: number | null;
+  hospital_lng?: number | null;
+  request_status?: string | null;
+  reservation_status?: string | null;
+  journey_state: string;
+  is_stale: boolean;
+  is_approaching: boolean;
+  location_sharing_status: "ACTIVE" | "STOPPED_OR_REVOKED" | string;
+  latest_lat?: number | null;
+  latest_lng?: number | null;
+  accuracy_meters?: number | null;
+  location_source?: string | null;
+  last_location_at?: string | null;
+  remaining_distance_km?: number | null;
+  eta_minutes?: number | null;
 }
 
 export interface ReferralItem {
@@ -474,6 +507,7 @@ export interface ReferralItem {
   clarification_notes?: string | null;
   responses: ReferralResponseItem[];
   patient_summary?: ReferralPatientSummary | null;
+  journey_summary?: ReferralJourneySummary | null;
   shared_packet?: Record<string, any> | null;
   active_reservation_id?: number | null;
   active_reservation_status?: string | null;
@@ -572,6 +606,9 @@ export const referralApi = {
 
   cancel: (referralId: number, reason?: string) =>
     api.post<ReferralItem>(`/referrals/${referralId}/cancel`, { reason }),
+
+  getIncomingJourney: (caseId: number) =>
+    api.get<HospitalIncomingJourneyResponse>(`/hospital/cases/${caseId}/journey`),
 };
 
 // ==============================================================================
@@ -628,6 +665,8 @@ export interface DiscoveredHospitalItem {
   hospital_id: number;
   hospital_name: string;
   hospital_type: string;
+  verification_status?: string;
+  operational_status?: string;
   city?: string | null;
   address?: string | null;
   phone?: string | null;
@@ -637,10 +676,25 @@ export interface DiscoveredHospitalItem {
   distance_km?: number | null;
   distance_type: "STRAIGHT_LINE_DISTANCE" | "UNAVAILABLE" | string;
   readiness_status: "FRESH" | "STALE" | "UNKNOWN" | "LIMITED_OR_UNAVAILABLE" | string;
+  last_verified_at?: string | null;
+  oxygen_units_usable?: number;
+  staffing_readiness?: {
+    available_doctors: number;
+    verified_doctors: number;
+    active_staff_count: number;
+    status: "AVAILABLE" | "ON_CALL" | "UNKNOWN" | string;
+  };
+  ranking_labels?: string[];
   active_departments: string[];
   verified_capabilities: Array<{ code: string; name: string; category: string }>;
   resource_summaries: Array<{
     resource_type: string;
+    total?: number;
+    staffed_capacity?: number | null;
+    occupied_count?: number;
+    maintenance_count?: number;
+    cleaning_count?: number;
+    active_holds?: number;
     usable_capacity: number;
     operational_status: string;
     freshness_status: string;
@@ -671,15 +725,51 @@ export interface TravelEstimateResponse {
   hospital_lng?: number | null;
   available: boolean;
   distance_type: "ROUTE_DISTANCE" | "STRAIGHT_LINE_DISTANCE" | "UNAVAILABLE" | string;
-  eta_source: "LIVE_TRAFFIC_API" | "ROUTING_API" | "UNAVAILABLE" | string;
+  eta_source: "GEOAPIFY_ROUTING" | "OSRM_ROUTING" | "LIVE_TRAFFIC_API" | "ROUTING_API" | "UNAVAILABLE" | string;
+  routing_provider?: string;
   straight_line_km?: number | null;
   route_distance_km?: number | null;
   eta_minutes?: number | null;
+  route_geometry?: Array<[number, number]> | null;
+  calculated_at?: string | null;
+  route_error?: string | null;
   notice: string;
+}
+
+export interface JourneySnapshot {
+  journey_id?: string | null;
+  journey_state:
+    | "NOT_STARTED"
+    | "TRAVELLING"
+    | "APPROACHING"
+    | "LOCATION_STALE"
+    | "TRACKING_PAUSED"
+    | "ARRIVAL_REPORTED"
+    | "ARRIVAL_CONFIRMED"
+    | "CANCELLED"
+    | "ENDED"
+    | string;
+  raw_journey_state?: string;
+  target_hospital_id?: number | null;
+  location_sharing_authorized: boolean;
+  journey_started_at?: string | null;
+  journey_ended_at?: string | null;
+  journey_tracking_paused_at?: string | null;
+  last_location_at?: string | null;
+  accuracy_meters?: number | null;
+  location_source?: string | null;
+  subject_type?: string | null;
+  remaining_distance_km?: number | null;
+  is_stale: boolean;
+  is_approaching: boolean;
+  approaching_notified_at?: string | null;
+  stale_threshold_seconds?: number;
+  approaching_threshold_meters?: number;
 }
 
 export interface EmergencyWorkspaceResponse {
   emergency_case: CaseDetail;
+  journey?: JourneySnapshot;
   can_cancel_emergency?: boolean;
   initiated_by_user_id?: number | null;
   location_source?: string | null;
@@ -694,9 +784,9 @@ export interface EmergencyWorkspaceResponse {
     known_allergies?: string | null;
     known_conditions?: string | null;
     current_medications?: string | null;
-    allergies: Array<{ id: number; value: string; source: string }>;
-    conditions: Array<{ id: number; value: string; source: string }>;
-    medications: Array<{ id: number; medication_name: string; dosage?: string | null; frequency?: string | null }>;
+    allergies: Array<{ id: number; value: string; clinical_status?: string; source: string }>;
+    conditions: Array<{ id: number; value: string; clinical_status?: string; effective_from?: string | null; source: string }>;
+    medications: Array<{ id: number; medication_name: string; dosage?: string | null; frequency?: string | null; status?: string }>;
     reports: Array<{ id: number; title: string; report_type: string; report_date?: string | null }>;
   };
   incidents: IncidentReportItem[];
@@ -789,8 +879,61 @@ export const emergencyOrchApi = {
       location_accuracy_meters?: number;
       subject_type?: string;
       location_note?: string;
+      client_timestamp_ms?: number;
+      journey_id?: string | null;
     }
-  ) => api.patch<{ ok: boolean; lat: number; lng: number; source: string; accuracy_meters?: number | null }>(`/emergency/${caseId}/location`, data),
+  ) =>
+    api.patch<{
+      ok: boolean;
+      accepted?: boolean;
+      throttled?: boolean;
+      reason?: string | null;
+      approaching_triggered?: boolean;
+      lat: number;
+      lng: number;
+      source: string;
+      accuracy_meters?: number | null;
+      journey?: JourneySnapshot;
+    }>(`/emergency/${caseId}/location`, data),
+
+  getJourney: (caseId: number) =>
+    api.get<{ emergency_case_id: number; journey: JourneySnapshot }>(`/emergency/${caseId}/journey`),
+
+  startJourney: (
+    caseId: number,
+    data: {
+      hospital_id: number;
+      requested_resource_type?: string;
+      is_general_intake?: boolean;
+      notes?: string;
+      response_timeout_minutes?: number;
+      share_with_requested_hospital?: boolean;
+      share_journey_location?: boolean;
+      approved_categories?: string[];
+      approved_report_ids?: number[];
+      sharing_expires_in_minutes?: number;
+      idempotency_key?: string;
+      preview_revision?: string;
+      switch_hospital?: boolean;
+      switch_reason?: string;
+    }
+  ) =>
+    api.post<{ emergency_case_id: number; journey: JourneySnapshot; requests: ReferralItem[] }>(
+      `/emergency/${caseId}/journey/start`,
+      data
+    ),
+
+  pauseJourney: (caseId: number, reason?: string) =>
+    api.post<{ emergency_case_id: number; journey: JourneySnapshot }>(`/emergency/${caseId}/journey/pause`, { reason }),
+
+  resumeJourney: (caseId: number, reason?: string) =>
+    api.post<{ emergency_case_id: number; journey: JourneySnapshot }>(`/emergency/${caseId}/journey/resume`, { reason }),
+
+  reportArrival: (caseId: number, reason?: string) =>
+    api.post<{ emergency_case_id: number; journey: JourneySnapshot }>(
+      `/emergency/${caseId}/journey/report-arrival`,
+      { reason }
+    ),
 
   discoverHospitals: (
     caseId: number,

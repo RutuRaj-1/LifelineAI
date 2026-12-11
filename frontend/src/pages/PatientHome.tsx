@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   aiIntelApi,
@@ -7,6 +7,7 @@ import {
   CaseAiContextResponse,
   CaseDetail,
   ClinicalFact,
+  EmergencyHospitalDiscoveryResponse,
   EmergencyType,
   EmergencyWorkspaceResponse,
   emergencyOrchApi,
@@ -21,15 +22,17 @@ import {
   DischargeSummary,
   MedicationReconciliationItem,
   FollowUpPlanItem,
+  TravelEstimateResponse,
 } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useEmergencyEvents } from "../lib/ws";
 import { TYPE_LABEL } from "../lib/format";
-import SummaryCard from "../components/SummaryCard";
 import Banner from "../components/Banner";
 import EmergencyWorkspaceHeader from "../components/emergency/EmergencyWorkspaceHeader";
+import EmergencyHospitalMap from "../components/emergency/EmergencyHospitalMap";
 import IncidentReportingPanel from "../components/emergency/IncidentReportingPanel";
-import HospitalCoordinationPanel from "../components/emergency/HospitalCoordinationPanel";
+import HospitalCoordinationPanel, { EmergencySharingSettingsCard } from "../components/emergency/HospitalCoordinationPanel";
+import AiEmergencyMedicalBrief from "../components/emergency/AiEmergencyMedicalBrief";
 import ReceivingTravelTimelinePanel from "../components/emergency/ReceivingTravelTimelinePanel";
 
 type Tab = "sos" | "vault" | "facts" | "timeline" | "reports" | "continuity" | "profile";
@@ -126,13 +129,48 @@ export default function PatientHome() {
   );
 }
 
+function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad;
+  const dLng = (lng2 - lng1) * rad;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
+  return 6371000 * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
 function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole: string }) {
   const navigate = useNavigate();
   const [workspace, setWorkspace] = useState<EmergencyWorkspaceResponse | null>(null);
   const [aiCtx, setAiCtx] = useState<CaseAiContextResponse | null>(null);
   const [refreshingAi, setRefreshingAi] = useState(false);
-  const [confirmDeleteCase, setConfirmDeleteCase] = useState(false);
-  const [deletingCase, setDeletingCase] = useState(false);
+  const [aiRefreshWarning, setAiRefreshWarning] = useState<string | null>(null);
+
+  // Lifted map, hospital discovery, selection, and routing state
+  const [discovery, setDiscovery] = useState<EmergencyHospitalDiscoveryResponse | null>(null);
+  const [loadingHosp, setLoadingHosp] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [radiusKm, setRadiusKm] = useState<number | null>(6);
+  const [cityFilter, setCityFilter] = useState("");
+  const [capabilityFilter, setCapabilityFilter] = useState("");
+  const [selectedHospitalId, setSelectedHospitalId] = useState<number | null>(null);
+  const [highlightedHospitalId, setHighlightedHospitalId] = useState<number | null>(null);
+  const [travel, setTravel] = useState<TravelEstimateResponse | null>(null);
+  const [travelFailed, setTravelFailed] = useState(false);
+  const [pickingPin, setPickingPin] = useState(false);
+  const [showManualLoc, setShowManualLoc] = useState(false);
+
+  const [approvedCats, setApprovedCats] = useState<string[]>([
+    "PATIENT_IDENTITY_CONTACT",
+    "EMERGENCY_INCIDENT",
+    "ALLERGIES",
+    "CONDITIONS",
+    "MEDICATIONS",
+  ]);
+  const [approvedReportIds, setApprovedReportIds] = useState<number[]>([]);
+
+  const [confirmCancelCase, setConfirmCancelCase] = useState(false);
+  const [cancellingCase, setCancellingCase] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -151,23 +189,140 @@ function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole
       .catch(() => {});
   }, [caseId]);
 
-  async function handleRefreshAiContext() {
-    setRefreshingAi(true);
+  const loadDiscovery = useCallback(async () => {
+    setLoadingHosp(true);
+    setDiscoveryError(null);
     try {
-      await aiIntelApi.generateContext({ emergency_case_id: caseId, operation_type: "CASE_SUMMARY", run_async: false });
-      const updated = await aiIntelApi.getCaseAiContext(caseId);
-      setAiCtx(updated);
-    } catch {
-      // Ignore transient errors cleanly
+      const res = await emergencyOrchApi.discoverHospitals(caseId, {
+        radius_km: radiusKm ?? undefined,
+        city: cityFilter.trim() || undefined,
+        capability: capabilityFilter.trim() || undefined,
+      });
+      setDiscovery(res);
+    } catch (err) {
+      setDiscoveryError(err instanceof ApiError ? err.message : "Could not load nearby hospitals");
     } finally {
-      setRefreshingAi(false);
+      setLoadingHosp(false);
     }
-  }
+  }, [caseId, radiusKm, cityFilter, capabilityFilter]);
 
   useEffect(() => {
     setLoading(true);
     loadWorkspace();
   }, [loadWorkspace]);
+
+  useEffect(() => {
+    void loadDiscovery();
+  }, [loadDiscovery, workspace?.emergency_case.current_lat, workspace?.emergency_case.current_lng]);
+
+  const confirmedHospitalId = workspace?.confirmed_receiving_hospital?.hospital_id ?? null;
+  const journeyTargetHospitalId = workspace?.journey?.target_hospital_id ?? null;
+  const activeRouteHospitalId = selectedHospitalId ?? confirmedHospitalId ?? journeyTargetHospitalId;
+  const lastRouteOriginRef = useRef<{ hospitalId: number; lat: number | null; lng: number | null; atMs: number } | null>(null);
+  const lastWatchSentRef = useRef<{ lat: number; lng: number; atMs: number } | null>(null);
+
+  useEffect(() => {
+    if (selectedHospitalId == null && (confirmedHospitalId ?? journeyTargetHospitalId) != null) {
+      setSelectedHospitalId(confirmedHospitalId ?? journeyTargetHospitalId);
+    }
+  }, [confirmedHospitalId, journeyTargetHospitalId, selectedHospitalId]);
+
+  useEffect(() => {
+    if (activeRouteHospitalId == null) {
+      setTravel(null);
+      setTravelFailed(false);
+      lastRouteOriginRef.current = null;
+      return;
+    }
+    const curLat = workspace?.emergency_case.current_lat ?? null;
+    const curLng = workspace?.emergency_case.current_lng ?? null;
+    const prev = lastRouteOriginRef.current;
+    const nowMs = Date.now();
+    const hospChanged = !prev || prev.hospitalId !== activeRouteHospitalId;
+    const coordsArrived = (prev?.lat == null && curLat != null) || (prev?.lng == null && curLng != null);
+    const movedMeters =
+      prev && prev.lat != null && prev.lng != null && curLat != null && curLng != null
+        ? haversineMeters(prev.lat, prev.lng, curLat, curLng)
+        : 0;
+    const elapsedMs = prev ? nowMs - prev.atMs : Infinity;
+    if (!hospChanged && !coordsArrived && movedMeters < 250 && elapsedMs < 30000) {
+      return;
+    }
+    if (hospChanged) {
+      setTravel(null);
+      setTravelFailed(false);
+    }
+    lastRouteOriginRef.current = { hospitalId: activeRouteHospitalId, lat: curLat, lng: curLng, atMs: nowMs };
+
+    let active = true;
+    emergencyOrchApi
+      .getTravelEstimate(caseId, activeRouteHospitalId)
+      .then((result) => {
+        if (active) {
+          setTravel(result);
+          setTravelFailed(false);
+        }
+      })
+      .catch(() => {
+        if (active) setTravelFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [caseId, activeRouteHospitalId, workspace?.emergency_case.current_lat, workspace?.emergency_case.current_lng]);
+
+  // Continuous live browser tracking via watchPosition() ONLY while user-authorized journey is active
+  const jState = workspace?.journey?.journey_state;
+  const jId = workspace?.journey?.journey_id ?? null;
+  const jSharingAuthorized = Boolean(workspace?.journey?.location_sharing_authorized);
+  const caseTerm = workspace?.emergency_case.status === "CANCELLED" || workspace?.emergency_case.status === "COMPLETED";
+
+  useEffect(() => {
+    const trackingActive =
+      !caseTerm &&
+      jSharingAuthorized &&
+      (jState === "TRAVELLING" || jState === "APPROACHING" || jState === "LOCATION_STALE");
+    if (!trackingActive || typeof navigator === "undefined" || !navigator.geolocation) {
+      return;
+    }
+
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const nowMs = Date.now();
+        const prev = lastWatchSentRef.current;
+        const movedM = prev ? haversineMeters(prev.lat, prev.lng, pos.coords.latitude, pos.coords.longitude) : Infinity;
+        const elapsedMs = prev ? nowMs - prev.atMs : Infinity;
+        if (elapsedMs < 6000 && movedM < 25) {
+          return;
+        }
+        lastWatchSentRef.current = { lat: pos.coords.latitude, lng: pos.coords.longitude, atMs: nowMs };
+        emergencyOrchApi
+          .updateLocation(caseId, {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            location_source: userRole === "family" ? "CAREGIVER_DEVICE" : "PATIENT_DEVICE",
+            location_accuracy_meters: pos.coords.accuracy,
+            subject_type: userRole === "family" ? "CAREGIVER_DEVICE" : "PATIENT",
+            client_timestamp_ms: pos.timestamp,
+            journey_id: jId,
+          })
+          .then((res) => {
+            if (res.approaching_triggered || res.accepted) {
+              loadWorkspace();
+            }
+          })
+          .catch(() => {});
+      },
+      () => {
+        // Browser tracking interruption keeps last valid location & preserves active emergency workflow
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [caseId, userRole, caseTerm, jSharingAuthorized, jState, jId, loadWorkspace]);
 
   useEmergencyEvents((msg) => {
     const cid = msg?.case_id ?? msg?.data?.emergency_case_id;
@@ -175,6 +330,39 @@ function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole
       loadWorkspace();
     }
   });
+
+  async function handleRefreshAiContext() {
+    setRefreshingAi(true);
+    setAiRefreshWarning(null);
+    try {
+      await aiIntelApi.generateContext({ emergency_case_id: caseId, operation_type: "CASE_SUMMARY", run_async: false });
+      const updated = await aiIntelApi.getCaseAiContext(caseId);
+      setAiCtx(updated);
+    } catch (err) {
+      setAiRefreshWarning(
+        err instanceof ApiError
+          ? `Refresh failed (${err.message}); preserving last valid brief below.`
+          : "Refresh failed; preserving last valid brief below."
+      );
+    } finally {
+      setRefreshingAi(false);
+    }
+  }
+
+  async function handlePickPin(lat: number, lng: number) {
+    try {
+      await emergencyOrchApi.updateLocation(caseId, {
+        lat,
+        lng,
+        location_source: "MANUAL_PIN",
+        subject_type: userRole === "family" ? "CAREGIVER_DEVICE" : "PATIENT",
+      });
+      setPickingPin(false);
+      loadWorkspace();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not save map pin coordinates");
+    }
+  }
 
   if (loading && !workspace) {
     return <div className="card p-8 text-center text-sm text-navy-900/50">Loading Patient Emergency Workspace…</div>;
@@ -184,21 +372,23 @@ function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole
   }
   if (!workspace) return null;
 
-  const isCompleted = workspace.emergency_case?.status === "COMPLETED";
-  const isCancelled = workspace.emergency_case?.status === "CANCELLED";
+  const c = workspace.emergency_case;
+  const latestUpdate = workspace.location_updates.length > 0 ? workspace.location_updates[0] : null;
+  const isCompleted = c.status === "COMPLETED";
+  const isCancelled = c.status === "CANCELLED";
   const canCancelEmergency = Boolean(workspace.can_cancel_emergency) && !isCompleted && !isCancelled;
 
-  async function handleDeleteEmergency() {
-    setDeletingCase(true);
+  async function handleCancelEmergency() {
+    setCancellingCase(true);
     setError(null);
     try {
-      await emergencyOrchApi.cancelEmergency(caseId, "Ended/deleted by Household Owner or Caregiver");
+      await emergencyOrchApi.cancelEmergency(caseId, "Cancelled by Household Owner or Caregiver");
       navigate(userRole === "family" ? "/family" : "/patient");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not delete emergency");
-      setConfirmDeleteCase(false);
+      setError(err instanceof ApiError ? err.message : "Could not cancel emergency");
+      setConfirmCancelCase(false);
     } finally {
-      setDeletingCase(false);
+      setCancellingCase(false);
     }
   }
 
@@ -222,84 +412,129 @@ function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole
           </button>
         </div>
       )}
-      <EmergencyWorkspaceHeader workspace={workspace} userRole={userRole} onRefresh={loadWorkspace} />
-      <div className="grid gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-7">
-          <HospitalCoordinationPanel key={workspace.emergency_case.id} workspace={workspace} onRefresh={loadWorkspace} />
-        </div>
-        <div className="lg:col-span-5 space-y-5">
-          <details className="card p-4">
-            <summary className="cursor-pointer font-semibold text-navy-900">Add an incident update</summary>
+
+      {/* A. Emergency Header (Patient Identity, 112 Notice, Browser Geolocation) */}
+      <EmergencyWorkspaceHeader
+        workspace={workspace}
+        userRole={userRole}
+        onRefresh={loadWorkspace}
+        pickingPin={pickingPin}
+        onTogglePickPin={() => setPickingPin((v) => !v)}
+        showManualLoc={showManualLoc}
+        onToggleManualLoc={(v) => setShowManualLoc((prev) => (v !== undefined ? v : !prev))}
+      />
+
+      {/* B. Full-Width Interactive Nearby Hospital Map */}
+      <EmergencyHospitalMap
+        patientLat={c.current_lat ?? null}
+        patientLng={c.current_lng ?? null}
+        accuracyMeters={latestUpdate?.accuracy_meters ?? null}
+        locationSource={workspace.location_source ?? latestUpdate?.location_source ?? null}
+        radiusKm={radiusKm}
+        hospitals={discovery?.hospitals || []}
+        selectedHospitalId={activeRouteHospitalId}
+        travel={travel}
+        pickingPin={pickingPin}
+        onSelectHospital={(hid) => setSelectedHospitalId(hid)}
+        onViewResources={(hid) => {
+          setHighlightedHospitalId(hid);
+        }}
+        onPickPin={handlePickPin}
+        onTogglePickPin={() => setPickingPin((v) => !v)}
+      />
+
+      {/* C & D. Nearby Hospitals, Operational Resources, Selected Route & Notify CTA */}
+      <HospitalCoordinationPanel
+        key={c.id}
+        workspace={workspace}
+        onRefresh={loadWorkspace}
+        discovery={discovery}
+        loadingHosp={loadingHosp}
+        discoveryError={discoveryError}
+        radiusKm={radiusKm}
+        onRadiusChange={setRadiusKm}
+        cityFilter={cityFilter}
+        onCityFilterChange={setCityFilter}
+        capabilityFilter={capabilityFilter}
+        onCapabilityFilterChange={setCapabilityFilter}
+        onRefreshDiscovery={() => void loadDiscovery()}
+        selectedHospitalId={selectedHospitalId}
+        onSelectHospital={(hid) => setSelectedHospitalId(hid)}
+        highlightedHospitalId={highlightedHospitalId}
+        travel={travel}
+        travelFailed={travelFailed}
+        onOpenManualLocation={() => setShowManualLoc(true)}
+        onTogglePickPin={() => setPickingPin((v) => !v)}
+        approvedCats={approvedCats}
+        approvedReportIds={approvedReportIds}
+      />
+
+      {/* E. AI Emergency Medical Brief (Evidence-Grounded Clinical Context) */}
+      <AiEmergencyMedicalBrief
+        caseId={caseId}
+        workspace={workspace}
+        aiCtx={aiCtx}
+        refreshing={refreshingAi}
+        refreshWarning={aiRefreshWarning}
+        onRefreshContext={handleRefreshAiContext}
+      />
+
+      {/* F. Optional Incident Update & Information-Sharing Settings */}
+      <div className="space-y-4">
+        <details className="card p-4">
+          <summary className="cursor-pointer font-semibold text-sm text-navy-900">
+            F. Optional Incident Update ({workspace.incidents.length} logged)
+          </summary>
+          <div className="pt-3">
             <IncidentReportingPanel workspace={workspace} onRefresh={loadWorkspace} />
-          </details>
-          <div className="card p-4 space-y-2.5 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="font-display text-sm font-bold text-navy-900">AI Medical Context Readiness</h3>
-                <p className="text-[11px] text-navy-900/55">
-                  Status: <strong>{aiCtx?.latest_task?.task_status || "PENDING"}</strong>
-                  {aiCtx?.current_draft ? ` · v${aiCtx.current_draft.version} (${aiCtx.current_draft.generation_mode})` : ""}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleRefreshAiContext}
-                disabled={refreshingAi}
-                className="btn-secondary text-[11px]"
-              >
-                {refreshingAi ? "Synthesizing…" : "Refresh Context"}
-              </button>
-            </div>
-            {(aiCtx?.current_draft?.structured_content?.section_e_missing_and_conflicting || aiCtx?.current_draft?.missing_and_conflicting || []).length > 0 && (
-              <div className="rounded bg-amber-50 border border-amber-200 p-2.5 space-y-1">
-                <p className="font-semibold text-amber-900 text-[11px]">Information Gaps Noted:</p>
-                {(aiCtx?.current_draft?.structured_content?.section_e_missing_and_conflicting || aiCtx?.current_draft?.missing_and_conflicting || []).map((m, idx) => (
-                  <p key={idx} className="text-[11px] text-amber-900">• {m.detail}</p>
-                ))}
-              </div>
-            )}
-            <p className="text-[10px] text-navy-900/50">
-              AI context preparation supports clinician handover without making medical or dispatch decisions.
-            </p>
           </div>
-          <SummaryCard s={workspace.emergency_case.ai_summary} />
-        </div>
+        </details>
+        <EmergencySharingSettingsCard
+          workspace={workspace}
+          approvedCats={approvedCats}
+          onApprovedCatsChange={setApprovedCats}
+          approvedReportIds={approvedReportIds}
+          onApprovedReportIdsChange={setApprovedReportIds}
+          onRefresh={loadWorkspace}
+        />
       </div>
+
+      {/* G & H. Receiving Confirmation, Progress Milestones & Expandable Technical Audit Activity */}
       <ReceivingTravelTimelinePanel workspace={workspace} />
 
-      {/* End of Emergency: Owner / Caregiver Cancel or Delete Control */}
+      {/* I. Cancel Emergency (Preserves Historical Audit Records) */}
       {canCancelEmergency && (
         <div className="card border-rose-200 bg-rose-50/40 p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <h3 className="font-display text-sm font-bold text-rose-950">
-              End / Delete Emergency Request (Owner & Caregiver Control)
+              I. Cancel Emergency Request (Owner &amp; Caregiver Control)
             </h3>
             <p className="text-xs text-rose-900/75 max-w-2xl">
-              Cancel this active pre-arrival emergency, release any pending hospital holds, revoke emergency hospital data sharing, and return to your Family Workspace.
+              Cancel this active pre-arrival emergency, release any pending hospital holds, and revoke hospital emergency sharing. Historical audit logs and medical records remain preserved.
             </p>
           </div>
-          {!confirmDeleteCase ? (
+          {!confirmCancelCase ? (
             <button
               type="button"
-              onClick={() => setConfirmDeleteCase(true)}
+              onClick={() => setConfirmCancelCase(true)}
               className="btn-danger text-xs shrink-0"
             >
-              Delete Emergency
+              Cancel Emergency
             </button>
           ) : (
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                disabled={deletingCase}
-                onClick={handleDeleteEmergency}
+                disabled={cancellingCase}
+                onClick={handleCancelEmergency}
                 className="btn-danger text-xs"
               >
-                {deletingCase ? "Deleting…" : "Confirm Delete Emergency"}
+                {cancellingCase ? "Cancelling…" : "Confirm Cancel Emergency"}
               </button>
               <button
                 type="button"
-                disabled={deletingCase}
-                onClick={() => setConfirmDeleteCase(false)}
+                disabled={cancellingCase}
+                onClick={() => setConfirmCancelCase(false)}
                 className="btn-secondary text-xs"
               >
                 Keep Active

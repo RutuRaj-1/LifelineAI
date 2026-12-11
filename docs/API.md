@@ -196,3 +196,15 @@ CREATED ─▶ [INTAKE_IN_PROGRESS / COORDINATION_ACTIVE] ─▶ REFERRAL_IN_PRO
 
 `GET /api/health` returns the result of a bounded authenticated Firestore read, the configured project, database mode, local Ollama availability, embedding provider, storage readiness and background worker status. WebSocket connectivity is displayed separately.
 Append `?background=true` to the selected-report retry endpoint to queue reprocessing. The report response carries the background task state. The compatibility route remains synchronous when the query parameter is absent.
+
+## Emergency Map Discovery, Routing & Brief Extensions
+- `GET /api/emergency/{case_id}/hospital-discovery`: Supports optional `radius_km`, `city`, `capability`, `resource_type`, and `limit`. Evaluates `FUNCTIONAL`, `ACTIVE`, and `LIMITED` resources and returns per-hospital `verification_status`, `operational_status`, `last_verified_at`, `oxygen_units_usable`, `staffing_readiness`, `ranking_labels`, and resource breakdown (`occupied_count`, `active_holds`, `cleaning_count`, `maintenance_count`).
+- `GET /api/emergency/{case_id}/travel-estimate?hospital_id=...`: Computes coordinates-only routing via Geoapify (`GEOAPIFY_ROUTING`), configurable OSRM (`OSRM_ROUTING`), or Google Distance Matrix, returning `route_geometry` (`[lat, lng][]`), `routing_provider`, `calculated_at`, and `route_error`, or falling back honestly to `STRAIGHT_LINE_DISTANCE` / `UNAVAILABLE`.
+- `GET /api/emergency/{case_id}/workspace`: Returns `SUSPECTED`/`REPORTED`/`HISTORICAL`/`RESOLVED` clinical facts (with `clinical_status`), `STOPPED` medications (with `status`), active (non-`SUPERSEDED`) report references, and 10 granular emergency milestones (`SOS_CREATED` through `DOCTOR_ASSIGNED`).
+
+## Phase 02 Journey Tracking, Destination Switching & Hospital Incoming Map Extensions
+- `GET /api/emergency/{case_id}/journey`: Returns current bounded `journey` state (`NOT_STARTED`, `TRAVELLING`, `APPROACHING`, `LOCATION_STALE`, `TRACKING_PAUSED`, `ARRIVAL_REPORTED`, `ARRIVAL_CONFIRMED`, `CANCELLED`, `ENDED`) and sharing authorization flags.
+- `POST /api/emergency/{case_id}/journey/start`: Idempotent "Notify Hospital & Start Journey" endpoint (supports `switch_hospital=true` to cancel prior active pre-arrival referrals, release temporary holds, revoke prior grants, and notify the new hospital cleanly).
+- `POST /api/emergency/{case_id}/journey/pause`, `/resume`, `/report-arrival`: Pauses/resumes device location sharing (`TRACKING_PAUSED` immediately stops hospital coordinate visibility) or records self-reported entrance arrival without bypassing hospital reception confirmation.
+- `PATCH /api/emergency/{case_id}/location`: Supports `client_timestamp_ms` and `journey_id` guards, server-side throttling, approaching proximity detection (`<= 250 m`), and explicit `SIMULATED_DEMO` source tagging.
+- `GET /api/hospital/cases/{case_id}/journey`: Hospital-scoped (`REFERRAL_REVIEW`) incoming journey telemetry returning coordinates strictly while `location_sharing_status == "ACTIVE"` for that hospital (`HTTP 403` for unrelated hospitals; coordinates withheld when paused/revoked).
