@@ -524,3 +524,47 @@ def test_grounded_paraphrase_validation_preserves_safety_and_qualifiers(monkeypa
     assert len(out["longitudinal_history"]) == 1
     assert len(out["allergies"]) == 1
     assert len(out["medications"]) == 1
+
+
+def test_password_login_accepts_linked_google_email_for_doctor(monkeypatch):
+    from fastapi import Request
+    from app.routers import auth as auth_router
+    from app.schemas import LoginIn
+    from app.security import hash_password
+
+    doc_user = SimpleNamespace(
+        id=13,
+        email="dr.junior@bharati-demo.org",
+        google_email="gaju34254@gmail.com",
+        full_name="Dr. Aarav Kulkarni (Demo Resident)",
+        role="doctor",
+        hospital_id=2,
+        password_hash=hash_password("ValidPass#123"),
+    )
+
+    class _LoginDb:
+        def __init__(self):
+            self.calls = 0
+
+        def query(self, model_or_col):
+            owner = model_or_col if isinstance(model_or_col, type) else getattr(model_or_col, "owner_model", model_or_col)
+            name = getattr(owner, "__name__", str(owner))
+            if name == "User":
+                self.calls += 1
+                # First query checks User.email == email_norm (not found); second checks User.google_email == email_norm (found)
+                return _FakeQuery([] if self.calls == 1 else [doc_user])
+            if name == "Doctor":
+                return _FakeQuery([SimpleNamespace(id=1, user_id=13, hospital_id=2, credential_status="VERIFIED")])
+            return _FakeQuery([])
+
+    monkeypatch.setattr(auth_router.institution_access_service if hasattr(auth_router, "institution_access_service") else __import__("app.services.institution_access_service", fromlist=["get_any_staff_membership"]), "get_any_staff_membership", lambda db, u: None, raising=False)
+    from app.services import institution_access_service
+    monkeypatch.setattr(institution_access_service, "get_any_staff_membership", lambda db, u: SimpleNamespace(hospital_id=2, staff_role="DOCTOR", membership_status="ACTIVE"))
+    monkeypatch.setattr(institution_access_service, "get_user_hospital_permissions", lambda db, u: ["CLINICAL_CASE_READ"])
+
+    req = Request({"type": "http", "client": ("127.0.0.1", 12345), "headers": []})
+    res = auth_router.login(LoginIn(email="gaju34254@gmail.com", password="ValidPass#123"), req, _LoginDb())
+    assert res["user"]["role"] == "doctor"
+    assert res["user"]["google_email"] == "gaju34254@gmail.com"
+    assert res["user"]["doctor_id"] == 1
+    assert res["access_token"]

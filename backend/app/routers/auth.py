@@ -108,6 +108,8 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     _prune_and_check_rate_limit(rate_key)
 
     user = db.query(User).filter(User.email == email_norm).first()
+    if not user:
+        user = db.query(User).filter(User.google_email == email_norm).first()
     if not user or not verify_password(body.password, user.password_hash):
         _failed_login_attempts[rate_key].append(time.monotonic())
         raise HTTPException(401, "Incorrect e-mail or password")
@@ -157,6 +159,8 @@ def google_login(body: GoogleLoginIn, db: Session = Depends(get_db)):
     display_name = (decoded.get("name") or "").strip() or email_norm.split("@")[0]
 
     user = db.query(User).filter(User.email == email_norm).first()
+    if not user:
+        user = db.query(User).filter(User.google_email == email_norm).first()
     if not user:
         user = db.query(User).filter(User.google_email == email_norm).first()
     if not user and firebase_uid:
