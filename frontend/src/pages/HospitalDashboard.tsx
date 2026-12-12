@@ -1030,10 +1030,22 @@ function HospitalOperationsDashboard() {
                 { label: "Incoming Requests", val: commandSummary.incoming_requests_count, tone: "border-coral-300 bg-coral-50/40" },
                 { label: "Active Encounters", val: commandSummary.active_encounters_count, tone: "border-emerald-200 bg-emerald-50/40" },
               ].map((card) => (
-                <div key={card.label} className={`card h-full flex flex-col justify-between p-3.5 border ${card.tone}`}>
+                <div key={card.label} className={`card h-full flex flex-col justify-between p-3.5 border overflow-hidden ${card.tone}`}>
                   <p className="text-[11px] font-bold uppercase tracking-wide text-navy-900/70 leading-snug">{card.label}</p>
-                  <p className="metric-value mt-1.5">{card.val ?? "Unknown"}</p>
-                  {card.sub && <p className="text-[10px] text-navy-900/55">{card.sub}</p>}
+                  <p
+                    className={`mt-1.5 ${
+                      typeof card.val === "number"
+                        ? "metric-value"
+                        : "text-sm sm:text-base font-bold text-amber-900 break-words leading-snug"
+                    }`}
+                  >
+                    {card.val ?? "Unknown"}
+                  </p>
+                  {card.sub && (
+                    <p className={`text-[10px] font-semibold mt-0.5 ${card.sub === "STALE" ? "text-amber-800" : "text-navy-900/60"}`}>
+                      {card.sub}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
