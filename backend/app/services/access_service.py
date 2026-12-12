@@ -637,6 +637,21 @@ def can_access_case(
             )
             if active_assign is not None:
                 return True
+            active_consult = (
+                db.query(SpecialistConsultationRequest.id)
+                .filter(
+                    SpecialistConsultationRequest.assigned_doctor_id == d.id,
+                    SpecialistConsultationRequest.patient_encounter_id.in_(enc_ids),
+                    SpecialistConsultationRequest.request_status.in_(
+                        ["ASSIGNED", "ACKNOWLEDGED", "CLARIFICATION_REQUIRED", "IN_PROGRESS"]
+                    ),
+                )
+                .first()
+                if enc_ids
+                else None
+            )
+            if active_consult is not None:
+                return True
         if has_active_case_grant(db, user, case.id):
             return True
         return False

@@ -51,6 +51,7 @@ PATTERNS = [
     ("CONDITIONS", r"documented|historical|diagnos\w*|symptom\w*|infection|illness|resolved|osteoporosis|irritation|constipation|pain|febrile|gastroenteritis|respiratory|thrombocytopenia|redness"),
 ]
 STANDALONE_ISO_DATE = re.compile(r"^(?:19|20)\d{2}-\d{2}-\d{2}$")
+INLINE_ISO_DATE_ROW = re.compile(r"^((?:19|20)\d{2}-\d{2}-\d{2})\s+(.+)$")
 TABLE_START_MARKERS = ("clinical timeline extract", "fictional source content")
 TABLE_STOP_MARKERS = ("documented context and current-status interpretation", "source and limitations", "synthetic demo record")
 DATED_LINE = re.compile(
@@ -164,6 +165,10 @@ def _extract_table_rows(pages: list[tuple[int | None, str]]) -> list[tuple[int |
                 _flush()
                 cur_date = line
                 cur_lines = []
+            elif (row_match := INLINE_ISO_DATE_ROW.fullmatch(line)):
+                _flush()
+                cur_date = row_match.group(1)
+                cur_lines = [row_match.group(2).strip()]
             elif cur_date:
                 cur_lines.append(line)
         _flush()
@@ -222,8 +227,18 @@ def extract_candidates(
         return False
 
     for page, text in pages:
+        in_table = False
         for line in text.splitlines():
             excerpt = line.strip()
+            low = excerpt.casefold()
+            if any(marker in low for marker in TABLE_START_MARKERS):
+                in_table = True
+                continue
+            if any(low.startswith(marker) for marker in TABLE_STOP_MARKERS):
+                in_table = False
+                continue
+            if in_table:
+                continue
             if not excerpt or len(excerpt) > 600 or ADMIN_TEXT.search(excerpt):
                 continue
             if detect_prompt_injection(excerpt):

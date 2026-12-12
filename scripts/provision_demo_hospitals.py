@@ -22,24 +22,42 @@ if str(ROOT / "backend") not in sys.path:
 
 from backend.app.db import SessionLocal  # noqa: E402
 from backend.app.models import (  # noqa: E402
+    ClinicalAssessment,
+    ClinicalHandover,
+    Doctor,
+    DoctorAssignment,
     Hospital,
     HospitalDepartment,
     HospitalOnboardingApplication,
     HospitalResource,
     HospitalStaffMembership,
+    SpecialistConsultationRequest,
     User,
 )
 from backend.app.schemas import (  # noqa: E402
+    DoctorCredentialSubmitIn,
     HospitalApplicationCreateIn,
     PhysicalUnitCreateIn,
     RoomCreateIn,
+    StaffInvitationAcceptIn,
+    StaffInvitationCreateIn,
     WardCreateIn,
 )
 from backend.app.services import (  # noqa: E402
+    hospital_staff_service,
     institution_onboarding_service,
     physical_resource_service,
     resource_service,
 )
+
+ALLOWED_DOCTOR_DESIGNATIONS = {
+    "JUNIOR_DOCTOR",
+    "SENIOR_DOCTOR",
+    "ATTENDING_PHYSICIAN",
+    "SPECIALIST",
+    "EMERGENCY_PHYSICIAN",
+    "CONSULTANT",
+}
 
 
 def validate_manifest(data: dict[str, Any]) -> dict[str, Any]:
@@ -58,6 +76,32 @@ def validate_manifest(data: dict[str, Any]) -> dict[str, Any]:
         lng = float(h["lng"])
         if not (-90 <= lat <= 90 and -180 <= lng <= 180) or (lat == 0 and lng == 0):
             raise ValueError(f"{hosp_key} coordinates ({lat}, {lng}) are invalid.")
+
+    doctors = data.get("doctors")
+    if doctors is not None:
+        if not isinstance(doctors, list) or not doctors:
+            raise ValueError("'doctors' when provided must be a non-empty list.")
+        seen_emails: set[str] = set()
+        for idx, doc_cfg in enumerate(doctors):
+            for field in ("full_name", "email", "hospital_key", "specialty", "professional_designation"):
+                val = doc_cfg.get(field)
+                if val is None or (isinstance(val, str) and (not val.strip() or "_" * 4 in val)):
+                    raise ValueError(f"doctors[{idx}].{field} must be explicitly configured (placeholders disallowed).")
+            hk = str(doc_cfg["hospital_key"]).strip().lower()
+            if hk not in ("siddhi", "bharati"):
+                raise ValueError(f"doctors[{idx}].hospital_key must be 'siddhi' or 'bharati', got '{hk}'.")
+            em = str(doc_cfg["email"]).strip().lower()
+            if "@" not in em or em in seen_emails:
+                raise ValueError(f"doctors[{idx}].email '{em}' is invalid or duplicate.")
+            seen_emails.add(em)
+            g_em = doc_cfg.get("google_email")
+            if g_em is not None:
+                g_str = str(g_em).strip().lower()
+                if not g_str or "_" * 4 in g_str or "@" not in g_str:
+                    raise ValueError(f"doctors[{idx}].google_email must be valid when provided (placeholders disallowed).")
+            desig = str(doc_cfg["professional_designation"]).strip().upper()
+            if desig not in ALLOWED_DOCTOR_DESIGNATIONS:
+                raise ValueError(f"doctors[{idx}].professional_designation '{desig}' unsupported.")
     return data
 
 
@@ -335,6 +379,170 @@ def plan_or_apply(manifest: dict[str, Any], *, apply: bool = False) -> dict[str,
             entry["hospital_id"] = existing_h.id
             entry["created_units"] = created_units
             report["hospitals"][hosp_key] = entry
+
+        # Optional Two-Doctor Roster Provisioning (Dr. Priyansh Kanani, Dr. Rishi Patel, etc.)
+        doctors_cfg = manifest.get("doctors") or []
+        if doctors_cfg:
+            report["doctors"] = []
+            configured_emails = {str(d["email"]).strip().lower() for d in doctors_cfg}
+            configured_google = {
+                str(d["google_email"]).strip().lower()
+                for d in doctors_cfg
+                if d.get("google_email")
+            }
+
+            for doc_cfg in doctors_cfg:
+                doc_email = str(doc_cfg["email"]).strip().lower()
+                g_email = str(doc_cfg["google_email"]).strip().lower() if doc_cfg.get("google_email") else None
+                hosp_key = str(doc_cfg["hospital_key"]).strip().lower()
+                target_h_info = report["hospitals"].get(hosp_key, {})
+                target_h_name = target_h_info.get("display_name")
+                target_h = db.query(Hospital).filter(Hospital.name == target_h_name).first() if target_h_name else None
+                doc_user = (
+                    db.query(User).filter(User.email == doc_email).first()
+                    or (db.query(User).filter(User.google_email == doc_email).first())
+                    or (db.query(User).filter(User.email == g_email).first() if g_email else None)
+                    or (db.query(User).filter(User.google_email == g_email).first() if g_email else None)
+                )
+                doc_row = db.query(Doctor).filter(Doctor.user_id == doc_user.id).first() if doc_user else None
+
+                doc_entry: dict[str, Any] = {
+                    "full_name": doc_cfg["full_name"],
+                    "email": doc_email,
+                    "google_email": g_email,
+                    "hospital_key": hosp_key,
+                    "hospital_id": target_h.id if target_h else None,
+                    "specialty": doc_cfg["specialty"],
+                    "professional_designation": doc_cfg["professional_designation"],
+                    "user_found": bool(doc_user),
+                    "existing_doctor_id": doc_row.id if doc_row else None,
+                }
+
+                if not apply:
+                    doc_entry["action"] = (
+                        "VERIFY_AND_UPDATE_ON_APPLY" if doc_row else "PROVISION_AND_VERIFY_ON_APPLY"
+                    )
+                    report["doctors"].append(doc_entry)
+                    continue
+
+                if not target_h:
+                    raise RuntimeError(f"Target hospital '{hosp_key}' not found while provisioning '{doc_email}'.")
+                if not doc_user:
+                    raise RuntimeError(
+                        f"Authorized doctor user '{doc_email}' not registered yet. Doctor must sign in/register before institutional linkage."
+                    )
+
+                if g_email and getattr(doc_user, "google_email", None) != g_email:
+                    doc_user.google_email = g_email
+                if doc_cfg["full_name"] and doc_user.full_name != doc_cfg["full_name"]:
+                    doc_user.full_name = doc_cfg["full_name"]
+
+                coord_email = manifest[hosp_key]["coordinator_email"].strip().lower()
+                coord_user = db.query(User).filter(User.email == coord_email).first() or admin_user
+
+                membership = (
+                    db.query(HospitalStaffMembership)
+                    .filter(
+                        HospitalStaffMembership.user_id == doc_user.id,
+                        HospitalStaffMembership.hospital_id == target_h.id,
+                    )
+                    .first()
+                )
+                if not membership:
+                    _, raw_tok = hospital_staff_service.create_staff_invitation(
+                        db,
+                        hospital=target_h,
+                        inviter=coord_user,
+                        payload=StaffInvitationCreateIn(
+                            email=doc_user.email,
+                            invited_full_name=doc_cfg["full_name"],
+                            staff_role="DOCTOR",
+                            specialty=doc_cfg["specialty"],
+                            qualification=doc_cfg.get("qualification", "MBBS"),
+                        ),
+                    )
+                    membership, _, _ = hospital_staff_service.accept_staff_invitation(
+                        db,
+                        payload=StaffInvitationAcceptIn(
+                            token=raw_tok,
+                            full_name=doc_cfg["full_name"],
+                            specialty=doc_cfg["specialty"],
+                        ),
+                        current_user=doc_user,
+                    )
+                    doc_row = db.query(Doctor).filter(Doctor.user_id == doc_user.id).first()
+
+                if doc_row:
+                    doc_row.specialty = doc_cfg["specialty"]
+                    doc_row.professional_designation = doc_cfg["professional_designation"].strip().upper()
+                    if doc_cfg.get("qualification"):
+                        doc_row.qualification = doc_cfg["qualification"]
+                    if doc_row.credential_status != "VERIFIED":
+                        cred = hospital_staff_service.submit_doctor_credential(
+                            db,
+                            doctor_user=doc_user,
+                            payload=DoctorCredentialSubmitIn(
+                                medical_registration_number=doc_cfg.get(
+                                    "medical_registration_number",
+                                    f"ACAD-REG-{doc_user.id}",
+                                ),
+                                issuing_council_or_authority="Academic Demonstration Medical Council",
+                                specialty=doc_cfg["specialty"],
+                                qualification=doc_cfg.get("qualification", "MBBS"),
+                                notes="Academic demonstration doctor configuration.",
+                            ),
+                        )
+                        hospital_staff_service.review_doctor_credential(
+                            db,
+                            credential_id=cred.id,
+                            admin_user=admin_user,
+                            action="VERIFY",
+                            notes="Verified for academic demonstration roster.",
+                        )
+                    db.commit()
+                    db.refresh(doc_row)
+
+                doc_entry["action"] = "PROVISIONED"
+                doc_entry["doctor_id"] = doc_row.id if doc_row else None
+                doc_entry["credential_status"] = doc_row.credential_status if doc_row else None
+                report["doctors"].append(doc_entry)
+
+            # Non-destructive cleanup inspection of old unreferenced demo doctors
+            if manifest.get("suspend_unreferenced_doctors"):
+                report["cleanup"] = []
+                all_docs = db.query(Doctor).all()
+                for d in all_docs:
+                    u = db.get(User, d.user_id) if d.user_id else None
+                    u_em = (u.email or "").lower() if u else ""
+                    u_gm = (getattr(u, "google_email", None) or "").lower() if u else ""
+                    if u_em in configured_emails or (u_gm and u_gm in configured_google):
+                        continue
+                    has_hist = (
+                        db.query(DoctorAssignment.id).filter(DoctorAssignment.doctor_id == d.id).first() is not None
+                        or db.query(ClinicalAssessment.id).filter(ClinicalAssessment.author_doctor_id == d.id).first() is not None
+                        or db.query(ClinicalHandover.id).filter(ClinicalHandover.approved_by_doctor_id == d.id).first() is not None
+                        or db.query(SpecialistConsultationRequest.id).filter(SpecialistConsultationRequest.assigned_doctor_id == d.id).first() is not None
+                    )
+                    if has_hist:
+                        report["cleanup"].append({"doctor_id": d.id, "email": u_em, "action": "PRESERVED_HAS_CLINICAL_HISTORY"})
+                    else:
+                        report["cleanup"].append({"doctor_id": d.id, "email": u_em, "action": "WOULD_SUSPEND" if not apply else "SUSPENDED"})
+                        if apply and u:
+                            mem = db.query(HospitalStaffMembership).filter(
+                                HospitalStaffMembership.user_id == u.id,
+                                HospitalStaffMembership.hospital_id == d.hospital_id,
+                                HospitalStaffMembership.membership_status == "ACTIVE",
+                            ).first()
+                            if mem:
+                                old_hosp = db.get(Hospital, mem.hospital_id)
+                                if old_hosp:
+                                    hospital_staff_service.suspend_staff_membership(
+                                        db,
+                                        hospital=old_hosp,
+                                        membership_id=mem.id,
+                                        actor_user=admin_user,
+                                        reason="Replaced by configured academic demonstration doctors (unreferenced prior test doctor).",
+                                    )
 
     return report
 

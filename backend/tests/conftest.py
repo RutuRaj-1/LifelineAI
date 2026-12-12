@@ -27,6 +27,7 @@ if CLOUD:
 
 OFFLINE_TESTS = {
     "test_config",
+    "test_doctor_six_agent_finalization",
     "test_document_task_publication",
     "test_emergency_phase01_reconstruction",
     "test_emergency_phase02_journey",

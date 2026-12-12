@@ -283,6 +283,22 @@ def create_assignment(
             "Concurrent conflicting clinical assignment detected for this doctor and encounter.",
         ) from exc
     db.refresh(assign)
+    if enc.emergency_case_id:
+        try:
+            from . import runner
+
+            runner.enqueue_case_intelligence(
+                enc.emergency_case_id,
+                workflow_path="PATH_E_DOCTOR_REVIEW",
+                operation_type="DOCTOR_REVIEW",
+                requesting_user_id=doc.user_id,
+                recipient_hospital_id=hospital.id,
+                consultation_request_id=consultation_request_id,
+                idempotency_key=f"doctor-assign:{assign.id}",
+            )
+        except Exception as exc:  # pragma: no cover - assignment commit must never block on AI queue
+            logger.warning("Failed to enqueue DoctorAgent brief for assignment %s: %s", assign.id, exc)
+
     _emit_assignment_ws(
         "DOCTOR_ASSIGNMENT_CREATED",
         hospital_id=hospital.id,
@@ -290,6 +306,11 @@ def create_assignment(
         doctor_user_id=doc.user_id,
         assignment_id=assign.id,
         case_id=enc.emergency_case_id,
+        extra={
+            "doctor_id": doc.id,
+            "assignment_type": assign.assignment_type,
+            "encounter_reference": enc.encounter_reference,
+        },
     )
     return assign
 

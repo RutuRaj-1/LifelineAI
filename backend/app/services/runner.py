@@ -12,8 +12,7 @@ from ..cache import cache_get, cache_set
 from ..config import get_settings
 from ..db import IntegrityError, SessionLocal
 from ..models import AiIntelligenceTask, EmergencyCase, User
-from . import access_service, document_tasks, emergency_sharing_service, longitudinal_summary, ops
-from .pipeline_services import DbServices, _in_db
+from . import access_service, document_tasks, emergency_sharing_service, longitudinal_summary, ops, pipeline_services
 
 log = logging.getLogger("lifeline.pipeline")
 _tasks: set[asyncio.Task] = set()
@@ -79,7 +78,7 @@ def get_pipeline():
     if _pipeline is None:
         s = get_settings()
         _pipeline = build_pipeline(
-            DbServices(),
+            pipeline_services.DbServices(),
             get_rag(),
             s.openai_api_key,
             s.openai_model,
@@ -160,10 +159,27 @@ async def execute_ai_task(task_id: int) -> None:
             "patient_id": t.patient_id,
             "consultation_request_id": t.consultation_request_id,
             "recipient_hospital_id": t.recipient_hospital_id,
+            "hospital_id": c.hospital_id if c else None,
             "requesting_user_id": t.requested_by_user_id,
             "purpose": t.purpose or t.operation_type,
-            "draft_type": "CONSULTATION_PACKET" if t.consultation_request_id else ("HOSPITAL_PREARRIVAL" if t.recipient_hospital_id else "EMERGENCY_CONTEXT"),
-            "summary_mode": "HOSPITAL_DETAILED_CASE_SUMMARY" if (t.recipient_hospital_id or t.operation_type in ("HOSPITAL_PREARRIVAL", "HOSPITAL_DETAILED_CASE_SUMMARY")) else "STANDARD",
+            "draft_type": (
+                "CONSULTATION_PACKET"
+                if t.consultation_request_id
+                else (
+                    "HOSPITAL_PREARRIVAL"
+                    if t.recipient_hospital_id
+                    else ("DOCTOR_REVIEW" if t.operation_type in ("DOCTOR_REVIEW", "DOCTOR_ASSIGNMENT") else "EMERGENCY_CONTEXT")
+                )
+            ),
+            "summary_mode": (
+                "HOSPITAL_DETAILED_CASE_SUMMARY"
+                if (
+                    t.recipient_hospital_id
+                    or t.workflow_path in ("PATH_E_DOCTOR_REVIEW", "PATH_F_CONSULTATION")
+                    or t.operation_type in ("HOSPITAL_PREARRIVAL", "HOSPITAL_DETAILED_CASE_SUMMARY", "DOCTOR_REVIEW", "DOCTOR_ASSIGNMENT", "CONSULTATION_PACKET")
+                )
+                else "STANDARD"
+            ),
             "emergency_type": c.emergency_type if c else "other",
             "symptoms": c.symptoms if c else "",
             "lat": c.current_lat if c else None,
@@ -174,7 +190,7 @@ async def execute_ai_task(task_id: int) -> None:
     state = None
     try:
         try:
-            state = await _in_db(load_and_start)
+            state = await pipeline_services._in_db(load_and_start)
         except IntegrityError:
             return
         if not state:
@@ -182,13 +198,13 @@ async def execute_ai_task(task_id: int) -> None:
         if isinstance(state, tuple):
             workflow, attempt = state
             result = await asyncio.wait_for(get_pipeline().run(workflow), timeout=40.0)
-            await _in_db(lambda db: longitudinal_summary.publish(db, task_id, attempt, result["longitudinal_summary"]))
+            await pipeline_services._in_db(lambda db: longitudinal_summary.publish(db, task_id, attempt, result["longitudinal_summary"]))
             return
         if "document_attempt" in state:
             principal = await asyncio.to_thread(document_tasks.execute, task_id, state["document_attempt"])
             if principal:
                 try:
-                    summary_task, created = await _in_db(lambda db: longitudinal_summary.request(db, *principal))
+                    summary_task, created = await pipeline_services._in_db(lambda db: longitudinal_summary.request(db, *principal))
                     if created:
                         spawn(execute_ai_task(summary_task.id))
                 except IntegrityError:
@@ -200,7 +216,7 @@ async def execute_ai_task(task_id: int) -> None:
                 t = db.get(AiIntelligenceTask, task_id)
                 if t and t.task_status == "COMPLETED":
                     t.agent_trace = list(final_state["agent_trace"])
-            await _in_db(sync_final_trace)
+            await pipeline_services._in_db(sync_final_trace)
     except Exception as exc:  # noqa: BLE001 - SOS/clinical flow remains unblocked; mark task FAILED honestly
         log.exception("AI task %s failed (%s)", task_id, type(exc).__name__)
 
@@ -225,7 +241,7 @@ async def execute_ai_task(task_id: int) -> None:
                 )
 
         try:
-            await _in_db(mark_failed)
+            await pipeline_services._in_db(mark_failed)
         except Exception:  # noqa: BLE001
             log.warning("Could not persist FAILED state for AI task %s", task_id)
 
@@ -236,6 +252,8 @@ def enqueue_case_intelligence(
     workflow_path: str = "PATH_A_SOS",
     operation_type: str = "SOS_CONTEXT",
     requesting_user_id: int | None = None,
+    recipient_hospital_id: int | None = None,
+    consultation_request_id: int | None = None,
     idempotency_key: str | None = None,
 ) -> int | None:
     """Creates an AiIntelligenceTask cleanly in QUEUED state and schedules execution non-blockingly."""
@@ -251,6 +269,8 @@ def enqueue_case_intelligence(
         t = AiIntelligenceTask(
             emergency_case_id=c.id,
             patient_id=c.patient_id,
+            consultation_request_id=consultation_request_id,
+            recipient_hospital_id=recipient_hospital_id,
             requested_by_user_id=requesting_user_id,
             operation_type=operation_type,
             workflow_path=workflow_path,
@@ -343,7 +363,7 @@ async def health_task_recovery_loop(interval_seconds=20):
     while True:
         await asyncio.sleep(interval_seconds)
         try:
-            for task_id in await _in_db(find_expired):
+            for task_id in await pipeline_services._in_db(find_expired):
                 spawn(execute_ai_task(task_id))
         except IntegrityError:
             continue

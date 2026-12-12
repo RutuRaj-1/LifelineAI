@@ -2819,10 +2819,47 @@ export interface AiContextDraftInfo {
   disclaimer?: string;
 }
 
+export interface SixAgentActivityItem {
+  agent: string;
+  role: string;
+  status: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+  duration_ms?: number | null;
+  detail: string;
+  input_categories: string[];
+  output_category: string;
+  passes: number;
+  generation_mode?: string | null;
+  validation_status?: string | null;
+  authorized_sources?: number | null;
+  preindexed_chunks?: number | null;
+  parallel_branch?: boolean;
+  evidence_gaps_detected?: string[];
+}
+
+export interface DoctorOverviewResponse {
+  doctor: DoctorSummary & {
+    credential_status?: string;
+    professional_designation?: string | null;
+  };
+  hospital_name?: string | null;
+  membership_status?: string | null;
+  metrics: {
+    assigned_patients: number;
+    active_encounters: number;
+    new_assignments: number;
+    pending_clinical_docs: number;
+    active_consultations: number;
+    completed_encounters: number;
+  };
+}
+
 export interface CaseAiContextResponse {
   emergency_case_id: number;
   latest_task: AiTaskInfo | null;
   current_draft: AiContextDraftInfo | null;
+  six_agent_activity?: SixAgentActivityItem[];
   legacy_summary?: Record<string, unknown> | null;
 }
 
@@ -2870,19 +2907,85 @@ export interface HospitalPrearrivalPacketResponse {
   readiness_posture: HospitalAiReadinessResponse;
   latest_task: AiTaskInfo | null;
   current_draft: AiContextDraftInfo | null;
+  six_agent_activity?: SixAgentActivityItem[];
 }
 
 export interface DoctorAiWorkspaceResponse {
   emergency_case_id: number;
   case_status: string;
+  generation_status?: string;
+  encounter?: {
+    id: number;
+    encounter_reference: string;
+    encounter_status: string;
+    reception_token?: string | null;
+    fee_status?: string | null;
+    bed_code?: string | null;
+    bed_name?: string | null;
+    ward_name?: string | null;
+    room_number?: string | null;
+    arrival_at?: string | null;
+  } | null;
+  active_assignment?: {
+    id: number;
+    assignment_type: string;
+    assignment_status: string;
+    assigned_at?: string | null;
+    acknowledged_at?: string | null;
+  } | null;
   patient: {
     id: number;
     full_name?: string | null;
     age?: number | null;
+    dob?: string | null;
     gender?: string | null;
     blood_group?: string | null;
   };
   ai_context: CaseAiContextResponse;
+  doctor_priority_groups?: {
+    immediate_handover: {
+      current_emergency?: Record<string, unknown>;
+      encounter_location?: Record<string, unknown> | null;
+      signed_assessments?: ClinicalAssessmentItem[];
+      critical_allergies?: EvidenceStatement[];
+      active_medications?: EvidenceStatement[];
+      significant_events?: EvidenceStatement[];
+    };
+    significant_historical: {
+      medical_history?: EvidenceStatement[];
+      investigation_findings?: EvidenceStatement[];
+      functional_care_requirements?: EvidenceStatement[];
+    };
+    detailed_supporting: {
+      stopped_or_historical_medications?: EvidenceStatement[];
+      prn_medications?: EvidenceStatement[];
+      previous_outcomes?: EvidenceStatement[];
+      missing_and_conflicting?: MissingConflictingItem[];
+      supporting_evidence_ids?: string[];
+    };
+  };
+  six_agent_activity?: SixAgentActivityItem[];
+  reports?: {
+    id: number;
+    title: string;
+    report_date?: string | null;
+    report_type?: string | null;
+    processing_status?: string | null;
+    extraction_method?: string | null;
+    page_count?: number | null;
+    download_path: string;
+  }[];
+  timeline_events?: {
+    id: number;
+    report_id: number;
+    event_type: string;
+    title: string;
+    clinical_status: string;
+    event_start_date?: string | null;
+    source_excerpt: string;
+    source_page?: number | null;
+    review_status?: string | null;
+  }[];
   previous_episodes: {
     id: number;
     emergency_type: string;
@@ -2911,6 +3014,10 @@ export interface DoctorAiWorkspaceResponse {
     handover_data: Record<string, unknown>;
   }[];
 }
+
+export const doctorOverviewApi = {
+  getOverview: () => api.get<DoctorOverviewResponse>("/doctor/overview"),
+};
 
 export const aiIntelApi = {
   generateContext: (data: {

@@ -4,6 +4,9 @@ import {
   ApiError,
   CaseDetail,
   ClinicalHandoverItem,
+  DoctorAiWorkspaceResponse,
+  DoctorOverviewResponse,
+  doctorOverviewApi,
   EligibleHospitalItem,
   IncidentReportItem,
   ReferralEligibilityResponse,
@@ -25,8 +28,9 @@ import StatusStepper from "../components/StatusStepper";
 import SummaryCard from "../components/SummaryCard";
 import ChecklistCard from "../components/ChecklistCard";
 import Banner from "../components/Banner";
+import AgentExecutionTracePanel from "../components/AgentExecutionTracePanel";
 import DoctorClinicalWorkspacePanel from "../components/doctor/DoctorClinicalWorkspacePanel";
-import AiMedicalIntelligencePanel from "../components/doctor/AiMedicalIntelligencePanel";
+import AiMedicalIntelligencePanel, { AiPanelSection } from "../components/doctor/AiMedicalIntelligencePanel";
 import {
   EmergencyStatusBadge,
   ReferralStatusBadge,
@@ -40,7 +44,10 @@ export default function DoctorDashboard() {
   const { me, refreshMe } = useAuth();
   const [cases, setCases] = useState<CaseDetail[]>([]);
   const [selected, setSelected] = useState<CaseDetail | null>(null);
-  const [activeTab, setActiveTab] = useState<DetailTab>("intake");
+  const [activeTab, setActiveTab] = useState<DetailTab>("summary");
+  const [aiSection, setAiSection] = useState<AiPanelSection>("quick");
+  const [workspaceMeta, setWorkspaceMeta] = useState<DoctorAiWorkspaceResponse | null>(null);
+  const [overview, setOverview] = useState<DoctorOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -136,7 +143,12 @@ export default function DoctorDashboard() {
   const [newFuInstructions, setNewFuInstructions] = useState("");
   const [addingFu, setAddingFu] = useState(false);
 
+  const loadOverview = useCallback(() => {
+    doctorOverviewApi.getOverview().then(setOverview).catch(() => {});
+  }, []);
+
   const refreshCases = useCallback(() => {
+    loadOverview();
     api.get<CaseDetail[]>("/doctor/cases")
       .then((rows) => {
         setCases(rows);
@@ -147,7 +159,7 @@ export default function DoctorDashboard() {
       })
       .catch((err) => setErrorMessage(err instanceof ApiError ? err.message : "Failed to load cases"))
       .finally(() => setLoading(false));
-  }, []);
+  }, [loadOverview]);
 
   const loadCaseDetails = useCallback((caseId: number) => {
     emergencyOrchApi.getIncidents(caseId).then(setIncidents).catch(() => setIncidents([]));
@@ -463,14 +475,17 @@ export default function DoctorDashboard() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-      {/* Top Banner */}
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-navy-900/10 pb-4">
+      {/* Top Banner (Section A: Doctor Identity & Hospital Affiliation) */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-navy-900/10 pb-4">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-navy-900">
-            Attending Physician & Emergency Coordination Console
+            Attending Physician &amp; Emergency Coordination Console
           </h1>
-          <p className="text-xs text-navy-900/60">
-            Pre-Emergency Intelligence · Evidence-Grounded Handover · Clinical Credential: <strong>{credStatus}</strong>
+          <p className="text-xs text-navy-900/60 mt-0.5">
+            {me?.full_name ? <strong>{me.full_name}</strong> : "Clinician"}
+            {overview?.doctor?.specialty ? ` · ${overview.doctor.specialty}` : ""}
+            {overview?.doctor?.professional_designation ? ` (${overview.doctor.professional_designation.replace(/_/g, " ")})` : ""}
+            {overview?.hospital_name ? ` · ${overview.hospital_name}` : ""} · Clinical Credential: <strong>{credStatus}</strong>
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -492,6 +507,25 @@ export default function DoctorDashboard() {
           )}
         </div>
       </div>
+
+      {/* Section B: Authoritative Clinical Overview Metrics */}
+      {overview && (
+        <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          {[
+            { label: "Assigned Patients", val: overview.metrics.assigned_patients, tone: "border-navy-900/10" },
+            { label: "Active Encounters", val: overview.metrics.active_encounters, tone: "border-teal-200 bg-teal-50/30" },
+            { label: "New Assignments", val: overview.metrics.new_assignments, tone: overview.metrics.new_assignments > 0 ? "border-amber-300 bg-amber-50/60" : "border-navy-900/10" },
+            { label: "Pending Docs / Sign-Off", val: overview.metrics.pending_clinical_docs, tone: "border-navy-900/10" },
+            { label: "Active Consultations", val: overview.metrics.active_consultations, tone: "border-indigo-200 bg-indigo-50/30" },
+            { label: "Completed Encounters", val: overview.metrics.completed_encounters, tone: "border-emerald-200 bg-emerald-50/30" },
+          ].map((m) => (
+            <div key={m.label} className={`card p-3 border ${m.tone}`}>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-navy-900/55">{m.label}</p>
+              <p className="font-display text-xl font-bold text-navy-900 mt-1">{m.val}</p>
+            </div>
+          ))}
+        </div>
+      )}
 
       {me?.membership_status && me.membership_status !== "ACTIVE" && (
         <div className="mb-4 rounded-lg border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900">
@@ -721,24 +755,43 @@ export default function DoctorDashboard() {
             {/* Navigation Tabs for Selected Case */}
             <nav className="flex flex-wrap gap-2 border-b border-navy-900/10 pb-2">
               {[
-                { id: "intake", label: `Live Intake & Field Reports (${incidents.length})` },
+                { id: "summary", section: "quick" as AiPanelSection, label: "Quick Brief & AI Intelligence" },
+                { id: "summary-detailed", section: "detailed" as AiPanelSection, label: "Detailed Case (A–K)" },
+                { id: "summary-agents", section: "agents" as AiPanelSection, label: "AI Agent Activity (6 Agents)" },
+                { id: "intake", label: `Live Intake (${incidents.length})` },
                 { id: "handover", label: `Clinical Handover ${handover ? `(v${handover.version})` : ""}` },
                 { id: "referrals", label: `Referral Dispatch (${caseReferrals.length})` },
-                { id: "summary", label: "AI Medical Intelligence & Health Vault" },
-                { id: "continuity", label: `Post-Emergency & Continuity ${outcome ? `(${outcome.disposition})` : ""}` },
-              ].map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => setActiveTab(t.id as DetailTab)}
-                  className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-                    activeTab === t.id
-                      ? "bg-teal-700 text-white shadow-sm"
-                      : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
+                { id: "continuity", label: `Outcomes & Continuity ${outcome ? `(${outcome.disposition})` : ""}` },
+              ].map((t) => {
+                const isSelected =
+                  t.id === "summary"
+                    ? activeTab === "summary" && aiSection !== "detailed" && aiSection !== "agents"
+                    : t.id === "summary-detailed"
+                    ? activeTab === "summary" && aiSection === "detailed"
+                    : t.id === "summary-agents"
+                    ? activeTab === "summary" && aiSection === "agents"
+                    : activeTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    onClick={() => {
+                      if (t.section) {
+                        setActiveTab("summary");
+                        setAiSection(t.section);
+                      } else {
+                        setActiveTab(t.id as DetailTab);
+                      }
+                    }}
+                    className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                      isSelected
+                        ? "bg-teal-700 text-white shadow-sm"
+                        : "bg-navy-900/5 text-navy-900/70 hover:bg-navy-900/10"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
             </nav>
 
             {/* Tab 1: Live Intake & Field Incident Reports */}
@@ -1195,8 +1248,18 @@ export default function DoctorDashboard() {
               <div className="space-y-5">
                 <AiMedicalIntelligencePanel
                   caseId={selected.id}
+                  initialSection={aiSection}
+                  onWorkspaceLoaded={setWorkspaceMeta}
                   onOpenHandoverTab={() => setActiveTab("handover")}
                 />
+                {workspaceMeta?.six_agent_activity && workspaceMeta.six_agent_activity.length > 0 && aiSection !== "agents" && (
+                  <AgentExecutionTracePanel
+                    agents={workspaceMeta.six_agent_activity}
+                    latestTask={workspaceMeta.ai_context.latest_task}
+                    generationStatus={workspaceMeta.generation_status}
+                    defaultExpanded={false}
+                  />
+                )}
                 <SummaryCard s={selected.ai_summary} />
                 {!!selected.checklist?.length && (
                   <ChecklistCard items={selected.checklist} onToggle={toggleChecklist} />

@@ -7,6 +7,8 @@ from ..db import FirestoreSession as Session
 
 from ..db import get_db
 from ..models import (
+    ClinicalAssessment,
+    ClinicalHandover,
     Doctor,
     DoctorAssignment,
     DoctorCredential,
@@ -133,6 +135,95 @@ def my_cases(
         return []
     cases = db.query(EmergencyCase).filter(or_(*conds)).order_by(EmergencyCase.created_at.desc()).all()
     return [case_dict(c, "doctor", detail=True) for c in cases]
+
+
+@router.get("/doctor/overview")
+def doctor_dashboard_overview(
+    user: User = Depends(require_roles("doctor")),
+    db: Session = Depends(get_db),
+):
+    """Authoritative Doctor Dashboard clinical overview counts and practitioner identity summary."""
+    membership = institution_access_service.get_any_staff_membership(db, user)
+    d = doctor_of(db, user)
+    if not d:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Doctor profile not found.")
+    hosp = db.get(Hospital, d.hospital_id) if d.hospital_id else None
+
+    assigns = db.query(DoctorAssignment).filter(DoctorAssignment.doctor_id == d.id).all()
+    consults = db.query(SpecialistConsultationRequest).filter(SpecialistConsultationRequest.assigned_doctor_id == d.id).all()
+
+    active_assigns = [a for a in assigns if a.assignment_status in ("REQUESTED", "ASSIGNED", "ACKNOWLEDGED", "IN_PROGRESS")]
+    new_assignments_count = sum(1 for a in assigns if a.assignment_status in ("REQUESTED", "ASSIGNED"))
+    active_consults_count = sum(
+        1 for c in consults if c.request_status in ("ASSIGNED", "ACKNOWLEDGED", "CLARIFICATION_REQUIRED", "IN_PROGRESS")
+    )
+
+    enc_ids = {a.patient_encounter_id for a in active_assigns if a.patient_encounter_id}
+    enc_ids.update(
+        c.patient_encounter_id
+        for c in consults
+        if c.request_status in ("ASSIGNED", "ACKNOWLEDGED", "CLARIFICATION_REQUIRED", "IN_PROGRESS") and c.patient_encounter_id
+    )
+    active_encs = (
+        db.query(PatientEncounter).filter(PatientEncounter.id.in_(list(enc_ids))).all()
+        if enc_ids
+        else []
+    )
+    active_encounters_count = sum(
+        1 for e in active_encs if e.encounter_status not in ("COMPLETED", "DISCHARGED", "TRANSFERRED", "CANCELLED")
+    )
+
+    all_doctor_enc_ids = {a.patient_encounter_id for a in assigns if a.patient_encounter_id} | {
+        c.patient_encounter_id for c in consults if c.patient_encounter_id
+    }
+    completed_encounters_count = 0
+    if all_doctor_enc_ids:
+        all_encs = db.query(PatientEncounter).filter(PatientEncounter.id.in_(list(all_doctor_enc_ids))).all()
+        completed_encounters_count = sum(
+            1 for e in all_encs if e.encounter_status in ("COMPLETED", "DISCHARGED", "TRANSFERRED")
+        )
+
+    case_ids = {e.emergency_case_id for e in active_encs if e.emergency_case_id}
+    if d.id:
+        for (cid,) in db.query(EmergencyCase.id).filter(EmergencyCase.doctor_id == d.id).all():
+            case_ids.add(cid)
+
+    pending_docs_count = 0
+    if case_ids:
+        pending_handovers = (
+            db.query(ClinicalHandover.id)
+            .filter(
+                ClinicalHandover.emergency_case_id.in_(list(case_ids)),
+                ClinicalHandover.status == "PENDING_REVIEW",
+            )
+            .count()
+        )
+        pending_assessments = (
+            db.query(ClinicalAssessment.id)
+            .filter(
+                ClinicalAssessment.patient_encounter_id.in_(list(enc_ids)),
+                ClinicalAssessment.author_doctor_id == d.id,
+                ClinicalAssessment.assessment_status == "DRAFT",
+            )
+            .count()
+            if enc_ids
+            else 0
+        )
+        pending_docs_count = pending_handovers + pending_assessments
+
+    return {
+        "doctor": doctor_dict(d),
+        "hospital_name": hosp.name if hosp else None,
+        "membership_status": membership.membership_status if membership else None,
+        "metrics": {
+            "assigned_patients": len(case_ids) or len(enc_ids),
+            "active_encounters": active_encounters_count,
+            "new_assignments": new_assignments_count,
+            "pending_clinical_docs": pending_docs_count,
+            "active_consultations": active_consults_count,
+            "completed_encounters": completed_encounters_count,
+        },
+    }
 
 
 @router.get("/doctor/credentials")

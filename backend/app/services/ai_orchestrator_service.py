@@ -35,6 +35,99 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+SIX_AGENT_METADATA: list[tuple[str, str]] = [
+    ("EmergencyAgent", "Emergency Circumstance & Chronology"),
+    ("MedicalAgent", "Authorized Patient Record Retrieval"),
+    ("SummaryAgent", "Evidence-Grounded Context Synthesis"),
+    ("HospitalAgent", "Hospital Operational Readiness Check"),
+    ("DoctorAgent", "Clinician Priority & Packet Preparation"),
+    ("NotificationAgent", "Verified Scoped Workflow Notifications"),
+]
+
+
+def _normalize_agent_status(raw: str | None, task_status: str | None = None) -> str:
+    val = (raw or "").strip().upper()
+    if val in ("SKIPPED", "SKIPPED_NO_RECIPIENTS", "NOT_REQUIRED"):
+        return "NOT_REQUIRED"
+    if val in ("COMPLETED", "PARTIAL", "FAILED", "FALLBACK", "BLOCKED", "RUNNING", "QUEUED"):
+        return val
+    if task_status in ("QUEUED", "RUNNING", "FAILED"):
+        return task_status
+    return "NOT_REQUIRED"
+
+
+def compute_six_agent_activity(
+    latest_task: AiIntelligenceTask | None,
+    current_draft: AiContextDraft | None = None,
+) -> list[dict]:
+    """Builds a grounded per-agent execution trace across all 6 agents from persisted task traces only."""
+    raw_trace = (latest_task.agent_trace or []) if latest_task else []
+    task_status = (latest_task.task_status or "").upper() if latest_task else None
+    workflow_path = (latest_task.workflow_path or "") if latest_task else ""
+
+    by_agent: dict[str, list[dict]] = {}
+    for entry in raw_trace:
+        if isinstance(entry, dict) and entry.get("agent"):
+            by_agent.setdefault(entry["agent"], []).append(entry)
+
+    out: list[dict] = []
+    for agent_name, role_label in SIX_AGENT_METADATA:
+        entries = by_agent.get(agent_name, [])
+        if entries:
+            latest = entries[-1]
+            total_ms = round(sum(float(e.get("duration_ms") or 0) for e in entries), 1)
+            out.append({
+                "agent": agent_name,
+                "role": role_label,
+                "status": _normalize_agent_status(latest.get("status"), task_status),
+                "started_at": entries[0].get("started_at"),
+                "completed_at": latest.get("completed_at"),
+                "duration_ms": total_ms,
+                "detail": latest.get("detail") or f"Executed {len(entries)} pass(es).",
+                "input_categories": latest.get("input_categories") or [],
+                "output_category": latest.get("output_category") or "",
+                "passes": len(entries),
+                "generation_mode": latest.get("generation_mode"),
+                "validation_status": latest.get("validation_status"),
+                "authorized_sources": latest.get("authorized_sources"),
+                "preindexed_chunks": latest.get("preindexed_chunks"),
+                "parallel_branch": bool(latest.get("parallel_branch")),
+                "evidence_gaps_detected": latest.get("evidence_gaps_detected") or [],
+            })
+        else:
+            # Grounded expectation for tasks without trace entries yet
+            expected_on_path = True
+            if agent_name == "HospitalAgent" and not (latest_task and latest_task.recipient_hospital_id) and workflow_path != "PATH_C_HOSPITAL_DISCOVERY":
+                expected_on_path = False
+            elif agent_name == "DoctorAgent" and workflow_path not in ("PATH_E_DOCTOR_REVIEW", "PATH_F_CONSULTATION"):
+                expected_on_path = False
+            elif agent_name in ("EmergencyAgent", "MedicalAgent", "SummaryAgent") and workflow_path == "PATH_C_HOSPITAL_DISCOVERY":
+                expected_on_path = False
+
+            status_val = "NOT_REQUIRED"
+            if expected_on_path and task_status in ("QUEUED", "RUNNING", "FAILED"):
+                status_val = task_status
+            out.append({
+                "agent": agent_name,
+                "role": role_label,
+                "status": status_val,
+                "started_at": None,
+                "completed_at": None,
+                "duration_ms": None,
+                "detail": (
+                    f"Task currently {task_status.lower()}."
+                    if status_val in ("QUEUED", "RUNNING")
+                    else ("Task failed prior to this agent." if status_val == "FAILED" else "Not invoked on this workflow path.")
+                ),
+                "input_categories": [],
+                "output_category": "",
+                "passes": 0,
+                "parallel_branch": False,
+                "evidence_gaps_detected": [],
+            })
+    return out
+
+
 def serialize_task(t: AiIntelligenceTask) -> dict:
     return {
         "id": t.id,
@@ -250,7 +343,11 @@ def generate_context_draft(
     db.expire_all()
     task = db.get(AiIntelligenceTask, task.id)
     draft = db.get(AiContextDraft, task.output_draft_id) if task and task.output_draft_id else None
-    return {"task": serialize_task(task), "draft": serialize_draft(draft) if draft else None}
+    return {
+        "task": serialize_task(task),
+        "draft": serialize_draft(draft) if draft else None,
+        "six_agent_activity": compute_six_agent_activity(task, draft),
+    }
 
 
 def get_case_ai_context(db: Session, case_id: int, user: User) -> dict:
@@ -304,6 +401,7 @@ def get_case_ai_context(db: Session, case_id: int, user: User) -> dict:
                     "emergency_case_id": case.id,
                     "latest_task": res["task"],
                     "current_draft": res["draft"],
+                    "six_agent_activity": res.get("six_agent_activity", []),
                     "legacy_summary": None,
                 }
             draft = pre_draft
@@ -339,8 +437,29 @@ def get_case_ai_context(db: Session, case_id: int, user: User) -> dict:
                         "emergency_case_id": case.id,
                         "latest_task": res["task"],
                         "current_draft": res["draft"],
+                        "six_agent_activity": res.get("six_agent_activity", []),
                         "legacy_summary": None,
                     }
+    elif user.role == "doctor":
+        draft = (
+            draft_q.filter(AiContextDraft.draft_type.in_(["DOCTOR_REVIEW", "CONSULTATION_PACKET"]))
+            .order_by(AiContextDraft.created_at.desc())
+            .first()
+        )
+        if not draft:
+            draft = (
+                draft_q.filter(AiContextDraft.draft_type != "HOSPITAL_PREARRIVAL")
+                .order_by(AiContextDraft.created_at.desc())
+                .first()
+            )
+        if not draft and case.hospital_id is not None:
+            doc_mem = institution_access_service.get_active_staff_membership(db, user)
+            if doc_mem and doc_mem.hospital_id == case.hospital_id:
+                draft = (
+                    draft_q.filter(AiContextDraft.draft_type == "HOSPITAL_PREARRIVAL")
+                    .order_by(AiContextDraft.created_at.desc())
+                    .first()
+                )
     else:
         draft = (
             draft_q.filter(AiContextDraft.draft_type != "HOSPITAL_PREARRIVAL")
@@ -380,6 +499,7 @@ def get_case_ai_context(db: Session, case_id: int, user: User) -> dict:
         "emergency_case_id": case.id,
         "latest_task": serialize_task(latest_task) if latest_task else None,
         "current_draft": draft_payload,
+        "six_agent_activity": compute_six_agent_activity(latest_task, draft) if not is_family_restricted else [],
         "legacy_summary": None if is_family_restricted else case.ai_summary,
     }
 

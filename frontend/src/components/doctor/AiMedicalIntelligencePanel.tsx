@@ -7,10 +7,22 @@ import {
   EvidenceSourceRef,
   EvidenceStatement,
 } from "../../lib/api";
+import AgentExecutionTracePanel from "../AgentExecutionTracePanel";
+
+export type AiPanelSection =
+  | "quick"
+  | "detailed"
+  | "timeline"
+  | "medications"
+  | "investigations"
+  | "documents"
+  | "agents";
 
 interface Props {
   caseId: number;
   onOpenHandoverTab?: () => void;
+  initialSection?: AiPanelSection;
+  onWorkspaceLoaded?: (ws: DoctorAiWorkspaceResponse) => void;
 }
 
 function VerificationTag({ category }: { category: string }) {
@@ -21,7 +33,7 @@ function VerificationTag({ category }: { category: string }) {
       ? "bg-indigo-50 text-indigo-800 border-indigo-200"
       : category === "AI_SYNTHESIZED_DRAFT"
       ? "bg-amber-50 text-amber-800 border-amber-200"
-      : category === "CONFLICTING"
+      : category === "CONFLICTING" || category === "SUSPECTED"
       ? "bg-rose-50 text-rose-800 border-rose-200"
       : "bg-slate-100 text-slate-700 border-slate-200";
   return (
@@ -92,13 +104,43 @@ function StatementList({
   );
 }
 
-export default function AiMedicalIntelligencePanel({ caseId, onOpenHandoverTab }: Props) {
+async function openAuthenticatedReport(downloadPath: string, filename?: string) {
+  const t = localStorage.getItem("ll_token");
+  const res = await fetch(downloadPath, {
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+  });
+  if (!res.ok) {
+    throw new Error(`Could not load document (${res.status})`);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const w = window.open(url, "_blank", "noopener,noreferrer");
+  if (!w) {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || "medical_report.pdf";
+    a.click();
+  }
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+export default function AiMedicalIntelligencePanel({
+  caseId,
+  onOpenHandoverTab,
+  initialSection = "quick",
+  onWorkspaceLoaded,
+}: Props) {
   const [workspace, setWorkspace] = useState<DoctorAiWorkspaceResponse | null>(null);
+  const [section, setSection] = useState<AiPanelSection>(initialSection);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [inspected, setInspected] = useState<EvidenceInspectionResponse | null>(null);
   const [inspectError, setInspectError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
 
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
@@ -106,12 +148,13 @@ export default function AiMedicalIntelligencePanel({ caseId, onOpenHandoverTab }
     try {
       const data = await aiIntelApi.getDoctorAiWorkspace(caseId);
       setWorkspace(data);
+      onWorkspaceLoaded?.(data);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not load AI medical intelligence workspace");
     } finally {
       setLoading(false);
     }
-  }, [caseId]);
+  }, [caseId, onWorkspaceLoaded]);
 
   useEffect(() => {
     loadWorkspace();
@@ -120,6 +163,8 @@ export default function AiMedicalIntelligencePanel({ caseId, onOpenHandoverTab }
   const draft = workspace?.ai_context.current_draft;
   const latestTask = workspace?.ai_context.latest_task;
   const content = draft?.structured_content;
+  const detailed = content?.hospital_detailed_summary;
+  const priority = workspace?.doctor_priority_groups;
 
   const refMap = useMemo(() => {
     const out: Record<string, EvidenceSourceRef> = {};
@@ -162,10 +207,23 @@ export default function AiMedicalIntelligencePanel({ caseId, onOpenHandoverTab }
   }
 
   const incident = content?.section_a_current_emergency;
+  const activeMeds = detailed?.F_medication_information?.active || [];
+  const stoppedMeds = detailed?.F_medication_information?.historical_or_stopped || [];
+  const prnMeds = detailed?.F_medication_information?.prn || [];
   const medAndAllergies = [
     ...(content?.section_d_medications_and_allergies?.allergies || []),
     ...(content?.section_d_medications_and_allergies?.medications || []),
     ...(content?.section_d_medications_and_allergies?.reconciled_medications || []),
+  ];
+
+  const sectionButtons: { id: AiPanelSection; label: string }[] = [
+    { id: "quick", label: "Quick Medical Brief" },
+    { id: "detailed", label: "Detailed Case Analysis (A–K)" },
+    { id: "timeline", label: `Medical Timeline (${workspace?.timeline_events?.length || 0})` },
+    { id: "medications", label: `Medications & Reactions (${workspace?.medications?.length || medAndAllergies.length})` },
+    { id: "investigations", label: `Investigations (${detailed?.H_relevant_investigation_findings?.length || 0})` },
+    { id: "documents", label: `Source Documents (${workspace?.reports?.length || 0})` },
+    { id: "agents", label: "AI Agent Activity (6 Agents)" },
   ];
 
   return (
@@ -176,8 +234,13 @@ export default function AiMedicalIntelligencePanel({ caseId, onOpenHandoverTab }
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="font-display text-base font-bold text-navy-900">
-                AI Medical Intelligence Workspace (Evidence-Grounded)
+                Clinical Intelligence & Evidence Workspace
               </h3>
+              {workspace?.generation_status && (
+                <span className="pill bg-navy-900/5 text-navy-900 text-[10px] font-bold">
+                  {workspace.generation_status.replace(/_/g, " ")}
+                </span>
+              )}
               {draft && (
                 <span className="pill bg-teal-100 text-teal-900 text-[10px] font-bold">
                   Draft v{draft.version} · {draft.generation_mode}
@@ -197,215 +260,395 @@ export default function AiMedicalIntelligencePanel({ caseId, onOpenHandoverTab }
             </div>
             <p className="text-[11px] text-navy-900/60 mt-0.5">
               Task Status: <strong>{latestTask?.task_status || "NOT_RUN"}</strong>
-              {latestTask?.agent_trace?.length
-                ? ` · Pipeline: ${latestTask.agent_trace.map((t) => t.agent).join(" → ")}`
+              {content?.generation_metadata?.model ? ` · Model: ${String(content.generation_metadata.model)}` : ""}
+              {workspace?.encounter
+                ? ` · Encounter ${workspace.encounter.encounter_reference}${
+                    workspace.encounter.bed_code ? ` · Bed ${workspace.encounter.bed_code}` : ""
+                  }`
                 : ""}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleGenerateContext}
-            disabled={generating}
-            className="btn-primary text-xs"
-          >
-            {generating ? "Synthesizing Context…" : draft ? "🔄 Refresh AI Context Draft" : "⚡ Generate Evidence Context"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleGenerateContext}
+              disabled={generating}
+              className="btn-primary text-xs"
+            >
+              {generating ? "Synthesizing Context…" : draft ? "🔄 Refresh Doctor AI Brief" : "⚡ Generate Evidence Context"}
+            </button>
+            {onOpenHandoverTab && (
+              <button type="button" onClick={onOpenHandoverTab} className="btn-secondary text-xs">
+                Open Handover Sign-Off →
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Section 10: Prominent Non-Diagnostic Disclaimer */}
+        {/* Non-Diagnostic Disclaimer */}
         <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950 font-medium">
           ⚠️ {content?.disclaimer || "AI-assisted information synthesis for clinical situational awareness only. Not a diagnosis, prescription, severity score, or clinical directive."}
+        </div>
+
+        {/* Section Sub-Navigation */}
+        <div className="flex flex-wrap gap-1.5 border-t border-navy-900/10 pt-2.5">
+          {sectionButtons.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              onClick={() => setSection(b.id)}
+              className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                section === b.id
+                  ? "bg-navy-900 text-white shadow-sm"
+                  : "bg-navy-900/5 text-navy-900/75 hover:bg-navy-900/10"
+              }`}
+            >
+              {b.label}
+            </button>
+          ))}
         </div>
 
         {error && <p className="text-coral-700 font-semibold">{error}</p>}
         {inspectError && <p className="text-coral-700 font-semibold">{inspectError}</p>}
       </div>
 
-      {/* Section 9: Missing or Conflicting Information Flags */}
-      {(content?.section_e_missing_and_conflicting || []).length > 0 && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-4 space-y-1.5 text-xs">
-          <h4 className="font-display text-sm font-bold text-rose-900">
-            9. Missing or Conflicting Information Flags
-          </h4>
-          {(content?.section_e_missing_and_conflicting || []).map((item, idx) => (
-            <p key={idx} className="text-rose-900">
-              • <strong>[{item.category}]</strong> {item.detail}
-            </p>
-          ))}
-        </div>
-      )}
+      {/* SECTION: QUICK MEDICAL BRIEF */}
+      {section === "quick" && (
+        <div className="space-y-4">
+          {/* Missing / Conflicting Warnings */}
+          {(content?.section_e_missing_and_conflicting || []).length > 0 && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-4 space-y-1.5 text-xs">
+              <h4 className="font-display text-sm font-bold text-rose-900">
+                Missing or Conflicting Information Flags
+              </h4>
+              {(content?.section_e_missing_and_conflicting || []).map((item, idx) => (
+                <p key={idx} className="text-rose-900">
+                  • <strong>[{item.category}]</strong> {item.detail}
+                </p>
+              ))}
+            </div>
+          )}
 
-      {/* Safety-Critical Allergies & Active Medications Snapshot */}
-      {workspace && (
-        <div className="card p-4 space-y-2.5 text-xs">
-          <h4 className="font-display text-sm font-bold text-navy-900">
-            Active Allergies & Prescriptions Snapshot
-          </h4>
-          <div className="flex flex-wrap gap-2">
-            {workspace.active_allergies.length > 0 ? (
-              workspace.active_allergies.map((a) => (
-                <span key={a.id} className="rounded bg-coral-100 border border-coral-300 px-2 py-0.5 text-[11px] font-bold text-coral-900">
-                  ALLERGY: {a.value}
-                </span>
-              ))
-            ) : (
-              <span className="text-navy-900/50 italic">No active allergy clinical facts recorded.</span>
+          {/* Top Priority Summary Card: Immediate Handover */}
+          <div className="card p-4 space-y-3 text-xs border-l-4 border-l-teal-600">
+            <div className="flex items-center justify-between border-b border-navy-900/10 pb-2">
+              <h4 className="font-display text-sm font-bold text-navy-900">
+                1. Immediate Handover Priority Brief
+              </h4>
+              <span className="text-[11px] text-navy-900/55">
+                Separated from historical &amp; unverified records
+              </span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded bg-navy-900/[0.02] p-3 border border-navy-900/10 space-y-1">
+                <p className="text-[10px] font-bold uppercase text-navy-900/60">Current Emergency Presentation</p>
+                <p className="font-semibold text-navy-900">
+                  {incident?.emergency_type || "—"} · {incident?.initial_symptoms || "No initial narrative recorded"}
+                </p>
+                {(incident?.incident_updates || []).slice(0, 3).map((u, idx) => (
+                  <p key={idx} className="text-[11px] text-navy-900/80">
+                    • [{u.reporter_type}] {u.statement}
+                  </p>
+                ))}
+              </div>
+              <div className="rounded bg-rose-50/50 p-3 border border-rose-200 space-y-1.5">
+                <p className="text-[10px] font-bold uppercase text-rose-900">Critical Allergies &amp; Risk Alerts</p>
+                {(priority?.immediate_handover?.critical_allergies || content?.section_d_medications_and_allergies?.allergies || []).length > 0 ? (
+                  (priority?.immediate_handover?.critical_allergies || content?.section_d_medications_and_allergies?.allergies || []).map((a, idx) => (
+                    <p key={idx} className="font-semibold text-rose-900">
+                      ⚠️ {a.statement}
+                    </p>
+                  ))
+                ) : (
+                  <p className="italic text-navy-900/50">No allergy clinical facts confirmed yet (absence ≠ no allergy).</p>
+                )}
+              </div>
+            </div>
+
+            {workspace && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="rounded border border-navy-900/10 p-3 space-y-1">
+                  <p className="text-[10px] font-bold uppercase text-navy-900/60">
+                    Active Medications ({activeMeds.length || workspace.medications.filter((m) => m.is_currently_active).length})
+                  </p>
+                  {activeMeds.length > 0 ? (
+                    activeMeds.map((m, idx) => <p key={idx}>• {m.statement}</p>)
+                  ) : workspace.medications.filter((m) => m.is_currently_active).length > 0 ? (
+                    workspace.medications
+                      .filter((m) => m.is_currently_active)
+                      .map((m) => (
+                        <p key={m.id}>
+                          • <strong>{m.medication_name}</strong> {m.dosage || ""} {m.frequency ? `(${m.frequency})` : ""}
+                        </p>
+                      ))
+                  ) : (
+                    <p className="italic text-navy-900/50">No active medications recorded.</p>
+                  )}
+                </div>
+                <div className="rounded border border-navy-900/10 p-3 space-y-1">
+                  <p className="text-[10px] font-bold uppercase text-navy-900/60">
+                    Bedside Assessments ({workspace.clinician_assessments.length}) &amp; Significant Events
+                  </p>
+                  {workspace.clinician_assessments.slice(0, 2).map((a) => (
+                    <p key={a.id}>
+                      • <strong>v{a.version} ({a.assessment_status}):</strong>{" "}
+                      {a.clinician_findings || a.examination_observations || a.assessment_notes || "Recorded"}
+                    </p>
+                  ))}
+                  {(priority?.immediate_handover?.significant_events || []).slice(0, 3).map((ev, idx) => (
+                    <p key={idx}>• {ev.statement}</p>
+                  ))}
+                  {!workspace.clinician_assessments.length && !(priority?.immediate_handover?.significant_events || []).length && (
+                    <p className="italic text-navy-900/50">Awaiting bedside assessment notes.</p>
+                  )}
+                </div>
+              </div>
             )}
           </div>
-          {workspace.medications.length > 0 && (
-            <div className="grid gap-1.5 sm:grid-cols-2 pt-1">
-              {workspace.medications.slice(0, 8).map((m) => (
-                <div key={m.id} className="rounded border border-navy-900/10 px-2.5 py-1.5 flex justify-between items-center">
-                  <span>
-                    <strong>{m.medication_name}</strong> {m.dosage || ""} {m.frequency ? `(${m.frequency})` : ""}
-                  </span>
-                  <span className={`text-[10px] font-bold ${m.is_currently_active ? "text-teal-700" : "text-amber-700"}`}>
-                    {m.is_currently_active ? "ACTIVE" : "HISTORICAL"}
-                  </span>
-                </div>
-              ))}
+
+          {content && (
+            <div className="grid gap-4 lg:grid-cols-2">
+              <StatementList
+                title="2. Significant Historical Context & Prior Episodes"
+                emptyText="No longitudinal history or prior emergency episodes recorded."
+                items={[
+                  ...(priority?.significant_historical?.medical_history || content.section_c_longitudinal_history || []),
+                  ...(content.section_b_previous_emergencies || []),
+                ]}
+                refMap={refMap}
+                onInspectRef={handleInspectRef}
+              />
+              <StatementList
+                title="3. Investigations & Functional Requirements"
+                emptyText="No explicit investigation or functional care notes recorded."
+                items={[
+                  ...(priority?.significant_historical?.investigation_findings || []),
+                  ...(priority?.significant_historical?.functional_care_requirements || []),
+                ]}
+                refMap={refMap}
+                onInspectRef={handleInspectRef}
+              />
             </div>
           )}
         </div>
       )}
 
-      {/* Sections 1, 2, 3, 4, 5: Evidence-Cited Synthesis Panels */}
-      {content ? (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <div className="card p-4 space-y-2.5 text-xs">
-            <h4 className="font-display text-sm font-bold text-navy-900">
-              1. Current Emergency Incident & Updates
-            </h4>
-            <p className="text-navy-900">
-              <strong>Type:</strong> {incident?.emergency_type || "—"} ·{" "}
-              <strong>Initial Symptoms:</strong> {incident?.initial_symptoms || "None recorded"}
-            </p>
-            {(incident?.incident_updates || []).length === 0 ? (
-              <p className="italic text-navy-900/50">No follow-up incident updates recorded yet.</p>
-            ) : (
-              <div className="space-y-2">
-                {(incident?.incident_updates || []).map((u, idx) => (
-                  <div key={idx} className="rounded border border-navy-900/10 bg-navy-900/[0.015] p-2 space-y-1">
-                    <div className="flex justify-between">
-                      <VerificationTag category={u.verification_category || "UNVERIFIED"} />
-                      <span className="text-[10px] text-navy-900/50">{u.reporter_type}</span>
+      {/* SECTION: DETAILED CASE ANALYSIS (A–K) */}
+      {section === "detailed" && (
+        <div className="space-y-4 text-xs">
+          {detailed ? (
+            <>
+              <div className="card p-4 space-y-2">
+                <h4 className="font-display text-sm font-bold text-navy-900">A. Patient Profile Overview</h4>
+                <p className="text-navy-900/85 leading-relaxed">{detailed.A_patient_profile_overview}</p>
+              </div>
+              <div className="card p-4 space-y-2">
+                <h4 className="font-display text-sm font-bold text-navy-900">B. Current Reported Incident (Separated from History)</h4>
+                <p className="text-navy-900">
+                  <strong>Emergency Type:</strong> {String(detailed.B_current_reported_incident?.emergency_type || "—")} ·{" "}
+                  <strong>Symptoms:</strong> {String(detailed.B_current_reported_incident?.reported_symptoms || "None recorded")}
+                </p>
+                {!!detailed.B_current_reported_incident?.historical_separation_note && (
+                  <p className="text-[11px] italic text-navy-900/60">
+                    {String(detailed.B_current_reported_incident.historical_separation_note)}
+                  </p>
+                )}
+              </div>
+              <div className="grid gap-4 lg:grid-cols-2">
+                <StatementList
+                  title="C. Detailed Documented Medical History"
+                  emptyText="No longitudinal history items recorded."
+                  items={detailed.C_detailed_documented_medical_history || []}
+                  refMap={refMap}
+                  onInspectRef={handleInspectRef}
+                />
+                <StatementList
+                  title="D. Significant Medical Events"
+                  emptyText="No significant hospital or clinical events recorded."
+                  items={detailed.D_significant_medical_events || []}
+                  refMap={refMap}
+                  onInspectRef={handleInspectRef}
+                />
+                <StatementList
+                  title="E. Reported Allergies & Reactions"
+                  emptyText="No allergies documented in current evidence."
+                  items={detailed.E_reported_allergies_and_reactions || []}
+                  refMap={refMap}
+                  onInspectRef={handleInspectRef}
+                />
+                <StatementList
+                  title="G. Functional & Care Requirements"
+                  emptyText="No functional or mobility assistance flags documented."
+                  items={detailed.G_functional_and_care_requirements || []}
+                  refMap={refMap}
+                  onInspectRef={handleInspectRef}
+                />
+                <StatementList
+                  title="H. Relevant Investigation Findings"
+                  emptyText="No structured investigation or lab findings extracted."
+                  items={detailed.H_relevant_investigation_findings || []}
+                  refMap={refMap}
+                  onInspectRef={handleInspectRef}
+                />
+                <StatementList
+                  title="I. Previous Approved Outcomes"
+                  emptyText="No previous emergency outcomes recorded."
+                  items={detailed.I_previous_approved_outcomes || []}
+                  refMap={refMap}
+                  onInspectRef={handleInspectRef}
+                />
+              </div>
+            </>
+          ) : (
+            <div className="card p-6 text-center text-navy-900/60">
+              Click <strong>Refresh Doctor AI Brief</strong> above to synthesize the complete Sections A–K Detailed Clinical Analysis for this encounter.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SECTION: MEDICAL TIMELINE */}
+      {section === "timeline" && (
+        <div className="card p-4 space-y-3 text-xs">
+          <h4 className="font-display text-sm font-bold text-navy-900">
+            Longitudinal Medical Timeline ({workspace?.timeline_events?.length || 0} chronological events)
+          </h4>
+          {workspace?.timeline_events && workspace.timeline_events.length > 0 ? (
+            <div className="space-y-2 border-l-2 border-teal-200 pl-3">
+              {workspace.timeline_events.map((ev) => (
+                <div key={ev.id} className="rounded border border-navy-900/10 bg-navy-900/[0.015] p-2.5 space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-navy-900">
+                      {ev.event_start_date || "Date unknown"} · {ev.title}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <VerificationTag category={ev.clinical_status || "DOCUMENTED"} />
+                      {ev.review_status && <VerificationTag category={ev.review_status} />}
                     </div>
-                    <p className="text-navy-900">{u.statement}</p>
-                    {u.source_ref_id && refMap[u.source_ref_id] && (
-                      <button
-                        type="button"
-                        onClick={() => handleInspectRef(refMap[u.source_ref_id!])}
-                        className="rounded border border-teal-300 bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-900"
-                      >
-                        🔍 Inspect {u.source_ref_id}
-                      </button>
-                    )}
+                  </div>
+                  <p className="text-navy-900/80">{ev.source_excerpt}</p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="italic text-navy-900/50">No longitudinal timeline events available for this patient.</p>
+          )}
+        </div>
+      )}
+
+      {/* SECTION: MEDICATIONS & REACTIONS */}
+      {section === "medications" && (
+        <div className="space-y-4 text-xs">
+          <StatementList
+            title="Allergies & Adverse Reactions"
+            emptyText="No allergies documented (absence does not confirm no allergy)."
+            items={detailed?.E_reported_allergies_and_reactions || content?.section_d_medications_and_allergies?.allergies || []}
+            refMap={refMap}
+            onInspectRef={handleInspectRef}
+          />
+          <div className="grid gap-4 lg:grid-cols-3">
+            <StatementList
+              title="Active Regular Medications"
+              emptyText="No active regular medications listed."
+              items={activeMeds}
+              refMap={refMap}
+              onInspectRef={handleInspectRef}
+            />
+            <StatementList
+              title="PRN / As-Needed Medications"
+              emptyText="No PRN medications listed."
+              items={prnMeds}
+              refMap={refMap}
+              onInspectRef={handleInspectRef}
+            />
+            <StatementList
+              title="Stopped / Historical Medications"
+              emptyText="No discontinued or historical medications recorded."
+              items={stoppedMeds}
+              refMap={refMap}
+              onInspectRef={handleInspectRef}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* SECTION: INVESTIGATIONS */}
+      {section === "investigations" && (
+        <StatementList
+          title="Documented Investigations, Labs & Vital Findings"
+          emptyText="No investigation findings retrieved yet."
+          items={detailed?.H_relevant_investigation_findings || []}
+          refMap={refMap}
+          onInspectRef={handleInspectRef}
+        />
+      )}
+
+      {/* SECTION: SOURCE DOCUMENTS */}
+      {section === "documents" && (
+        <div className="space-y-4 text-xs">
+          <div className="card p-4 space-y-2.5">
+            <h4 className="font-display text-sm font-bold text-navy-900">
+              Authorized Source Medical Reports ({workspace?.reports?.length || 0})
+            </h4>
+            {workspace?.reports && workspace.reports.length > 0 ? (
+              <div className="divide-y divide-navy-900/10 rounded border border-navy-900/10">
+                {workspace.reports.map((r) => (
+                  <div key={r.id} className="p-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-navy-900">
+                        RPT-{r.id} · {r.title}
+                      </p>
+                      <p className="text-[11px] text-navy-900/55">
+                        {r.report_date || "Undated"} · {r.report_type || "REPORT"} ·{" "}
+                        {r.extraction_method || "OCR/Text"} · {r.page_count || 1} page(s)
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openAuthenticatedReport(r.download_path, `${r.title}.pdf`).catch((e) => setError(e.message))}
+                      className="btn-secondary text-[11px]"
+                    >
+                      📄 Open Source PDF
+                    </button>
                   </div>
                 ))}
               </div>
-            )}
-          </div>
-
-          <StatementList
-            title="2. Previous Emergency Episodes"
-            emptyText="No prior emergency episodes found for this patient."
-            items={content.section_b_previous_emergencies || []}
-            refMap={refMap}
-            onInspectRef={handleInspectRef}
-          />
-          <StatementList
-            title="3. Documented Longitudinal History & OCR Reports"
-            emptyText="No longitudinal records indexed yet."
-            items={content.section_c_longitudinal_history || []}
-            refMap={refMap}
-            onInspectRef={handleInspectRef}
-          />
-          <StatementList
-            title="4. Medications, Allergies & Contraindication Signals"
-            emptyText="No medication or allergy context extracted."
-            items={medAndAllergies}
-            refMap={refMap}
-            onInspectRef={handleInspectRef}
-          />
-        </div>
-      ) : (
-        <div className="card p-5 text-center text-xs text-navy-900/60">
-          No evidence-grounded AI draft generated yet for this case. Click &quot;Generate Evidence Context&quot; above.
-        </div>
-      )}
-
-      {/* Section 5: Clickable All-Evidence Sources Index */}
-      {(content?.section_f_evidence_references || []).length > 0 && (
-        <div className="card p-4 space-y-2 text-xs">
-          <h4 className="font-display text-sm font-bold text-navy-900">
-            5. Grounded Evidence Citations (Click to Inspect Original Record)
-          </h4>
-          <div className="flex flex-wrap gap-2">
-            {(content?.section_f_evidence_references || []).map((ref) => (
-              <button
-                key={ref.source_ref_id}
-                type="button"
-                onClick={() => handleInspectRef(ref)}
-                className="rounded border border-navy-900/15 bg-white px-2.5 py-1 text-[11px] font-semibold text-navy-900 hover:border-teal-500 hover:bg-teal-50/40"
-              >
-                🔍 {ref.source_ref_id} · {ref.title}
-                {ref.page_number ? ` (p.${ref.page_number})` : ""}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Sections 6 & 7: Clinician Assessments & Handover Approval Gate */}
-      {workspace && (
-        <div className="grid gap-4 lg:grid-cols-2 text-xs">
-          <div className="card p-4 space-y-2">
-            <h4 className="font-display text-sm font-bold text-navy-900">
-              6. Recorded Clinician Assessments ({workspace.clinician_assessments.length})
-            </h4>
-            {workspace.clinician_assessments.length === 0 ? (
-              <p className="italic text-navy-900/50">No clinician encounter assessments recorded yet.</p>
             ) : (
-              workspace.clinician_assessments.map((a) => (
-                <div key={a.id} className="rounded border border-navy-900/10 p-2.5 space-y-1">
-                  <div className="flex justify-between font-semibold">
-                    <span>v{a.version} · {a.assessment_status}</span>
-                    <span>{a.signed_at ? "Signed" : "Draft"}</span>
-                  </div>
-                  <p className="text-navy-900/80">{a.clinician_findings || a.examination_observations || a.assessment_notes || "Assessment recorded"}</p>
-                </div>
-              ))
+              <p className="italic text-navy-900/50">No uploaded medical source documents available.</p>
             )}
           </div>
 
-          <div className="card p-4 space-y-2">
-            <div className="flex items-center justify-between">
+          {(content?.section_f_evidence_references || []).length > 0 && (
+            <div className="card p-4 space-y-2">
               <h4 className="font-display text-sm font-bold text-navy-900">
-                7 & 10. Draft Handover & Physician Approval Gate
+                Grounded Evidence Citations (Inspect Excerpt)
               </h4>
-              {onOpenHandoverTab && (
-                <button type="button" onClick={onOpenHandoverTab} className="text-teal-700 font-semibold hover:underline">
-                  Open Handover Sign-Off →
-                </button>
-              )}
+              <div className="flex flex-wrap gap-2">
+                {(content?.section_f_evidence_references || []).map((ref) => (
+                  <button
+                    key={ref.source_ref_id}
+                    type="button"
+                    onClick={() => handleInspectRef(ref)}
+                    className="rounded border border-navy-900/15 bg-white px-2.5 py-1 text-[11px] font-semibold text-navy-900 hover:border-teal-500 hover:bg-teal-50/40"
+                  >
+                    🔍 {ref.source_ref_id} · {ref.title}
+                    {ref.page_number ? ` (p.${ref.page_number})` : ""}
+                  </button>
+                ))}
+              </div>
             </div>
-            {workspace.handovers.length === 0 ? (
-              <p className="italic text-navy-900/50">No formal ClinicalHandover record drafted yet.</p>
-            ) : (
-              workspace.handovers.map((h) => (
-                <div key={h.id} className="rounded border border-navy-900/10 p-2.5 flex justify-between items-center">
-                  <span>Handover v{h.version}</span>
-                  <span className={`pill text-[10px] font-bold ${
-                    h.status === "APPROVED" ? "bg-teal-100 text-teal-900" :
-                    h.status === "REJECTED" ? "bg-rose-100 text-rose-900" : "bg-amber-100 text-amber-900"
-                  }`}>
-                    {h.status}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
+          )}
         </div>
+      )}
+
+      {/* SECTION: SIX-AGENT AI ACTIVITY */}
+      {section === "agents" && (
+        <AgentExecutionTracePanel
+          agents={workspace?.six_agent_activity || workspace?.ai_context.six_agent_activity || []}
+          latestTask={latestTask}
+          generationStatus={workspace?.generation_status}
+          defaultExpanded={true}
+        />
       )}
 
       {/* Evidence Source Inspector Modal */}
@@ -430,9 +673,13 @@ export default function AiMedicalIntelligencePanel({ caseId, onOpenHandoverTab }
             </div>
             <div className="flex justify-between items-center pt-1">
               {inspected.download_path ? (
-                <a href={inspected.download_path} target="_blank" rel="noreferrer" className="text-teal-700 font-semibold hover:underline">
-                  Download Original File ↗
-                </a>
+                <button
+                  type="button"
+                  onClick={() => openAuthenticatedReport(inspected.download_path!, `${inspected.title}.pdf`).catch((e) => setInspectError(e.message))}
+                  className="text-teal-700 font-semibold hover:underline"
+                >
+                  Open Original Document ↗
+                </button>
               ) : <span />}
               <button type="button" onClick={() => setInspected(null)} className="btn-primary text-xs">Close</button>
             </div>

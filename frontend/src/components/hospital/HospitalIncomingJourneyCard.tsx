@@ -8,6 +8,7 @@ import {
   ReferralItem,
 } from "../../lib/api";
 import { timeAgo, TYPE_LABEL } from "../../lib/format";
+import AgentExecutionTracePanel from "../AgentExecutionTracePanel";
 
 interface LiveIncomingMapProps {
   hospitalName?: string | null;
@@ -930,6 +931,15 @@ export function HospitalMedicalBriefModal({
                 {meta?.truncated != null && <div><strong>Output Truncated:</strong> {meta.truncated ? "Yes" : "No"}</div>}
               </div>
             </details>
+
+            {packet.six_agent_activity && packet.six_agent_activity.length > 0 && (
+              <AgentExecutionTracePanel
+                agents={packet.six_agent_activity}
+                latestTask={packet.latest_task}
+                defaultExpanded={false}
+                title="Six-Agent AI Execution Trace"
+              />
+            )}
           </div>
         ) : null}
       </div>

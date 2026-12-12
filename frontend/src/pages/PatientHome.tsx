@@ -34,6 +34,7 @@ import IncidentReportingPanel from "../components/emergency/IncidentReportingPan
 import HospitalCoordinationPanel, { EmergencySharingSettingsCard } from "../components/emergency/HospitalCoordinationPanel";
 import AiEmergencyMedicalBrief from "../components/emergency/AiEmergencyMedicalBrief";
 import ReceivingTravelTimelinePanel from "../components/emergency/ReceivingTravelTimelinePanel";
+import AgentExecutionTracePanel from "../components/AgentExecutionTracePanel";
 
 type Tab = "sos" | "vault" | "facts" | "timeline" | "reports" | "continuity" | "profile";
 const TYPES: EmergencyType[] = ["stroke", "cardiac", "trauma", "diabetic", "accident", "other"];
@@ -478,6 +479,15 @@ function EmergencyWorkspacePage({ caseId, userRole }: { caseId: number; userRole
         refreshWarning={aiRefreshWarning}
         onRefreshContext={handleRefreshAiContext}
       />
+
+      {aiCtx?.six_agent_activity && aiCtx.six_agent_activity.length > 0 && (
+        <AgentExecutionTracePanel
+          agents={aiCtx.six_agent_activity}
+          latestTask={aiCtx.latest_task}
+          defaultExpanded={false}
+          title="Case AI Agent Activity (6 Agents)"
+        />
+      )}
 
       {/* F. Optional Incident Update & Information-Sharing Settings */}
       <div className="space-y-4">

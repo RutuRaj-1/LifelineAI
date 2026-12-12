@@ -12,19 +12,22 @@ from ..db import get_db
 from ..models import (
     ClinicalAssessment,
     ClinicalHandover,
+    DoctorAssignment,
     EmergencyCase,
     MedicalReport,
     Patient,
     PatientClinicalFact,
     PatientEncounter,
+    PhysicalResourceUnit,
     PrescriptionRecord,
     SpecialistConsultationRequest,
     User,
 )
 from ..schemas import AiContextGenerateIn, AiTaskCancelIn
-from ..security import can_access_case, can_access_patient, current_user
+from ..security import can_access_case, can_access_patient, current_user, doctor_of
 from ..services import (
     ai_orchestrator_service,
+    document_intelligence,
     emergency_sharing_service,
     institution_access_service,
 )
@@ -199,6 +202,7 @@ def get_hospital_ai_prearrival_packet(
         "readiness_posture": readiness,
         "latest_task": ctx.get("latest_task"),
         "current_draft": ctx.get("current_draft"),
+        "six_agent_activity": ctx.get("six_agent_activity", []),
     }
 
 
@@ -242,12 +246,14 @@ def get_doctor_ai_workspace(
         .limit(20)
         .all()
     )
-    enc_ids = [
-        eid
-        for (eid,) in db.query(PatientEncounter.id)
-        .filter(PatientEncounter.emergency_case_id == case.id)
+    encounters = (
+        db.query(PatientEncounter)
+        .filter(PatientEncounter.emergency_case_id == case.id, PatientEncounter.encounter_status != "CANCELLED")
+        .order_by(PatientEncounter.created_at.desc())
         .all()
-    ]
+    )
+    active_enc = encounters[0] if encounters else None
+    enc_ids = [e.id for e in encounters]
     assessments = (
         db.query(ClinicalAssessment)
         .filter(ClinicalAssessment.patient_encounter_id.in_(enc_ids))
@@ -263,10 +269,83 @@ def get_doctor_ai_workspace(
         .limit(10)
         .all()
     )
+    reports = (
+        db.query(MedicalReport)
+        .filter(MedicalReport.patient_id == case.patient_id, MedicalReport.processing_status != "SUPERSEDED")
+        .order_by(MedicalReport.report_date.desc().nullslast(), MedicalReport.uploaded_at.desc())
+        .all()
+    )
+    timeline_events = document_intelligence.current_events(db, case.patient_id, reports)
+    timeline_events.sort(key=lambda ev: (ev.event_start_date or "", ev.id), reverse=True)
+
+    doc_row = doctor_of(db, user)
+    active_assignment = None
+    if doc_row and active_enc:
+        assign_row = (
+            db.query(DoctorAssignment)
+            .filter(
+                DoctorAssignment.patient_encounter_id == active_enc.id,
+                DoctorAssignment.doctor_id == doc_row.id,
+            )
+            .order_by(DoctorAssignment.created_at.desc())
+            .first()
+        )
+        if assign_row:
+            active_assignment = {
+                "id": assign_row.id,
+                "assignment_type": assign_row.assignment_type,
+                "assignment_status": assign_row.assignment_status,
+                "assigned_at": assign_row.assigned_at.isoformat() if assign_row.assigned_at else None,
+                "acknowledged_at": assign_row.acknowledged_at.isoformat() if assign_row.acknowledged_at else None,
+            }
+
+    bed = db.get(PhysicalResourceUnit, active_enc.current_bed_id) if active_enc and active_enc.current_bed_id else None
+    enc_payload = (
+        {
+            "id": active_enc.id,
+            "encounter_reference": active_enc.encounter_reference,
+            "encounter_status": active_enc.encounter_status,
+            "reception_token": getattr(active_enc, "reception_token", None),
+            "fee_status": getattr(active_enc, "fee_status", None),
+            "bed_code": bed.unit_code if bed else None,
+            "bed_name": bed.unit_name if bed else None,
+            "ward_name": active_enc.current_ward.ward_name if getattr(active_enc, "current_ward", None) else None,
+            "room_number": active_enc.current_room.room_number if getattr(active_enc, "current_room", None) else None,
+            "arrival_at": active_enc.arrival_at.isoformat() if active_enc.arrival_at else None,
+        }
+        if active_enc
+        else None
+    )
+
+    signed_assessment_dicts = [clinical_assessment_dict(a) for a in assessments if a.assessment_status == "SIGNED"]
+    structured_content = (ctx.get("current_draft") or {}).get("structured_content")
+    priority_groups = DoctorAgent._build_priority_groups(
+        structured_content,
+        {"encounter_location": enc_payload, "signed_assessments": signed_assessment_dicts},
+        (structured_content or {}).get("section_a_current_emergency"),
+    )
+
+    latest_task = ctx.get("latest_task")
+    cur_draft = ctx.get("current_draft")
+    if any(h.is_current_approved for h in handovers):
+        gen_status = "PHYSICIAN_REVIEWED"
+    elif latest_task and latest_task.get("task_status") in ("QUEUED", "RUNNING"):
+        gen_status = latest_task["task_status"]
+    elif latest_task and latest_task.get("task_status") == "FAILED" and not cur_draft:
+        gen_status = "FAILED"
+    elif cur_draft and cur_draft.get("generation_mode") == "DETERMINISTIC_FALLBACK":
+        gen_status = "DETERMINISTIC_FALLBACK"
+    elif cur_draft:
+        gen_status = "AVAILABLE" if cur_draft.get("validation_status") == "VALID" else "PARTIAL"
+    else:
+        gen_status = "PARTIAL"
 
     return {
         "emergency_case_id": case.id,
         "case_status": case.status,
+        "generation_status": gen_status,
+        "encounter": enc_payload,
+        "active_assignment": active_assignment,
         "patient": {
             "id": pat.id if pat else case.patient_id,
             "full_name": (pat.display_name or (pat_user.full_name if pat_user else None)) if pat else None,
@@ -276,6 +355,35 @@ def get_doctor_ai_workspace(
             "blood_group": pat.blood_group if pat else None,
         },
         "ai_context": ctx,
+        "doctor_priority_groups": priority_groups,
+        "six_agent_activity": ctx.get("six_agent_activity", []),
+        "reports": [
+            {
+                "id": r.id,
+                "title": r.title,
+                "report_date": r.report_date,
+                "report_type": r.report_type,
+                "processing_status": getattr(r, "processing_status", "PROCESSED"),
+                "extraction_method": getattr(r, "extraction_method", None),
+                "page_count": getattr(r, "page_count", None),
+                "download_path": f"/api/report/{r.id}/file",
+            }
+            for r in reports
+        ],
+        "timeline_events": [
+            {
+                "id": ev.id,
+                "report_id": ev.report_id,
+                "event_type": ev.event_type,
+                "title": ev.title,
+                "clinical_status": ev.clinical_status,
+                "event_start_date": ev.event_start_date,
+                "source_excerpt": ev.source_excerpt,
+                "source_page": ev.source_page,
+                "review_status": ev.review_status,
+            }
+            for ev in timeline_events[:40]
+        ],
         "previous_episodes": [
             {
                 "id": ep.id,
