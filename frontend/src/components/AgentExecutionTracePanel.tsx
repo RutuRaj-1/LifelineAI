@@ -11,13 +11,13 @@ interface Props {
 
 const STATUS_STYLE: Record<string, string> = {
   COMPLETED: "bg-emerald-100 text-emerald-900 border-emerald-300",
-  RUNNING: "bg-amber-100 text-amber-900 border-amber-300 animate-pulse",
+  RUNNING: "bg-amber-100 text-amber-900 border-amber-300",
   QUEUED: "bg-slate-100 text-slate-800 border-slate-300",
   FALLBACK: "bg-indigo-100 text-indigo-900 border-indigo-300",
   PARTIAL: "bg-amber-50 text-amber-900 border-amber-300",
   FAILED: "bg-rose-100 text-rose-900 border-rose-300",
   BLOCKED: "bg-rose-100 text-rose-900 border-rose-300",
-  NOT_REQUIRED: "bg-navy-900/5 text-navy-900/50 border-navy-900/10",
+  NOT_REQUIRED: "bg-navy-900/5 text-navy-900/70 border-navy-900/15",
 };
 
 export default function AgentExecutionTracePanel({
@@ -39,7 +39,7 @@ export default function AgentExecutionTracePanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h4 className="font-display text-sm font-bold text-navy-900">{title}</h4>
+            <h4 className="card-title">{title}</h4>
             {generationStatus && (
               <span className="rounded border border-teal-300 bg-teal-50 px-2 py-0.5 text-[10px] font-bold uppercase text-teal-900">
                 {generationStatus.replace(/_/g, " ")}
@@ -51,7 +51,7 @@ export default function AgentExecutionTracePanel({
               </span>
             )}
           </div>
-          <p className="text-[11px] text-navy-900/60 mt-0.5">
+          <p className="text-xs text-navy-900/70 mt-0.5 leading-relaxed">
             Active trace across 6 agents: {completedCount} completed
             {runningCount > 0 ? ` · ${runningCount} queued/running` : ""}
             {fallbackCount > 0 ? ` · ${fallbackCount} deterministic fallback` : ""}
@@ -69,14 +69,14 @@ export default function AgentExecutionTracePanel({
       </div>
 
       {/* Compact Horizontal Pipeline Overview Strip */}
-      <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6">
         {agents.map((ag) => (
           <div
             key={ag.agent}
-            className="rounded-lg border border-navy-900/10 bg-navy-900/[0.015] p-2 space-y-1"
+            className="rounded-xl border border-navy-900/10 bg-navy-900/[0.02] p-2.5 space-y-1.5"
           >
-            <div className="flex items-center justify-between gap-1">
-              <span className="font-bold text-[11px] text-navy-900 truncate">{ag.agent}</span>
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="font-bold text-xs text-navy-900 truncate">{ag.agent}</span>
               {ag.parallel_branch && (
                 <span className="rounded bg-teal-100 px-1 py-0.5 text-[9px] font-bold text-teal-800">
                   PARALLEL

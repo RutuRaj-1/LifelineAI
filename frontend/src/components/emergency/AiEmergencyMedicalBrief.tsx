@@ -95,11 +95,11 @@ export default function AiEmergencyMedicalBrief({
   const modelName = draft?.generation_mode === "CONFIGURED_LLM" ? "Ollama LLM" : "Deterministic Fallback";
 
   return (
-    <section aria-label="AI Emergency Medical Brief" className="card p-5 space-y-4 text-xs">
+    <section aria-label="AI Emergency Medical Brief" className="card p-5 sm:p-6 space-y-5 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-navy-900/10 pb-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-display text-lg font-bold text-navy-900">AI Emergency Medical Brief</h2>
+            <h2 className="section-title">AI Emergency Medical Brief</h2>
             <span className={`pill text-[11px] font-bold ${badge.tone}`}>{badge.label}</span>
             {draft && (
               <span className="pill bg-navy-900/5 text-navy-900 text-[11px] font-semibold">
@@ -140,7 +140,7 @@ export default function AiEmergencyMedicalBrief({
           {/* Current Incident Summary */}
           <div className="rounded-lg border border-navy-900/10 bg-slate-50/70 p-3 space-y-1">
             <p className="font-bold text-navy-900 uppercase tracking-wide text-[11px]">Reported Current Emergency</p>
-            <p className="text-navy-900">
+            <p className="medical-prose text-navy-900">
               {sc?.section_a_current_emergency?.initial_symptoms ||
                 workspace.emergency_case.symptoms ||
                 "No initial symptom description recorded."}
@@ -217,7 +217,7 @@ export default function AiEmergencyMedicalBrief({
               <ul className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
                 {history.map((item, i) => (
                   <li key={i} className="flex flex-wrap items-baseline justify-between gap-2 border-b border-navy-900/5 pb-1">
-                    <span className="text-navy-900">{item.statement}</span>
+                    <span className="medical-prose text-navy-900">{item.statement}</span>
                     <span className="shrink-0 text-[10px] text-navy-900/55">
                       {item.source_date ? `${item.source_date} · ` : ""}
                       {item.source_ref_ids.join(", ")}
@@ -248,12 +248,12 @@ export default function AiEmergencyMedicalBrief({
 
           {/* Missing & Unconfirmed Info */}
           {missing.length > 0 && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50/75 p-3 space-y-1">
-              <p className="font-bold text-amber-950 uppercase tracking-wide text-[11px]">
-                Missing or Unconfirmed Information
+            <div className="rounded-lg border border-amber-300 bg-amber-50/85 p-3.5 space-y-1.5">
+              <p className="font-bold text-amber-950 uppercase tracking-wide text-xs">
+                ⚠ Missing or Unconfirmed Information
               </p>
               {missing.map((m, idx) => (
-                <p key={idx} className="text-amber-950">
+                <p key={idx} className="medical-prose text-amber-950">
                   • <strong>{m.category}:</strong> {m.detail}
                 </p>
               ))}
@@ -325,7 +325,7 @@ export default function AiEmergencyMedicalBrief({
         </div>
       )}
 
-      <p className="text-[10px] text-navy-900/50">
+      <p className="text-xs text-navy-900/65 leading-relaxed">
         {sc?.disclaimer ||
           "AI-generated emergency context is informational support only and requires clinician verification."}
       </p>

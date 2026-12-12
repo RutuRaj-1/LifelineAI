@@ -57,25 +57,25 @@ function StatementList({
   onInspectRef: (ref: EvidenceSourceRef) => void;
 }) {
   return (
-    <div className="card p-4 space-y-2.5 text-xs">
-      <div className="flex items-center justify-between border-b border-navy-900/10 pb-2">
-        <h4 className="font-display text-sm font-bold text-navy-900">{title}</h4>
-        <span className="text-[11px] text-navy-900/50">{items.length} item(s)</span>
+    <div className="card p-4 sm:p-5 space-y-3 text-sm">
+      <div className="flex items-center justify-between border-b border-navy-900/10 pb-2.5">
+        <h4 className="card-title">{title}</h4>
+        <span className="text-xs font-medium text-navy-900/60 tabular-nums">{items.length} item(s)</span>
       </div>
       {items.length === 0 ? (
-        <p className="italic text-navy-900/50">{emptyText}</p>
+        <p className="italic text-xs text-navy-900/60">{emptyText}</p>
       ) : (
         <div className="space-y-2.5">
           {items.map((st, idx) => (
-            <div key={idx} className="rounded border border-navy-900/10 bg-navy-900/[0.015] p-2.5 space-y-1.5">
+            <div key={idx} className="rounded-lg border border-navy-900/10 bg-navy-900/[0.02] p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <VerificationTag category={st.evidence_category} />
                   <VerificationTag category={st.evidence_status} />
                 </div>
-                {st.source_date && <span className="text-[10px] text-navy-900/50">{st.source_date}</span>}
+                {st.source_date && <span className="text-[11px] font-medium text-navy-900/60">{st.source_date}</span>}
               </div>
-              <p className="text-navy-900 font-medium leading-relaxed">{st.statement}</p>
+              <p className="medical-prose font-medium text-navy-900">{st.statement}</p>
               {st.source_ref_ids && st.source_ref_ids.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
                   {st.source_ref_ids.map((refId) => {
@@ -86,7 +86,7 @@ function StatementList({
                         key={refId}
                         type="button"
                         onClick={() => onInspectRef(ref)}
-                        className="rounded border border-teal-300 bg-teal-50/70 px-2 py-0.5 text-[10px] font-semibold text-teal-900 hover:bg-teal-100"
+                        className="rounded-md border border-teal-300 bg-teal-50/75 px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100 transition-colors"
                       >
                         🔍 {ref.source_ref_id}
                         {ref.page_number ? ` p.${ref.page_number}` : ""}
@@ -286,21 +286,21 @@ export default function AiMedicalIntelligencePanel({
         </div>
 
         {/* Non-Diagnostic Disclaimer */}
-        <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950 font-medium">
+        <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 font-medium leading-relaxed">
           ⚠️ {content?.disclaimer || "AI-assisted information synthesis for clinical situational awareness only. Not a diagnosis, prescription, severity score, or clinical directive."}
         </div>
 
         {/* Section Sub-Navigation */}
-        <div className="flex flex-wrap gap-1.5 border-t border-navy-900/10 pt-2.5">
+        <div className="flex flex-wrap gap-2 border-t border-navy-900/10 pt-3">
           {sectionButtons.map((b) => (
             <button
               key={b.id}
               type="button"
               onClick={() => setSection(b.id)}
-              className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                 section === b.id
                   ? "bg-navy-900 text-white shadow-sm"
-                  : "bg-navy-900/5 text-navy-900/75 hover:bg-navy-900/10"
+                  : "bg-navy-900/5 text-navy-900/80 hover:bg-navy-900/10"
               }`}
             >
               {b.label}
@@ -317,12 +317,12 @@ export default function AiMedicalIntelligencePanel({
         <div className="space-y-4">
           {/* Missing / Conflicting Warnings */}
           {(content?.section_e_missing_and_conflicting || []).length > 0 && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-4 space-y-1.5 text-xs">
-              <h4 className="font-display text-sm font-bold text-rose-900">
-                Missing or Conflicting Information Flags
+            <div className="rounded-lg border border-rose-200 bg-rose-50/75 p-4 space-y-2 text-sm">
+              <h4 className="card-title text-rose-900">
+                ⚠ Missing or Conflicting Information Flags
               </h4>
               {(content?.section_e_missing_and_conflicting || []).map((item, idx) => (
-                <p key={idx} className="text-rose-900">
+                <p key={idx} className="medical-prose text-rose-900">
                   • <strong>[{item.category}]</strong> {item.detail}
                 </p>
               ))}
@@ -438,13 +438,13 @@ export default function AiMedicalIntelligencePanel({
         <div className="space-y-4 text-xs">
           {detailed ? (
             <>
-              <div className="card p-4 space-y-2">
-                <h4 className="font-display text-sm font-bold text-navy-900">A. Patient Profile Overview</h4>
-                <p className="text-navy-900/85 leading-relaxed">{detailed.A_patient_profile_overview}</p>
+              <div className="card p-4 sm:p-5 space-y-2.5">
+                <h4 className="card-title">A. Patient Profile Overview</h4>
+                <p className="medical-prose text-navy-900/90">{detailed.A_patient_profile_overview}</p>
               </div>
-              <div className="card p-4 space-y-2">
-                <h4 className="font-display text-sm font-bold text-navy-900">B. Current Reported Incident (Separated from History)</h4>
-                <p className="text-navy-900">
+              <div className="card p-4 sm:p-5 space-y-2.5">
+                <h4 className="card-title">B. Current Reported Incident (Separated from History)</h4>
+                <p className="medical-prose text-navy-900">
                   <strong>Emergency Type:</strong> {String(detailed.B_current_reported_incident?.emergency_type || "—")} ·{" "}
                   <strong>Symptoms:</strong> {String(detailed.B_current_reported_incident?.reported_symptoms || "None recorded")}
                 </p>
@@ -509,14 +509,14 @@ export default function AiMedicalIntelligencePanel({
 
       {/* SECTION: MEDICAL TIMELINE */}
       {section === "timeline" && (
-        <div className="card p-4 space-y-3 text-xs">
-          <h4 className="font-display text-sm font-bold text-navy-900">
+        <div className="card p-4 sm:p-5 space-y-3 text-sm">
+          <h4 className="card-title">
             Longitudinal Medical Timeline ({workspace?.timeline_events?.length || 0} chronological events)
           </h4>
           {workspace?.timeline_events && workspace.timeline_events.length > 0 ? (
-            <div className="space-y-2 border-l-2 border-teal-200 pl-3">
+            <div className="space-y-2.5 border-l-2 border-teal-200 pl-3.5">
               {workspace.timeline_events.map((ev) => (
-                <div key={ev.id} className="rounded border border-navy-900/10 bg-navy-900/[0.015] p-2.5 space-y-1">
+                <div key={ev.id} className="rounded-lg border border-navy-900/10 bg-navy-900/[0.02] p-3 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-bold text-navy-900">
                       {ev.event_start_date || "Date unknown"} · {ev.title}
@@ -526,7 +526,7 @@ export default function AiMedicalIntelligencePanel({
                       {ev.review_status && <VerificationTag category={ev.review_status} />}
                     </div>
                   </div>
-                  <p className="text-navy-900/80">{ev.source_excerpt}</p>
+                  <p className="medical-prose text-navy-900/85">{ev.source_excerpt}</p>
                 </div>
               ))}
             </div>

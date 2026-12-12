@@ -56,13 +56,13 @@ export default function LongitudinalSummary({ patientId, refresh }: { patientId:
       {view?.status === "FAILED" && <p role="alert">Summary generation failed. You can retry.</p>}
       {current && (
         <>
-          <p className="text-xs">Version {current.version} · {new Date(current.generated_at).toLocaleString()} · {current.review_status}</p>
-          <p>{current.model ? `Evidence selected by ${current.model}` : "Deterministic fallback"}</p>
+          <p className="text-xs text-navy-900/70">Version {current.version} · {new Date(current.generated_at).toLocaleString()} · {current.review_status}</p>
+          <p className="text-xs font-medium text-teal-800">{current.model ? `Evidence selected by ${current.model}` : "Deterministic fallback"}</p>
           {current.highlights.map((row) => (
-            <details key={row.id} className="rounded border border-navy-900/10 p-2">
-              <summary>{row.title}</summary>
-              <blockquote>{row.excerpt}</blockquote>
-              <p className="text-xs">{row.report_title}{row.page ? ` · Page ${row.page}` : ""}</p>
+            <details key={row.id} className="rounded-lg border border-navy-900/10 bg-navy-900/[0.015] p-3 space-y-1.5">
+              <summary className="cursor-pointer font-semibold text-navy-900">{row.title}</summary>
+              <blockquote className="mt-1.5 medical-prose text-navy-900/90 border-l-2 border-teal-200 pl-3">{row.excerpt}</blockquote>
+              <p className="text-xs text-navy-900/65">{row.report_title}{row.page ? ` · Page ${row.page}` : ""}</p>
             </details>
           ))}
         </>

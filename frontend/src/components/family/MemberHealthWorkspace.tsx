@@ -499,7 +499,7 @@ export default function MemberHealthWorkspace({
                 <span className="pill bg-indigo-50 text-indigo-800 text-[10px]">{profile.authority_type}</span>
               )}
             </div>
-            <h2 className="font-display text-2xl font-bold text-navy-900 mt-1">{profile.full_name}</h2>
+            <h2 className="section-title mt-1.5">{profile.full_name}</h2>
             <p className="text-xs text-navy-900/60 mt-0.5">
               Blood Group: {profile.blood_group || "Not recorded"} · DOB: {profile.dob || "Not recorded"}
               {overview?.active_emergency && (
@@ -591,7 +591,7 @@ export default function MemberHealthWorkspace({
         )}
 
         {/* Sub-Navigation */}
-        <div className="flex flex-wrap gap-1.5 border-t border-navy-900/10 pt-3">
+        <div className="flex flex-wrap gap-2 border-t border-navy-900/10 pt-3.5">
           {TABS.filter((t) => t.visible).map((t) => (
             <button
               key={t.id}
@@ -621,38 +621,38 @@ export default function MemberHealthWorkspace({
           {/* TAB: OVERVIEW */}
           {tab === "overview" && (
             <div className="grid gap-4 md:grid-cols-2">
-              <div className="card p-5 space-y-3">
-                <h3 className="font-display text-base font-bold text-navy-900">Authorized Care Summary</h3>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="rounded bg-navy-900/[0.03] p-2.5">
-                    <span className="text-navy-900/55">Active Prescriptions</span>
-                    <p className="text-lg font-bold text-navy-900">{overview?.counts.active_prescriptions ?? "Restricted"}</p>
+              <div className="card p-5 space-y-3.5">
+                <h3 className="card-title">Authorized Care Summary</h3>
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="rounded-lg bg-navy-900/[0.03] border border-navy-900/10 p-3">
+                    <span className="font-medium text-navy-900/70">Active Prescriptions</span>
+                    <p className="metric-value mt-1">{overview?.counts.active_prescriptions ?? "Restricted"}</p>
                   </div>
-                  <div className="rounded bg-navy-900/[0.03] p-2.5">
-                    <span className="text-navy-900/55">Active Reminders</span>
-                    <p className="text-lg font-bold text-navy-900">{overview?.counts.active_reminder_schedules ?? "Restricted"}</p>
+                  <div className="rounded-lg bg-navy-900/[0.03] border border-navy-900/10 p-3">
+                    <span className="font-medium text-navy-900/70">Active Reminders</span>
+                    <p className="metric-value mt-1">{overview?.counts.active_reminder_schedules ?? "Restricted"}</p>
                   </div>
-                  <div className="rounded bg-navy-900/[0.03] p-2.5">
-                    <span className="text-navy-900/55">Upcoming Visits</span>
-                    <p className="text-lg font-bold text-navy-900">{overview?.counts.upcoming_appointments ?? "Restricted"}</p>
+                  <div className="rounded-lg bg-navy-900/[0.03] border border-navy-900/10 p-3">
+                    <span className="font-medium text-navy-900/70">Upcoming Visits</span>
+                    <p className="metric-value mt-1">{overview?.counts.upcoming_appointments ?? "Restricted"}</p>
                   </div>
-                  <div className="rounded bg-navy-900/[0.03] p-2.5">
-                    <span className="text-navy-900/55">Open Care Tasks</span>
-                    <p className="text-lg font-bold text-navy-900">{overview?.counts.open_tasks ?? "Restricted"}</p>
+                  <div className="rounded-lg bg-navy-900/[0.03] border border-navy-900/10 p-3">
+                    <span className="font-medium text-navy-900/70">Open Care Tasks</span>
+                    <p className="metric-value mt-1">{overview?.counts.open_tasks ?? "Restricted"}</p>
                   </div>
                 </div>
                 {activeCase && activeCase.patient.id === profile.id && (
-                  <div className="rounded border border-coral-200 bg-coral-50/40 p-3 text-xs">
+                  <div className="rounded-lg border border-coral-200 bg-coral-50/40 p-3 text-xs">
                     <p className="font-bold text-coral-800">Active Emergency #{activeCase.id} · {activeCase.status}</p>
-                    <p className="text-navy-900/70">
+                    <p className="text-navy-900/75 mt-0.5">
                       {activeCase.hospital ? `Receiving: ${activeCase.hospital.name}` : "Awaiting hospital referral acceptance"}
                     </p>
                   </div>
                 )}
               </div>
 
-              <div className="card p-5 space-y-3 text-xs">
-                <h3 className="font-display text-base font-bold text-navy-900">Upcoming Due Items</h3>
+              <div className="card p-5 space-y-3.5 text-xs">
+                <h3 className="card-title">Upcoming Due Items</h3>
                 {(overview?.upcoming_reminders || []).map((r) => (
                   <div key={r.id} className="flex justify-between border-b border-navy-900/5 pb-1.5">
                     <span>💊 {r.medication_name}</span>
@@ -1048,8 +1048,8 @@ export default function MemberHealthWorkspace({
                   {!medReconciliations.length && <p className="text-navy-900/50 italic">No verified medication reconciliation records.</p>}
                 </div>
 
-                <div className="card p-5 space-y-2.5">
-                  <h3 className="font-display text-base font-bold text-navy-900">Clinical Follow-Up Plans ({followUps.length})</h3>
+                <div className="card p-5 space-y-3">
+                  <h3 className="card-title">Clinical Follow-Up Plans ({followUps.length})</h3>
                   {followUps.map((f) => {
                     const alreadyLinked = appointments.some((a) => a.source_follow_up_plan_id === f.id && a.status !== "CANCELLED");
                     return (

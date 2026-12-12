@@ -797,10 +797,10 @@ function HospitalOperationsDashboard() {
       {/* Top Banner / Navigation */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-navy-900/10 pb-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-navy-900">
+          <h1 className="page-title">
             {profile?.name || "Hospital Command Center"}
           </h1>
-          <p className="text-xs text-navy-900/60">
+          <p className="text-sm text-navy-900/70 mt-1">
             {profile ? `${profile.city} · Type: ${profile.hospital_type} · Registry: ${profile.status}` : "Emergency Readiness & Hospital Intelligence"}
             {me?.staff_role ? ` · Your Role: ${me.staff_role}` : ""}
           </p>
@@ -945,8 +945,8 @@ function HospitalOperationsDashboard() {
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="font-display text-lg font-bold text-navy-900">B. Resource Command Centre</h2>
-              <p className="text-[11px] text-navy-900/60">
+              <h2 className="section-title">B. Resource Command Centre</h2>
+              <p className="text-xs text-navy-900/70 mt-0.5">
                 Authoritative capacity metrics · Last attested:{" "}
                 {commandSummary?.last_attested_at ? timeAgo(commandSummary.last_attested_at) : "Not attested yet"} · WebSocket:{" "}
                 <strong>{wsStatus}</strong>
@@ -1030,9 +1030,9 @@ function HospitalOperationsDashboard() {
                 { label: "Incoming Requests", val: commandSummary.incoming_requests_count, tone: "border-coral-300 bg-coral-50/40" },
                 { label: "Active Encounters", val: commandSummary.active_encounters_count, tone: "border-emerald-200 bg-emerald-50/40" },
               ].map((card) => (
-                <div key={card.label} className={`card p-3 border ${card.tone}`}>
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-navy-900/60">{card.label}</p>
-                  <p className="mt-1 text-xl font-bold text-navy-900">{card.val ?? "Unknown"}</p>
+                <div key={card.label} className={`card h-full flex flex-col justify-between p-3.5 border ${card.tone}`}>
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-navy-900/70 leading-snug">{card.label}</p>
+                  <p className="metric-value mt-1.5">{card.val ?? "Unknown"}</p>
                   {card.sub && <p className="text-[10px] text-navy-900/55">{card.sub}</p>}
                 </div>
               ))}

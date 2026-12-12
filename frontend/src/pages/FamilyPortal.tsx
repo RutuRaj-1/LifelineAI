@@ -279,15 +279,15 @@ export default function FamilyPortal() {
   const nonAccessibleDirectoryMembers = (householdOverview?.members || []).filter((m) => !m.has_any_access);
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
+    <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
       {/* Top Level Household Header */}
-      <div className="card p-5 space-y-4">
+      <div className="card p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="font-display text-2xl font-bold text-navy-900">
+            <h1 className="page-title">
               {selectedHousehold ? selectedHousehold.name : "Family Healthcare Workspace"}
             </h1>
-            <p className="text-xs text-navy-900/60">
+            <p className="text-sm text-navy-900/70 mt-1">
               Personalized individual health profiles, medication reminders, care tasks, notes, and appointments.
             </p>
           </div>

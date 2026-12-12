@@ -8,7 +8,7 @@ export default function Navbar() {
   if (!me || location.pathname === "/") return null;
   return (
     <header className="sticky top-0 z-20 border-b border-navy-900/10 bg-navy-700 text-white shadow-sm">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <span className="text-xl shrink-0" aria-hidden>🫀</span>
           <div className="truncate">

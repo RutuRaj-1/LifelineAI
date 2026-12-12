@@ -476,12 +476,12 @@ export default function DoctorDashboard() {
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
       {/* Top Banner (Section A: Doctor Identity & Hospital Affiliation) */}
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-navy-900/10 pb-4">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-navy-900/10 pb-4">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-navy-900">
+          <h1 className="page-title tracking-tight">
             Attending Physician &amp; Emergency Coordination Console
           </h1>
-          <p className="text-xs text-navy-900/60 mt-0.5">
+          <p className="text-sm text-navy-900/70 mt-1">
             {me?.full_name ? <strong>{me.full_name}</strong> : "Clinician"}
             {overview?.doctor?.specialty ? ` · ${overview.doctor.specialty}` : ""}
             {overview?.doctor?.professional_designation ? ` (${overview.doctor.professional_designation.replace(/_/g, " ")})` : ""}
@@ -519,9 +519,9 @@ export default function DoctorDashboard() {
             { label: "Active Consultations", val: overview.metrics.active_consultations, tone: "border-indigo-200 bg-indigo-50/30" },
             { label: "Completed Encounters", val: overview.metrics.completed_encounters, tone: "border-emerald-200 bg-emerald-50/30" },
           ].map((m) => (
-            <div key={m.label} className={`card p-3 border ${m.tone}`}>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-navy-900/55">{m.label}</p>
-              <p className="font-display text-xl font-bold text-navy-900 mt-1">{m.val}</p>
+            <div key={m.label} className={`card h-full flex flex-col justify-between p-3.5 border ${m.tone}`}>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-navy-900/70 leading-snug">{m.label}</p>
+              <p className="metric-value mt-1.5">{m.val}</p>
             </div>
           ))}
         </div>

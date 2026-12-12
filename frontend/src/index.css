@@ -5,17 +5,24 @@
 :root { color-scheme: light; }
 
 html, body {
-  @apply bg-navy-50 text-navy-900 font-sans antialiased overflow-x-hidden;
+  @apply bg-navy-50 text-navy-900 font-sans text-[15px] leading-relaxed antialiased overflow-x-hidden;
 }
 
-.card { @apply bg-white rounded-lg border border-navy-900/10 shadow-card; }
-.btn { @apply inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed; }
+.card { @apply bg-white rounded-xl border border-navy-900/10 shadow-card; }
+.btn { @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-1 disabled:opacity-40 disabled:cursor-not-allowed; }
 .btn-primary { @apply btn bg-teal-600 text-white hover:bg-teal-700; }
 .btn-secondary { @apply btn bg-white text-navy-700 border border-navy-900/15 hover:bg-navy-50; }
 .btn-danger { @apply btn bg-coral-500 text-white hover:bg-red-600; }
-.input { @apply w-full rounded-md border border-navy-900/15 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-teal-500; }
-.label { @apply block text-xs font-medium text-navy-700/70 mb-1; }
-.pill { @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium; }
+.input { @apply w-full rounded-lg border border-navy-900/20 bg-white px-3 py-2 text-sm text-navy-900 placeholder:text-navy-900/40 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600; }
+.label { @apply block text-xs font-semibold text-navy-700/80 mb-1.5; }
+.pill { @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold; }
+
+/* Consistent Healthcare Typography Scale */
+.page-title { @apply font-display text-[26px] sm:text-[28px] font-bold tracking-tight text-navy-900 leading-tight; }
+.section-title { @apply font-display text-lg sm:text-[19px] font-bold text-navy-900 leading-snug; }
+.card-title { @apply font-display text-[15px] sm:text-base font-bold text-navy-900 leading-snug; }
+.metric-value { @apply font-display text-[26px] sm:text-[30px] font-bold tracking-tight text-navy-900 leading-none tabular-nums; }
+.medical-prose { @apply text-sm sm:text-[15px] leading-relaxed text-navy-900/90 break-words; }
 
 @keyframes heartbeat-draw {
   from { stroke-dashoffset: 1000; }

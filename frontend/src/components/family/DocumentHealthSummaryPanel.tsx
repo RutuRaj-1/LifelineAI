@@ -48,8 +48,8 @@ export default function DocumentHealthSummaryPanel({
   const categories = [...new Set(entries.map((entry) => entry.category))];
 
   return (
-    <section className="card p-5 space-y-3 text-sm">
-      <h3 className="font-display text-base font-bold text-navy-900">{vault ? "Extracted Medical Information" : "Documented Health Profile"}</h3>
+    <section className="card p-5 sm:p-6 space-y-3.5 text-sm">
+      <h3 className="card-title">{vault ? "Extracted Medical Information" : "Documented Health Profile"}</h3>
       {!vault && <LongitudinalSummary key={patientId} patientId={patientId} refresh={refresh} />}
       {failed && <p role="alert">Health profile evidence is currently unavailable.</p>}
       {reviewError && <p role="alert">The review could not be saved.</p>}
@@ -67,11 +67,11 @@ export default function DocumentHealthSummaryPanel({
               <h4 className="font-semibold capitalize">{category.replaceAll("_", " ").toLowerCase()}</h4>
               {entries.filter((entry) => entry.category === category).map((entry) => (
                 <details key={entry.id} className="rounded border border-navy-900/10 p-3">
-                  <summary>{entry.title}</summary>
+                  <summary className="cursor-pointer font-semibold text-navy-900">{entry.title}</summary>
                   <p className="mt-2 text-xs text-navy-900/70">
                     {entry.event_date || "Undated"} · {entry.report_title}{entry.page ? ` · Page ${entry.page}` : ""}
                   </p>
-                  <blockquote className="mt-1 break-words">{entry.excerpt}</blockquote>
+                  <blockquote className="mt-1.5 medical-prose text-navy-900/90 border-l-2 border-teal-200 pl-3">{entry.excerpt}</blockquote>
                   <p className="mt-1 text-xs text-navy-900/70">
                     {entry.status.replaceAll("_", " ")} · {entry.review_status.replaceAll("_", " ")}
                   </p>
