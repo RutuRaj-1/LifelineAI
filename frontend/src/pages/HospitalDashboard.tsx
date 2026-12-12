@@ -1163,6 +1163,7 @@ function HospitalOperationsDashboard() {
                                 type="button"
                                 onClick={() => {
                                   setAcceptModalRef(r);
+                                  setActionError(null);
                                   setAcceptNotes("");
                                   setAcceptResourceType(
                                     r.is_general_intake || !r.requested_resource_type || r.requested_resource_type === "GENERAL_EMERGENCY"
@@ -1755,6 +1756,7 @@ function HospitalOperationsDashboard() {
                         <button
                           onClick={() => {
                             setAcceptModalRef(r);
+                            setActionError(null);
                             setAcceptNotes("");
                             setAcceptResourceType(
                               r.is_general_intake || !r.requested_resource_type || r.requested_resource_type === "GENERAL_EMERGENCY"
@@ -2669,19 +2671,25 @@ function HospitalOperationsDashboard() {
                 >
                   {Array.from(
                     new Set([
-                      acceptResourceType,
+                      ...operationalResources.map((res) => res.resource_type),
                       "ER_BED",
                       "ICU_BED",
-                      "GENERAL_WARD_BED",
-                      ...operationalResources.map((res) => res.resource_type),
+                      "GENERAL_BED",
+                      acceptResourceType,
                     ])
                   )
-                    .filter(Boolean)
-                    .map((rt) => (
-                      <option key={rt} value={rt}>
-                        {rt.replace(/_/g, " ")}
-                      </option>
-                    ))}
+                    .filter((rt) => Boolean(rt) && rt !== "GENERAL_WARD_BED")
+                    .map((rt) => {
+                      const matched = operationalResources.find((res) => res.resource_type === rt);
+                      const usable = matched ? Math.max(0, (matched.usable_capacity ?? matched.available ?? 0)) : null;
+                      const fresh = matched?.freshness_status || "UNCONFIGURED";
+                      return (
+                        <option key={rt} value={rt}>
+                          {rt.replace(/_/g, " ")}
+                          {matched ? ` (${usable} usable · ${fresh})` : " (Not configured)"}
+                        </option>
+                      );
+                    })}
                 </select>
               </div>
             </div>

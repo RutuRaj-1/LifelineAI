@@ -374,12 +374,12 @@ def test_hospital_incoming_journeys_isolation_and_command_summary(monkeypatch):
     monkeypatch.setattr(
         serialize,
         "resource_dict",
-        lambda db, r: {
+        lambda r, active_holds=0, detail=False: {
             "id": r.id,
             "resource_type": r.resource_type,
             "physical_capacity": r.physical_capacity,
             "occupied_count": r.occupied_count,
-            "active_reserved_holds": 0,
+            "active_reserved_holds": active_holds,
             "cleaning_count": 0,
             "maintenance_count": r.maintenance_count,
             "usable_capacity": 3,

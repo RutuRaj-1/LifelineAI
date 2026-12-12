@@ -458,6 +458,9 @@ def accept_referral(
     else:
         resource_type = referral.requested_resource_type or "ICU_BED"
 
+    if resource_type == "GENERAL_WARD_BED":
+        resource_type = "GENERAL_BED"
+
     res_q = db.query(HospitalResource).filter(
         HospitalResource.hospital_id == referral.hospital_id,
         HospitalResource.resource_type == resource_type,

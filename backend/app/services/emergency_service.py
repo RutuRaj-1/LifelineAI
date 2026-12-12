@@ -1086,7 +1086,10 @@ def get_hospital_command_centre_summary(db: Session, hospital_user: User) -> dic
         .filter(HospitalResource.hospital_id == hosp.id)
         .all()
     )
-    res_items = [resource_dict(db, r) for r in res_rows]
+    res_items = [
+        resource_dict(r, active_holds=resource_service.get_active_reserved_holds(db, r.id), detail=True)
+        for r in res_rows
+    ]
     units = physical_resource_service.list_physical_units(db, hospital_id=hosp.id)
 
     def _unit_stats(unit_list: list[PhysicalResourceUnit]) -> dict:
